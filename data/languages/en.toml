@@ -1,0 +1,302 @@
+[common]
+cancel = "Cancel"
+close = "Close"
+menu = "Menu"
+name = "Name"
+save = "Save"
+undo = "Undo"
+delete = "Delete"
+rename = "Rename"
+stop = "Stop"
+
+[format]
+decimal_mark = "."
+
+[error]
+not_a_file = "“{name}” isn't a file"
+file = "“{name}”: {error}"
+library = "The library: {error}"
+usage = "Digistiph finds, sorts and plays samples, and builds kits for the Digitakt II.\n\n  digistiph                 open the window\n  digistiph backups         list the backups of the library\n  digistiph restore NAME    go back to one of them (or: latest)"
+
+[files]
+there_already = "“{name}” is there already"
+
+[backup]
+daily = "daily"
+for_upgrade = "before an upgrade"
+for_restore = "before going back to another"
+before_upgrade = "couldn't keep a copy of the library before bringing it up to date: {error}"
+damaged = "the library file is damaged: {error}"
+newer = "“{name}” was made by a newer Digistiph"
+no_such = "No backup is called “{name}”: `digistiph backups` lists them"
+none = "No backups yet: one is made a day, when something has changed"
+none_good = "There is no good backup"
+not_a_library = "it isn't a library"
+gone = "the library file is gone, but there are backups of it: `digistiph backups` lists them"
+restored = "The library is as it was at {time}"
+restored_and_kept = "{done}. The one before is kept: {path}"
+emptied = "The library is empty now"
+failed = "Couldn't back up the library: {error}"
+damaged_heading = "The Library Can't Be Read"
+damaged_body = "The file with your corrections, tags, machines, kits and packs is damaged or gone. Your sound files aren't affected.\n\nThe newest good backup is from {time}. What was changed after that is lost."
+damaged_body_none = "The file with your corrections, tags, machines, kits and packs is damaged or gone, and there is no good backup. Your sound files aren't affected."
+go_back = "Go Back to the Backup"
+start_empty = "Start with an Empty Library"
+not_now = "Not Now"
+
+[library]
+newer = "it was changed by a newer Digistiph, and this one doesn't know all that is in it. Update Digistiph"
+couldnt_open = "Couldn't open the library; nothing done here is kept: {error}"
+
+[sound]
+unreadable = "it can't be read as a sound: {error}"
+odd = "it isn't put together as it should be"
+none_in_it = "there is no sound in it"
+too_long = "it is longer than 10 minutes"
+mono = "mono"
+stereo = "stereo"
+channels = "{count} channels"
+bits = "{bits}-bit"
+khz = "{rate} kHz"
+
+[zip]
+unreadable = "the zip file can't be read: {error}"
+no_sounds = "there are no sounds in it"
+there_already = "“{name}” is in your pack folder already"
+no_room = "there isn't room on the disk: it needs {need}"
+stopped = "stopped"
+choose = "Choose Zip Files with Packs"
+files = "Zip files"
+folder_title = "Where Should Your Packs Be?"
+folder_body = "Each pack gets a folder of its own there. You can change it later under Folders in the menu."
+folder_choose = "Choose Folder…"
+unpacking = "Unpacking “{name}”"
+done = { one = "{count} pack added", other = "{count} packs added" }
+done_heading = "Not All Packs Were Added"
+
+[player]
+none = "no sound card was found"
+no_card = "Can't play sounds: {error}"
+play = "Play"
+stop = "Stop"
+repeat = "Repeat"
+at_once = "Play a Sound as Soon as It Is Chosen"
+volume = "Volume"
+nothing = "Choose a sound to hear it"
+wave = "The sound's shape; click to play from there"
+cut = "only the first 10 minutes"
+
+[instrument]
+kick = "Kick"
+snare = "Snare"
+clap = "Clap"
+hihat = "Hi-Hat"
+cymbal = "Cymbal"
+tom = "Tom"
+percussion = "Percussion"
+bass = "Bass"
+synth = "Synth"
+keys = "Keys"
+guitar = "Guitar"
+strings = "Strings"
+brass = "Brass"
+vocal = "Vocal"
+effects = "Effects"
+other = "Other"
+
+[kind]
+one_shot = "One-Shot"
+loop = "Loop"
+texture = "Texture"
+
+[group]
+instrument = "Instrument"
+machine = "Machine"
+genre = "Genre"
+kind = "Type"
+tag = "Tags"
+unsorted = "Unsorted"
+no_machine = "No Machine"
+no_tag = "No Tags"
+
+[count]
+sounds = { one = "{count} sound", other = "{count} sounds" }
+shown = { one = "{count} sound of {all}", other = "{count} sounds of {all}" }
+
+[sidebar]
+all = "All Sounds"
+favourites = "Favourites"
+collections = "Kits and Packs"
+new_machine = "New Machine…"
+edit_machine = "Change Machine “{name}”"
+chosen = "chosen"
+
+[column]
+favourite = "Favourite"
+name = "Name"
+length = "Length"
+format = "Format"
+folder = "Folder"
+added = "Added"
+
+[window]
+search = "Search names and folders"
+add = "Add"
+undo = "Undo"
+sidebar = "Sidebar"
+only_folder = "Only in “{name}”"
+show_all = "Show All"
+empty_title = "No Sounds Yet"
+empty_body = "Add the folder your samples are in, or packs in zip files. Your files stay as they are."
+nothing_title = "No Sounds Fit"
+nothing_body = "Search for something else, or choose less in the sidebar."
+scanning = "Looking through the folders"
+reading = "Reading new sounds: {done} of {total}"
+undone = "Undone: {what}"
+play_failed = "Couldn't play “{name}”: {error}"
+
+[menu]
+add_folder = "Add Folder…"
+add_zips = "Add Packs from Zip…"
+new_kit = "New Kit…"
+new_pack = "New Pack…"
+new_machine = "New Machine…"
+folders = "Folders…"
+shortcuts = "Keyboard Shortcuts"
+about = "About Digistiph"
+favourite = "Favourite"
+correct = "Sort…"
+add_to_open = "Add to the Open Kit or Pack"
+kit_from_folder = "Make a Kit from Its Folder"
+only_folder = "Show Only Its Folder"
+leave_out = "Leave Its Folder Out"
+open_folder = "Open Its Folder"
+
+[done]
+favourite = "favourite"
+correct = "sorting"
+machine = "machine"
+machine_deleted = "machine deleted"
+collection = "new kit or pack"
+collection_deleted = "“{name}” deleted"
+collection_renamed = "new name"
+added = "sounds added"
+moved = "sounds moved"
+removed = "sound taken out"
+
+[correct]
+title = { one = "Sort {count} Sound", other = "Sort {count} Sounds" }
+keep = "No Change"
+guess = "As Digistiph Guesses"
+new_genre = "Another Genre"
+machines = "Machines"
+tags = "Tags"
+new_tag = "New Tag"
+
+[machine]
+new_title = "New Machine"
+edit_title = "Change Machine"
+about = "Sounds with this name in their file or folder name are found. Switch off those that aren't from it."
+name = "Name, such as TR-909"
+words = "Other spellings, with commas between"
+found = { one = "{count} sound found", other = "{count} sounds found" }
+more_places = { one = "{count} more folder isn't shown, but its sounds count too", other = "{count} more folders aren't shown, but their sounds count too" }
+taken = "Another machine has that name"
+delete_title = "Delete the machine “{name}”?"
+delete_body = "The sounds stay."
+
+[folders]
+title = "Folders"
+in_library = "In the Library"
+left_out = "Left Out"
+add = "Add Folder…"
+remove = "Remove “{name}” from the Library"
+take_back = "Take “{name}” Back In"
+packs = "Packs from Zip Files Go To"
+packs_none = "Not chosen yet"
+packs_change = "Choose Another Folder"
+remove_title = "Remove “{name}” from the library?"
+remove_body = "Your files stay where they are. If you add the folder again, your corrections, tags and machines are there too."
+remove_button = "Remove"
+add_title = "Add a Folder with Samples"
+was_left_out = "“{name}” is left out. Find it under Folders in the menu"
+
+[kit]
+kit = "Kit"
+pack = "Pack"
+new_kit = "New Kit"
+new_pack = "New Pack"
+rename_title = "Rename “{name}”"
+create = "Create"
+taken = "Another kit or pack has that name"
+empty_slot = "Empty"
+slot = "Slot {nr}: {name}"
+slot_key = "Key {key}"
+missing = "The file is gone"
+export = "Export…"
+close = "Close"
+more = "More"
+delete_title = "Delete “{name}”?"
+delete_body = "The sounds stay."
+full = "All 16 slots are taken: put it in the chosen slot with Ctrl+Return"
+not_all = { one = "{count} sound had room", other = "{count} sounds had room" }
+there_already = "Already in the pack"
+open_first = "Open a kit or pack first, or make a new one"
+no_slot = "Choose a slot first"
+folder_most = "The folder has {count} sounds; the kit has the first 16"
+pack_empty = "Choose sounds and press Return to add them"
+
+[export]
+title = "Export “{name}”"
+body = { one = "{count} sound becomes a WAV file with 16 bits and 48 kHz, as the Digitakt II wants it, in a new folder.", other = "{count} sounds become WAV files with 16 bits and 48 kHz, as the Digitakt II wants them, in a new folder." }
+channels = "Channels"
+as_they_are = "As They Are"
+mono = "Mono"
+stereo = "Stereo"
+folder = "Folder"
+choose = "Choose Folder"
+button = "Export"
+too_many = "A project on the Digitakt II has room for {most} sounds."
+nothing = "There is nothing in it to export"
+working = "Exporting “{name}”"
+done = { one = "{count} sound exported", other = "{count} sounds exported" }
+open = "Open Folder"
+failed_heading = "Not All Sounds Were Exported"
+stopped = { one = "Stopped after {count} sound", other = "Stopped after {count} sounds" }
+
+[about]
+comments = "Finds, sorts and plays samples, and builds kits and packs for the Digitakt II"
+
+[keys]
+next_sound = "Next or previous sound"
+play_or_stop = "Play or stop"
+repeat = "Repeat"
+play_at_once = "Play sounds as soon as they are chosen"
+search = "Search"
+show_all = "Show all sounds"
+correct = "Sort the chosen sounds"
+favourite = "Favourite"
+new_machine = "New machine"
+undo = "Undo"
+choose_more = "Choose more, or all"
+new_kit = "New kit"
+new_pack = "New pack"
+add_to_open = "Add to the open kit or pack"
+put_in_slot = "Put in the chosen slot, in place of what is there"
+play_slots = "In a kit: play slots, four on each row of keys"
+move_slot = "Move a sound up or down"
+empty_slot = "Take a sound out"
+export = "Export the open kit or pack"
+close_kit = "Close the kit or pack"
+the_menu = "Menu"
+add_folder = "Add a folder"
+add_zips = "Add packs from zip files"
+sidebar = "Show or hide the sidebar"
+keyboard_shortcuts = "Keyboard shortcuts"
+close = "Close"
+
+[keys.section]
+listening = "Listening"
+sorting = "Finding and Sorting"
+kits = "Kits and Packs"
+window = "Window"

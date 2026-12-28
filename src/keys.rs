@@ -1,0 +1,133 @@
+//! Every key Digistiph answers to, in one table. The keys of actions (`win.…`) are bound from it, and the
+//! shortcuts window (`?`) lists it; keys handled in code (arrows, space, a kit's slots) are only listed.
+
+use adw::prelude::*;
+
+pub struct Key {
+    /// The shortcuts window's section (the key of its text).
+    pub section: &'static str,
+    /// What it does, the key of its text in the shortcuts window.
+    pub what: &'static str,
+    /// The action it triggers, or "" for a key handled in code.
+    pub action: &'static str,
+    /// The keys bound to the action (GTK accelerator syntax).
+    pub keys: &'static [&'static str],
+    /// The keys the shortcuts window shows, space-separated.
+    pub shown: &'static str,
+}
+
+const fn key(
+    section: &'static str,
+    what: &'static str,
+    action: &'static str,
+    keys: &'static [&'static str],
+    shown: &'static str,
+) -> Key {
+    Key { section, what, action, keys, shown }
+}
+
+/// Listed only: handled in code.
+const fn listed(section: &'static str, what: &'static str, shown: &'static str) -> Key {
+    Key { section, what, action: "", keys: &[], shown }
+}
+
+const LISTENING: &str = "keys.section.listening";
+const SORTING: &str = "keys.section.sorting";
+const KITS: &str = "keys.section.kits";
+const WINDOW: &str = "keys.section.window";
+
+/// The keys that play a kit's slots, as four rows of the keyboard: 1 to 16.
+pub const SLOT_KEYS: &str = "1234qwerasdfzxcv";
+
+#[rustfmt::skip]
+pub const KEYS: &[Key] = &[
+    listed(LISTENING, "keys.next_sound", "Down Up"),
+    listed(LISTENING, "keys.play_or_stop", "space"),
+    key(LISTENING, "keys.repeat", "win.repeat", &["<Ctrl>r"], "<Ctrl>r"),
+    key(LISTENING, "keys.play_at_once", "win.play-at-once", &["<Ctrl>p"], "<Ctrl>p"),
+
+    key(SORTING, "keys.search", "win.search", &["<Ctrl>f"], "<Ctrl>f"),
+    key(SORTING, "keys.show_all", "win.show-all", &["<Ctrl><Shift>f"], "<Ctrl><Shift>f"),
+    key(SORTING, "keys.correct", "win.correct", &["<Ctrl>e"], "<Ctrl>e"),
+    key(SORTING, "keys.favourite", "win.favourite", &["<Ctrl>d"], "<Ctrl>d"),
+    key(SORTING, "keys.new_machine", "win.new-machine", &["<Ctrl>m"], "<Ctrl>m"),
+    key(SORTING, "keys.undo", "win.undo", &["<Ctrl>z"], "<Ctrl>z"),
+    listed(SORTING, "keys.choose_more", "<Shift>Down <Ctrl>a"),
+
+    key(KITS, "keys.new_kit", "win.new-kit", &["<Ctrl>n"], "<Ctrl>n"),
+    key(KITS, "keys.new_pack", "win.new-pack", &["<Ctrl><Shift>n"], "<Ctrl><Shift>n"),
+    listed(KITS, "keys.add_to_open", "Return"),
+    listed(KITS, "keys.put_in_slot", "<Ctrl>Return"),
+    listed(KITS, "keys.play_slots", "1 q a z"),
+    listed(KITS, "keys.move_slot", "<Alt>Up <Alt>Down"),
+    listed(KITS, "keys.empty_slot", "Delete"),
+    key(KITS, "keys.export", "win.export", &["<Ctrl><Shift>e"], "<Ctrl><Shift>e"),
+    key(KITS, "keys.close_kit", "win.close-kit", &["<Ctrl><Shift>w"], "<Ctrl><Shift>w"),
+
+    listed(WINDOW, "keys.the_menu", "F10"),
+    key(WINDOW, "keys.add_folder", "win.add-folder", &["<Ctrl>o"], "<Ctrl>o"),
+    key(WINDOW, "keys.add_zips", "win.add-zips", &["<Ctrl><Shift>o"], "<Ctrl><Shift>o"),
+    key(WINDOW, "keys.sidebar", "win.sidebar", &["F9"], "F9"),
+    key(WINDOW, "keys.keyboard_shortcuts", "win.shortcuts", &["<Ctrl>question"], "<Ctrl>question"),
+    key(WINDOW, "keys.close", "win.close", &["<Ctrl>w", "<Ctrl>q"], "<Ctrl>q"),
+];
+
+/// The window's keys go to the application: GTK reaches window actions that way.
+pub fn bind_window_keys(app: &adw::Application) {
+    for k in KEYS.iter().filter(|k| !k.action.is_empty()) {
+        app.set_accels_for_action(k.action, k.keys);
+    }
+}
+
+/// The shortcuts window: the table, section by section.
+pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
+    keycap_font();
+    let dialog = adw::ShortcutsDialog::new();
+    dialog.add_css_class("digistiph-keys");
+    let mut sections: Vec<&str> = vec![];
+    for k in KEYS {
+        if !k.section.is_empty() && !sections.contains(&k.section) {
+            sections.push(k.section);
+        }
+    }
+    for title in sections {
+        let section = adw::ShortcutsSection::new(Some(&t!(title)));
+        for k in KEYS.iter().filter(|k| k.section == title) {
+            section.add(adw::ShortcutsItem::new(&t!(k.what), k.shown));
+        }
+        dialog.add(section);
+    }
+    dialog
+}
+
+/// Keycaps in a font whose ← → and ␣ are full size: a monospace UI font may draw them tiny
+/// (Hurmit's are a dot). Adwaita Sans comes with libadwaita; the user's stylesheet still wins.
+fn keycap_font() {
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    if DONE.replace(true) {
+        return;
+    }
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(".digistiph-keys .keycap { font-family: \"Adwaita Sans\", sans-serif; }");
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_key_does_two_things() {
+        let mut all: Vec<&str> = KEYS.iter().flat_map(|k| k.keys).copied().collect();
+        let count = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), count);
+        assert_eq!(SLOT_KEYS.len() as i64, crate::library::SLOTS);
+    }
+}

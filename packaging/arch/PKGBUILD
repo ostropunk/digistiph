@@ -1,0 +1,51 @@
+# Maintainer: ostropunk
+# Builds the committed main branch of a local checkout (DIGISTIPH_REPO, default ~/src/digistiph).
+# For the AUR: point source at the public repository and a release tag, and drop pkgver().
+pkgname=digistiph
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Finds, sorts and plays samples, and builds kits and packs for the Digitakt II'
+arch=('x86_64')
+url='https://localhost'  # not published
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'glib2' 'pango' 'cairo' 'graphene' 'alsa-lib' 'libgcc' 'glibc')
+optdepends=('pipewire-alsa: sound through PipeWire')
+makedepends=('cargo' 'git')
+options=('!lto' '!debug')
+source=("$pkgname::git+file://${DIGISTIPH_REPO:-$HOME/src/digistiph}#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  local base
+  base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  printf '%s.r%s.g%s' "$base" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/digistiph "$pkgdir/usr/bin/digistiph"
+  install -Dm644 data/io.github.ostropunk.Digistiph.desktop \
+    "$pkgdir/usr/share/applications/io.github.ostropunk.Digistiph.desktop"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
