@@ -60,8 +60,8 @@ packaging/mac/app.sh
 This makes `target/mac/Digistiph.app`, and beside it a zip file of the app for other Macs. The app runs on the version
 of macOS that Homebrew's libraries were made for, usually your own, and on later ones. The script says which.
 
-In shortcuts, press Cmd where these pages say Ctrl. The only exception is Ctrl+M, for a new machine, which is the same
-on a Mac.
+In shortcuts, press Cmd where these pages say Ctrl. Two are the same on a Mac: Ctrl+M, for a new machine, and Ctrl+C in
+the terminal.
 
 Digistiph isn't registered with Apple. If you got the app from the internet, the Mac stops it the first time you open
 it. Then open **System Settings**, go to **Privacy & Security**, and choose **Open Anyway** near the bottom.

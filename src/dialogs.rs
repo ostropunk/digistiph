@@ -69,7 +69,8 @@ pub async fn ask_name(
 /// What the Sort dialog is to do with the chosen sounds.
 #[derive(Clone, Debug, Default)]
 pub struct Correction {
-    /// The new value of each group that the user changed. `None`: go back to what Digistiph guesses. Empty: unsorted.
+    /// The new instrument, type or genre, if the user changed it. `None`: go back to what Digistiph guesses. Empty:
+    /// unsorted.
     pub group_values: Vec<(Category, Option<String>)>,
     pub machines: Vec<(i64, bool)>,
     pub tags: Vec<(String, bool)>,
@@ -111,7 +112,7 @@ pub fn ask_correction(
                           keys: Vec<String>,
                           name_of: fn(&str) -> String,
                           value_of: &dyn Fn(&Sound) -> Arc<str>| {
-        // Each choice, and what it does with the group. `None`: no change. `Some(None)`: back to the guess.
+        // Each choice, and the value it gives the sounds. `None`: no change. `Some(None)`: back to the guess.
         let mut choices: Vec<(String, Option<Option<String>>)> = vec![
             (t!("correct.keep"), None),
             (t!("correct.guess"), Some(None)),
@@ -226,7 +227,8 @@ pub fn ask_correction(
     dialog.present(Some(parent));
 }
 
-/// What the user chose in the machine dialog: its name and other spellings, and the ids of the sounds that are from it or not.
+/// What the user chose in the machine dialog: the machine's name, all its spellings (the name is the first), and the
+/// ids of the sounds that are from it and of those that aren't.
 #[derive(Clone, Debug)]
 pub struct MachineAnswer {
     pub name: String,
@@ -244,6 +246,7 @@ pub struct CurrentMachine {
     pub excluded: HashSet<i64>,
 }
 
+/// The name and the other spellings, which the user has written with commas between. Each is there once.
 fn split_words(name: &str, other_words: &str) -> Vec<String> {
     let all_words = std::iter::once(name).chain(other_words.split(','));
     let mut unique_words: Vec<String> = vec![];

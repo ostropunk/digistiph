@@ -53,8 +53,8 @@ fn user_locale() -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-/// The locales that are installed on the Mac, sorted. The user can choose a language and region that have none
-/// together, such as English in Sweden.
+/// The locales that are installed on the Mac, sorted. There may be none for the language and the region that the user
+/// has chosen, such as English in Sweden.
 fn installed_locales() -> Vec<String> {
     let folders = std::fs::read_dir("/usr/share/locale").into_iter().flatten().flatten();
     let mut locales: Vec<String> =

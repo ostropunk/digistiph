@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::browse::name_sort_key;
 use crate::{audio, classify, fsx};
 
-/// How many levels below a folder packs are looked for.
+/// Packs are looked for at most this many levels below a folder.
 const MAX_DEPTH: usize = 4;
-/// How many folders are read at most in one search for covers.
+/// One search for covers reads at most this many folders.
 const MAX_FOLDERS_READ: usize = 2_000;
 /// A picture with one of these words in its name is a folder's cover. If there are several, the earlier word wins.
 const COVER_WORDS: &[&str] = &["cover", "artwork", "art", "front", "folder", "album"];

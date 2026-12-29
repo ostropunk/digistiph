@@ -268,6 +268,7 @@ struct SoundCache {
 }
 
 impl SoundCache {
+    /// Finds the sound, and puts it last, as the one used last. It stays in the cache.
     fn take_cached(&mut self, path: &Path) -> Option<Arc<LoadedSound>> {
         let index = self.sounds.iter().position(|sound| sound.path == path)?;
         let sound = self.sounds.remove(index);
@@ -471,7 +472,8 @@ impl SharedState {
         Ok(Some(sound))
     }
 
-    /// Plays the main sound once it has been read, if it is still wanted and no key has been hit since it was asked for.
+    /// Plays the main sound once it has been read, if it is still wanted and no key has been hit since it was asked
+    /// for.
     fn play_main_unless_key_hit(
         &self,
         sound: Arc<LoadedSound>,

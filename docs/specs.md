@@ -18,7 +18,9 @@ that draws the window, so that the commands work without a screen.
   GLib and GIO for the system's folders, dates and the room on a disk.
 - **`digistiph`**, in `src/`: the window (`window`, `list`, `grid`, `sidebar`, `filterbar`, `panel`, `playbar`,
   `dialogs`), the pictures on the tiles (`shapes`), the shortcuts (`keys`), MIDI keyboards (`midi`), and whether the
-  computer is muted (`system_sound`). The tiles are called the grid in the code. The list and the grid share `items`
+  computer is muted (`system_sound`). Parts of `window` are in the folder `window/`: `keyboard` (what the keys play),
+  `kits`, `places` (folders and groups) and `work` (unpacking, exporting and sending).
+  The view with tiles is called the grid in the code. The list and the grid share `items`
   (the rows, which of them are chosen, dragging), the sidebar and the filters share `rows`, and all share `ui`.
 
 `cargo test` tests both. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`,
@@ -53,8 +55,8 @@ unless only documents or the Arch package changed.
 - The **player** has one thread that reads the sound to listen to, and one that reads what the keys play. The sound
   card's own thread mixes what is heard.
 - The **shapes** on the tiles are read on two threads: the latest asked for first, and only for tiles on the screen.
-- The **covers** are read on two other threads. Digistiph keeps up to 500 of them, at most 240 dots wide and high.
-  When it looks for the covers of packs in a folder, it looks in at most 2,000 folders and four levels down.
+- The **covers** are read on two other threads. Digistiph keeps up to 500 of them, at most 240 pixels wide and high.
+  When it looks for the covers of packs in a folder, it looks in at most 2000 folders and four levels down.
 
 A change can be undone because the library writes down the opposite of each step while the change is made: SQL that
 puts the row back (`undo.rs`). Undoing runs those lines, the last first.
@@ -77,16 +79,16 @@ Whether the computer's sound is off comes from `pactl subscribe` on Linux, and f
 Each sampler has a file of its own in `core/src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of the code
 names no sampler; it asks a `Sampler` for what it needs. To add one:
 
-1. Write a file with its `Device`. It must have a key, a name, and the format of its WAV files. That is enough for
-   exports. The key is kept in the library, so it can never be changed.
+1. Write a file with its `Device`. It must have a `saved_name`, such as "mpc-sample", a name to show, and the format of
+   its WAV files. That is enough for exports. The `saved_name` is kept in the library, so it can never be changed.
 2. Add what else the sampler can do, if anything: how many sounds it has room for, which characters it can show in
    names, how its card is recognised, how a kit becomes a project (`ProjectTemplate` and `ProjectBuilder`), and how
    sounds are sent to it (`SamplerConnection`).
 3. Put it in `DEVICES` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
 
 Samplers are built into the program: a new one comes with a new version of Digistiph, not as a file to install. In the
-library, the key is in the column `sampler` of the table `collections`, since version 3 of the tables. A key that this
-Digistiph doesn't know counts as the first in `DEVICES`.
+library, the `saved_name` is in the column `sampler` of the table `collections`, since version 3 of the tables. If this
+Digistiph doesn't know a `saved_name` there, it uses the first sampler in `DEVICES`.
 
 **Digitakt II.** Sounds are sent with `elektroid-cli` from Elektroid (tested with 3.4, GPL-3.0). It runs as a program
 of its own and is not part of Digistiph. The sounds are sent one at a time. Each is first converted into a hidden
@@ -101,8 +103,8 @@ code or data is here.
 ## Groups
 
 A group is several files of the same sound. `groups` finds them by their names when the library is read, if any file
-has changed. Groups aren't kept in the library file. For 166 000 sounds that takes less than a second, on a thread
-apart from the window's.
+has changed. Finding the groups among 166 000 sounds takes less than a second, on another thread than the window's.
+Groups aren't kept in the library file.
 
 - **Formats:** paths that are the same without "16 bit", "24-bit stereo" and the like, sounds as long as each other
   (within 0.05 s), and no two with the same bits and channels.
@@ -136,8 +138,8 @@ scan removes the hidden folder after a day.
 | Settings | `~/.config/digistiph/settings.toml` |
 | Sounds on their way to the Digitakt II | `~/.cache/digistiph` |
 
-Kept backups: the latest seven, the last one of each of the six months before those, and at least three of those made
-before an upgrade or before going back to another.
+Kept backups: the latest seven of the daily ones, and before those the last one of each of six months. Of the backups
+made before an upgrade at least three are kept, and as many of those made before going back to another backup.
 
 The tables are described in `core/src/library/schema.rs`. What Digistiph guesses (`instrument`) and what the user said
 (`my_instrument`) are kept apart, so a scan can't touch a correction.
@@ -192,5 +194,5 @@ into a folder `Packs` there, and lists how each sound was sorted. Use copies in 
 | md-5 | knowing files that were moved | MIT or Apache-2.0 |
 | async-channel | messages between threads | MIT or Apache-2.0 |
 | toml | settings and language files | MIT or Apache-2.0 |
-| libc | the system's locale, and stopping Elektroid | MIT or Apache-2.0 |
+| libc | the system's locale, files, and stopping Elektroid | MIT or Apache-2.0 |
 | thiserror | error messages | MIT or Apache-2.0 |

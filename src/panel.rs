@@ -157,7 +157,8 @@ impl Panel {
             .is_some_and(|collection| collection.sampler.connection().is_some())
     }
 
-    /// Shows which sampler it is for, and what can be done for that.
+    /// Shows which sampler the open kit or pack is for. The Send button shows only if sounds can
+    /// be sent to that sampler.
     pub fn show_sampler(&self, sampler: Sampler) {
         if let Some(collection) = self.open_collection.borrow_mut().as_mut() {
             collection.sampler = sampler;

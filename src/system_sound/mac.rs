@@ -96,8 +96,8 @@ impl System {
         is_listening: bool,
     ) {
         let change_sender = std::ptr::from_ref(self.change_sender).cast_mut().cast();
-        // SAFETY: `on_change` gets what it expects, and that is never freed. (An error, for an output that is gone or
-        // can't be muted: then there is nothing to hear.)
+        // SAFETY: `on_change` gets what it expects, and that is never freed. (If the output is gone or can't be muted,
+        // the call gives an error. It is ignored, for that output has no changes to tell of.)
         unsafe {
             if is_listening {
                 AudioObjectAddPropertyListener(object, property.into(), Some(on_change), change_sender);

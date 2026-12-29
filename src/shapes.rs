@@ -1,5 +1,5 @@
-//! What is on the tiles of the grid: the shapes of sounds, and the covers in folders. Read a few at a time on
-//! threads of their own, those asked for last first, and kept while the program runs.
+//! The pictures on the tiles of the grid: the shapes of sounds, and the covers of folders. Other threads read them, a
+//! few at a time, and begin with those that were asked for last. They are kept while the program runs.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,8 @@ const MAX_SHAPE_SECS: u32 = 60;
 const MAX_KEPT_SHAPES: usize = 20_000;
 /// When this many covers are kept, all are thrown away and reading begins anew.
 const MAX_KEPT_COVERS: usize = 500;
-/// The size covers are kept in: sharp on a screen with double the dots too.
+/// The most pixels that a kept cover is wide or high: twice the tile's height, so that it is sharp on a screen with
+/// double resolution too.
 const COVER_SIZE: i32 = 2 * picture::HEIGHT;
 /// The most covers on one tile.
 const MAX_COVERS_ON_TILE: usize = 6;
@@ -50,7 +51,7 @@ enum ReadResult {
 /// What is to be read, the next one last. `None`: nothing more will be.
 type Queue = Arc<(Mutex<Option<Vec<ReadJob>>>, Condvar)>;
 
-/// What is known of covers, on all threads.
+/// What the window and the reading threads share.
 #[derive(Default)]
 struct SharedCovers {
     /// Those that have been read, by their files, and when each was changed.
@@ -449,8 +450,8 @@ mod picture {
         snapshot.pop();
     }
 
-    /// Where covers are in a collage: squares as large as fit, in the middle. Six fill it, three too, with the
-    /// first one large.
+    /// Where the covers in a collage go: in squares as large as there is room for, in the middle. Of three covers, the
+    /// first is large and the two others are beside it.
     pub fn collage_squares(count: usize, room: &graphene::Rect) -> Vec<graphene::Rect> {
         const GAP: f32 = 4.0;
         let (columns, rows) = match count {

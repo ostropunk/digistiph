@@ -71,7 +71,7 @@ look = "Unpack…"
 waiting = { one = "{count} pack in a zip file isn't unpacked", other = "{count} packs in zip files aren't unpacked" }
 ask_title = { one = "Unpack a New Pack?", other = "Unpack {count} New Packs?" }
 ask_body = "Your folders have packs in zip files. Digistiph unpacks each into a folder beside its zip file, and doesn't change the zip file. Untick a pack you don't want: Digistiph doesn't ask about it again."
-room = "Needs {need} of {free} free"
+room = "Needs {need}; {free} is free"
 too_little_room = "Not enough room: needs {need}, but only {free} is free"
 all = "All"
 later = "Later"
@@ -84,7 +84,7 @@ stopped = "stopped"
 choose = "Choose Zip Files with Packs"
 files = "Zip files"
 folder_title = "Where Should Your Packs Be?"
-folder_body = "Each pack gets a folder of its own there. You can change it later under Folders in the menu."
+folder_body = "Each pack gets a folder of its own there. You can choose another place later, under Folders in the menu."
 folder_choose = "Choose Folder…"
 unpacking = "Unpacking “{name}”"
 done = { one = "{count} pack added", other = "{count} packs added" }
@@ -246,7 +246,7 @@ new_tag = "New Tag"
 [machine]
 new_title = "New Machine"
 edit_title = "Change Machine"
-about = "Sounds with this name in their file or folder name are found. Switch off those that aren't from it."
+about = "Digistiph finds the folders with sounds that have this name in their file or folder name. Switch off the folders whose sounds aren't from the machine."
 name = "Name, such as TR-909"
 words = "Other spellings, with commas between"
 found = { one = "{count} sound found", other = "{count} sounds found" }

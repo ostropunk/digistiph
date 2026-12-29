@@ -24,6 +24,7 @@ pub enum ShownItem {
     Group(Rc<Group>, bool),
     /// A sound of the open group above it.
     GroupMember(Arc<Sound>),
+    /// A folder, kit or pack.
     Tile(Rc<Tile>),
 }
 
@@ -47,7 +48,7 @@ impl ShownItem {
         }
     }
 
-    /// The sound, or all the sounds of a group. None for a folder, kit or pack.
+    /// The sound, or all the sounds of a group. Empty for a folder, kit or pack.
     pub fn all_sounds(&self) -> &[Arc<Sound>] {
         match self {
             ShownItem::Sound(sound) | ShownItem::GroupMember(sound) => std::slice::from_ref(sound),

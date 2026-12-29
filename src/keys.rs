@@ -151,8 +151,8 @@ pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
     dialog
 }
 
-/// Keycaps in a font whose ← → and ␣ are full size: a monospace UI font may draw them tiny
-/// (Hurmit's are a dot). Adwaita Sans comes with libadwaita; the user's stylesheet still wins.
+/// Draws the keys in the shortcuts window with a font where ← → and ␣ have full size. If the user's own font is
+/// monospace, it may draw them tiny. Adwaita Sans comes with libadwaita. The user's own stylesheet still wins.
 fn load_keycap_font() {
     thread_local!(static IS_LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
     let Some(display) = gtk::gdk::Display::default() else { return };

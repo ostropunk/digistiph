@@ -120,7 +120,7 @@ fn corrections_stay() {
     library.write_sound("skweee lead.wav", 80.0);
     library.scan();
     assert_eq!(&*library.sound_named("skweee lead").genre, "Skweee");
-    // And a guess again.
+    // Without the correction, the guess counts again.
     correct_category(&library.conn, &[id], Category::Instrument, None).unwrap();
     assert_eq!(&*library.sound_named("Uno").instrument, "hihat");
 }
@@ -279,7 +279,7 @@ fn machines_by_the_users_words() {
         let (all_sounds, roots) = (sounds(&library.conn).unwrap(), roots(&library.conn).unwrap());
         find_machine_places(&all_sounds, &roots, &words, &[library.sound_named("909 days").id].into())
     };
-    // The folder that has its name, and the folders of sounds that have it themselves.
+    // One place is a folder with the machine's name. The other is a folder where only files have the name.
     let [folder_place, files_place] = &places_for(&["909"])[..] else { panic!("{:?}", places_for(&["909"])) };
     assert_eq!(
         (&*folder_place.name, &folder_place.sounds, folder_place.has_machine_sounds),
@@ -304,7 +304,7 @@ fn machines_by_the_users_words() {
     library.scan();
     let is_from_machine = |name: &str| library.sound_named(name).machines.contains(&id);
     assert!(is_from_machine("Kick") && is_from_machine("TR-909 Hat") && is_from_machine("909 Clap"));
-    // What the user said it isn't, it isn't found to be again.
+    // A sound that the user said isn't from the machine isn't found again.
     assert!(!is_from_machine("909 days") && !is_from_machine("kick_1909"));
     set_machine(&library.conn, &[library.sound_named("Kick").id], id, false).unwrap();
     set_machine(&library.conn, &[library.sound_named("kick_1909").id], id, true).unwrap();

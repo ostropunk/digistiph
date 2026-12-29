@@ -71,7 +71,7 @@ pub fn is_zip(path: &Path) -> bool {
     crate::fsx::has_ending(path, &["zip"])
 }
 
-/// Whether a folder's name begins with one of `OTHER_SAMPLERS`, such as "Kontakt 5.6" or "MPC1000 and MPC2500".
+/// Whether a folder's name begins with one of `SAMPLER_NAMES`, such as "Kontakt 5.6" or "MPC1000 and MPC2500".
 fn is_sampler_folder(name: &str) -> bool {
     let words: Vec<String> =
         crate::classify::split_words(name).iter().map(|word| word.to_lowercase()).collect();
@@ -170,8 +170,8 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
     (top_folder, wanted)
 }
 
-/// The names of the folders in a path, and last the file's. None if it isn't made of plain names only, as "../x" and
-/// "/x".
+/// The names of the folders in a path, and last the file's. None if the path has anything else in it, as "../x" and
+/// "/x" have.
 fn plain_names(path: &Path) -> Option<Vec<String>> {
     let names: Option<Vec<String>> = path
         .components()
@@ -197,7 +197,7 @@ pub struct PackContents {
     pub pack_name: String,
     pub sound_count: usize,
     pub bytes: u64,
-    /// The first sound's path below the pack's own folder. With `first_in_zip`, its path in the zip file, and
+    /// The first sound's path below the pack's own folder. With `first_path_in_zip`, its path in the zip file, and
     /// `first_size`, its size in bytes, it shows whether the pack has been unpacked already.
     pub first_sound: PathBuf,
     pub first_in_zip: PathBuf,

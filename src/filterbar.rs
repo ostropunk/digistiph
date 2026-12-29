@@ -1,5 +1,5 @@
-//! The filters above the list: a button for each group, such as Instrument, with rows to tick. A sound shows if it has
-//! any of what is ticked in the group.
+//! The filters above the list: a button for each facet, such as Instrument, with rows to tick. If several rows are
+//! ticked under one button, a sound shows if it fits any of them.
 
 use std::cell::RefCell;
 use std::rc::Rc;

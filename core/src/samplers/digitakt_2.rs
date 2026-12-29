@@ -40,7 +40,8 @@ impl Device for Digitakt2 {
     }
 }
 
-/// The folder on the Digitakt that Digistiph makes all its folders in. Also the name of a folder that has no other.
+/// The folder on the Digitakt that Digistiph makes all its folders in. A kit or pack whose own name can't be used
+/// gets a folder with this name too.
 const PARENT_FOLDER: &str = "Digistiph";
 /// The name that shows which of Elektroid's devices is the Digitakt II.
 const DEVICE_NAME: &str = "Digitakt II";
@@ -308,8 +309,8 @@ fn stop_process(child: &mut Child) {
 }
 
 /// The name as the Digitakt can have it: at most `max_chars` characters, all from the character set Windows-1252,
-/// with "-" for any others. (If there were another one, Elektroid would change the whole path, and it would lead to
-/// another folder.)
+/// with "-" for any others. (If any other character were left in the name, Elektroid would change the whole path, and
+/// the sound would go to another folder.)
 fn digitakt_name(name: &str, max_chars: usize) -> String {
     const EXTRA_CHARS: &str = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
     let is_known = |character: char| {

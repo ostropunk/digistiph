@@ -16,7 +16,7 @@ pub type Port = Source;
 /// The driver that sends MIDI from one program to another. What it offers aren't keyboards.
 const PROGRAM_TO_PROGRAM_DRIVER: &str = "com.apple.AppleMIDIIACDriver";
 
-/// What CoreMIDI's threads tell the window's.
+/// What CoreMIDI's threads tell the window's thread.
 enum CoreMidiEvent {
     Message([u8; 3]),
     DevicesChanged,

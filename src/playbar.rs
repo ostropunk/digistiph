@@ -22,7 +22,7 @@ pub struct PlayBar {
     time_label: gtk::Label,
     /// The outline of each channel of the current sound. Empty until it has been read.
     outlines: RefCell<Vec<Outline>>,
-    /// Which MIDI keyboards are heard, and what they play. Shown when there are any.
+    /// Opens the choice of which MIDI keyboards are heard, and what they play. Hidden when there are no keyboards.
     pub midi_button: gtk::MenuButton,
     mute_button: gtk::Button,
     volume_slider: gtk::Scale,
@@ -262,8 +262,8 @@ impl PlayBar {
         }
     }
 
-    /// Makes room in a narrow window: the volume slider is hidden, but not the loudspeaker beside it, and the Add button can
-    /// be narrower.
+    /// Makes room in a narrow window: the volume slider is hidden, but not the loudspeaker beside it, and the Add
+    /// button can be narrower.
     pub fn add_narrow_setters(&self, breakpoint: &adw::Breakpoint) {
         breakpoint.add_setter(&self.volume_slider, "visible", Some(&false.to_value()));
         breakpoint.add_setter(&self.add_button, "width-request", Some(&(-1).to_value()));
@@ -380,8 +380,8 @@ impl PlayBar {
         self.set_playing(false);
     }
 
-    /// Has the sounds read that the keys play, so that they are heard at once: `kit`, those of the open kit, and
-    /// `instrument`, the notes of the chosen group.
+    /// Reads the sounds that the keys play in advance, so that they are heard at once. `kit_paths`: the sounds of the
+    /// open kit. `group_paths`: the notes of the chosen group.
     pub fn load_key_sounds(&self, kit: Vec<PathBuf>, instrument: Vec<PathBuf>) {
         self.player.preload(kit, instrument);
     }

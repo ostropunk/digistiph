@@ -308,7 +308,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let sampler = collection.sampler;
             let folder = export_folder(sampler).await;
-            // (Asked twice while it looked.)
+            // (The user may have asked for the export twice while the folder was being looked for.)
             if w.window.visible_dialog().is_some() {
                 return;
             }
@@ -389,7 +389,7 @@ impl Window {
             if let Ok(Err(e)) = gio::spawn_blocking(check).await {
                 return w.show_message(&e.to_string());
             }
-            // (Asked twice while it looked.)
+            // (The user may have asked to send twice while the sampler was being looked for.)
             if w.window.visible_dialog().is_some() {
                 return;
             }

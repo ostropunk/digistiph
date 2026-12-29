@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn each_has_what_it_needs() {
         let keys: std::collections::HashSet<_> = Sampler::all().map(|sampler| sampler.saved_name()).collect();
-        assert_eq!(keys.len(), DEVICES.len(), "two have the same key");
+        assert_eq!(keys.len(), DEVICES.len(), "two have the same saved name");
         // Libraries from before there were several samplers are for the Digitakt II, so it has to stay the first.
         assert_eq!(Sampler::default().saved_name(), "digitakt-2");
         for sampler in Sampler::all() {

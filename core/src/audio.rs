@@ -348,7 +348,7 @@ pub fn channel_outlines(sound: &AudioData, part_count: usize) -> Vec<Outline> {
 }
 
 /// The outline with another number of parts, usually fewer. Parts that are joined keep their lowest and highest
-/// value.
+/// value. Values beyond full level are cut off at -1 and 1.
 pub fn narrow_outline(outline: &[(f32, f32)], part_count: usize) -> impl Iterator<Item = (f32, f32)> {
     let old_count = outline.len();
     (0..if old_count == 0 { 0 } else { part_count }).map(move |i| {

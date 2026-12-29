@@ -61,6 +61,7 @@ pub fn set_favourite(conn: &Connection, sound_ids: &[i64], is_favourite: bool) -
     Ok(())
 }
 
+/// The id and name of a machine or tag.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedId {
     pub id: i64,

@@ -18,7 +18,7 @@ const MEMBER_INDENT: i32 = 22;
 pub struct SoundList {
     pub item_view: Rc<ItemView>,
     pub view: gtk::ColumnView,
-    /// The names of the machines, by their numbers.
+    /// The names of the machines, by their ids.
     pub machine_names: Rc<RefCell<std::collections::HashMap<i64, String>>>,
     /// The columns that the user can sort by, and the order that each one gives.
     sort_columns: RefCell<Vec<(gtk::ColumnViewColumn, SortBy)>>,

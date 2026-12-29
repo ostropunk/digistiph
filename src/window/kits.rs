@@ -59,8 +59,8 @@ impl Window {
         });
     }
 
-    /// Shows which kit or pack is open in the player, the sidebar and the actions, but not in the panel.
-    /// `collections`: all kits and packs in the library.
+    /// Shows which kit or pack is open, everywhere but in the panel: on the Add button and in the sidebar. Also turns
+    /// the actions for export and sending on or off. `collections`: all kits and packs in the library.
     pub(super) fn show_which_is_open(&self, collections: &[Collection]) {
         self.play_bar.show_add_target(
             self.panel.open_collection.borrow().as_ref().map(|collection| collection.name.as_str()),
@@ -254,7 +254,7 @@ impl Window {
     }
 
     /// Adds sounds to a kit or pack, and opens it if it isn't open. In a kit they go into the empty slots, first
-    /// those from slot `from` on and then those before it. In a pack they go last.
+    /// those from `first_slot` on and then those before it. In a pack they go last.
     pub(super) fn add_sounds(self: &This, id: i64, sounds: Vec<i64>, from: i64) {
         let Some(is_kit) = self.collection(id).map(|collection| collection.kind == CollectionKind::Kit)
         else {

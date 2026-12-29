@@ -557,7 +557,7 @@ mod tests {
         filter.choose_only(Facet::Instrument, FacetValue::Text("kick".into()));
         assert_eq!(shown_ids(&filter), [1, 2]);
         let counts = filter_sounds(&all_sounds, &filter).counts;
-        // The group's own choice doesn't hide what else could be chosen there.
+        // What is chosen in a facet doesn't hide what else could be chosen in it.
         assert_eq!(counts[&Facet::Instrument][&FacetValue::Text("hihat".into())], 1);
         assert_eq!(counts[&Facet::Machine][&FacetValue::Id(808)], 1);
         assert_eq!(counts[&Facet::Genre][&FacetValue::Text("Techno".into())], 1);

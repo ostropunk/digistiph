@@ -122,7 +122,7 @@ pub fn row_button(icon: &str, label: &str) -> gtk::Button {
     button
 }
 
-/// Puts `button` at the end of `row`, pressed by a click on the row too.
+/// Puts `button` at the end of `row`. A click anywhere on the row presses it.
 pub fn add_pressed_button(row: &adw::ActionRow, button: &gtk::Button) {
     row.add_suffix(button);
     row.set_activatable_widget(Some(button));

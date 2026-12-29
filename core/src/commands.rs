@@ -212,7 +212,7 @@ mod tests {
         let failed = export("My Kit", &target, None).unwrap().failure_lines;
         assert!(failed.len() == 1 && failed[0].contains("Kick"), "{failed:?}");
         assert!(!target.join("My Kit 3").exists());
-        // Another's accents, stored by themselves as macOS does; and a place that is no folder.
+        // An accent that is stored as a character of its own, as macOS does. And a target that can't be a folder.
         library::rename_collection(&conn, kit_id, "Bla\u{30a}").unwrap();
         assert!(export("Bl\u{e5}", &target, None).is_ok());
         let e = export("Bl\u{e5}", &library_path.join("x"), None).unwrap_err().to_string();

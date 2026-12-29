@@ -2,8 +2,8 @@
 
 This page says what Digistiph does and how to use it. How it is built is in [specs.md](specs.md).
 
-**Keyboard Shortcuts** in the menu lists all shortcuts. On a Mac, press Cmd where this page says Ctrl. The only
-exception is Ctrl+M, for a new machine, which is the same on a Mac.
+**Keyboard Shortcuts** in the menu lists all shortcuts. On a Mac, press Cmd where this page says Ctrl. Two are the same
+on a Mac: Ctrl+M, for a new machine, and Ctrl+C in the terminal.
 
 ## The library
 
@@ -87,8 +87,8 @@ To see every file by itself, press Ctrl+Shift+G, or the button with two sheets a
 
 Digistiph finds groups by the names of files and folders:
 
-- An instrument has at least three notes. "Kick 01" and "Kick 02" stay apart, for they are often different sounds. So
-  do the pads of a drum machine, "A1", "A2" and so on.
+- A multisample, the notes of one instrument, has at least three notes. "Kick 01" and "Kick 02" stay apart, for they
+  are often different sounds. So do the pads of a drum machine, "A1", "A2" and so on.
 - Copies in other formats are found if the names say how many bits they have, such as "24-bit" or "16-bit mono", or if
   only the ending of the file's name differs. They also have to be equally long.
 
@@ -134,7 +134,8 @@ The filters above the sounds show only some of them: by instrument, machine, gen
 ## Kits and packs
 
 A **kit** has 16 slots, one for each of the Digitakt's tracks or of the pads in a bank. A **pack** is a list of sounds
-of any length. Neither has copies of your sounds, only a note of where they are.
+of any length that you make yourself, not a sample pack from a shop. Kits and packs have no copies of your sounds, only
+a note of where they are.
 
 Make one with **New Kit…** or **New Pack…** under the **+** button. It opens at the right side of the window. **For**,
 below the sounds, says which sampler it is for: the Digitakt II or the MPC Sample. That decides the format of an
@@ -223,7 +224,7 @@ When you export, choose the card itself as the folder. Digistiph then puts kits 
 
 - Without the empty project, Digistiph exports only the sounds of the kit.
 - In names, letters such as "å" become "a". Other characters that the MPC Sample may not show become `-`.
-- If you stop an export, nothing of the project is left.
+- If you stop an export with **Stop** in the window, nothing of the project is left.
 
 ## Sending to the Digitakt II
 
@@ -263,7 +264,7 @@ You can list and export kits and packs without opening the window:
 If a name has spaces, put it in quotes: `digistiph export "My Kit" ~/Music`. The export is for the kit's own sampler.
 For the other one, add `--for mpc-sample` or `--for digitakt-2`. The sounds become mono or stereo, or stay as they
 are, as you chose last in the window. If you stop the export with Ctrl+C, the new folder stays, with the files that
-were done.
+were done. The MPC Sample can't load a kit from such a folder as a project.
 
 On a Mac, the command is inside the app. If the app is in Applications, write
 `/Applications/Digistiph.app/Contents/MacOS/digistiph` in place of `digistiph`.

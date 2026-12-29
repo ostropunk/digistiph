@@ -1,5 +1,6 @@
-//! The sidebar: everything, the favourites, kits and packs, and the groups that sounds are sorted in. A row in a
-//! group shows only that; the filters above the list can show several.
+//! The sidebar: all sounds, the favourites, the kits and packs, and a heading for each facet, such as Instrument. A
+//! click on a row under a heading shows only the sounds with that value. In the filters above the list
+//! several values can be chosen.
 
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use digistiph_core::browse::Facet;
 use digistiph_core::library::{Collection, CollectionKind};
 use digistiph_core::names;
 
-/// The groups in the sidebar. (Format is only among the filters.)
+/// The facets in the sidebar. (Format is only among the filters.)
 const GROUPS: [Facet; 5] = [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag];
 
 struct Section {

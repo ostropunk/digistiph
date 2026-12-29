@@ -1,5 +1,6 @@
 #!/bin/bash
-# Starts the app with a small library of made-up sounds, and takes pictures of its window: tiles.png and list.png.
+# Starts the app with a small library of made-up sounds, and takes pictures of the screen: empty.png (before there are
+# any sounds), tiles.png and list.png.
 # For GitHub's Mac. It fails if the app doesn't stay open, or if it doesn't find the sounds.
 set -euo pipefail
 app=$PWD/target/mac/Digistiph.app/Contents/MacOS/digistiph
@@ -24,7 +25,8 @@ with open(f"{root}/With Cover/Cover.png", "wb") as f:
     f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">2I5B", 200, 200, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
 PY
 
-# `show NAME GRID`: starts it, takes a picture, and ends it.
+# `take_picture NAME GRID`: starts the app, takes a picture called NAME.png, and ends the app. GRID is true for tiles
+# and false for a list.
 show() {
   printf 'grid = %s\nplay-at-once = false\n' "$2" > "$HOME/.config/digistiph/settings.toml"
   "$app" > "$pictures/$1.log" 2>&1 &

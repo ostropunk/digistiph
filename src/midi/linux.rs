@@ -82,8 +82,8 @@ impl System {
         while let Ok(event) = input.event_input() {
             match event.get_type() {
                 EventType::ClientStart | EventType::PortStart | EventType::PortChange => has_changed = true,
-                // (Its connection is gone too. That is told at once, for the device can be back before the list of
-                // devices is read again, and would then seem to be connected still.)
+                // (The connection to it is gone too. This is told at once: the device can be back before the list of
+                // devices is read again, and would then still seem to be connected.)
                 kind @ (EventType::ClientExit | EventType::PortExit) => {
                     has_changed = true;
                     if let Some(gone_address) = event.get_data::<Addr>() {

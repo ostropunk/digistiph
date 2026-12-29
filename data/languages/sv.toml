@@ -30,7 +30,7 @@ there_already = "”{name}” finns redan"
 [backup]
 daily = "daglig"
 for_upgrade = "före en uppgradering"
-for_restore = "före byte till en annan"
+for_restore = "före återgång till en annan"
 before_upgrade = "kunde inte spara en kopia av biblioteket innan det uppdaterades: {error}"
 damaged = "biblioteksfilen är skadad: {error}"
 newer = "”{name}” gjordes av en nyare Digistiph"
@@ -71,7 +71,7 @@ look = "Packa upp…"
 waiting = { one = "{count} paket i en zip-fil är inte uppackat", other = "{count} paket i zip-filer är inte uppackade" }
 ask_title = { one = "Packa upp ett nytt paket?", other = "Packa upp {count} nya paket?" }
 ask_body = "Dina mappar har paket i zip-filer. Vart och ett packas upp i en mapp bredvid sin zip-fil, som förblir som den är. Digistiph frågar inte igen om dem du tar bort bocken för."
-room = "Behöver {need} av {free} ledigt"
+room = "Behöver {need}; {free} är ledigt"
 too_little_room = "Inte plats nog: behöver {need}, men bara {free} är ledigt"
 all = "Alla"
 later = "Senare"
@@ -84,11 +84,11 @@ stopped = "stoppat"
 choose = "Välj zip-filer med paket"
 files = "Zip-filer"
 folder_title = "Var ska dina paket ligga?"
-folder_body = "Varje paket får en egen mapp där. Du kan ändra det senare under Mappar i menyn."
+folder_body = "Varje paket får en egen mapp där. Du kan välja en annan plats senare, under Mappar i menyn."
 folder_choose = "Välj mapp…"
 unpacking = "Packar upp ”{name}”"
 done = { one = "{count} paket har lagts till", other = "{count} paket har lagts till" }
-done_heading = "Alla paket lades inte till"
+done_heading = "Några paket kunde inte läggas till"
 
 [player]
 mute = "Stäng av ljudet"
@@ -233,7 +233,7 @@ collection_deleted = "”{name}” borttaget"
 collection_renamed = "nytt namn"
 added = "ljud tillagda"
 moved = "ljud flyttade"
-removed = "ljud borttaget"
+removed = "ljud uttaget"
 
 [correct]
 title = { one = "Sortera {count} ljud", other = "Sortera {count} ljud" }
@@ -247,7 +247,7 @@ new_tag = "Ny tagg"
 [machine]
 new_title = "Ny maskin"
 edit_title = "Ändra maskin"
-about = "Ljud med det här namnet i filens eller mappens namn hittas. Slå av dem som inte kommer från den."
+about = "Digistiph hittar mapparna med ljud som har det här namnet i filens eller mappens namn. Slå av de mappar vars ljud inte kommer från maskinen."
 name = "Namn, till exempel TR-909"
 words = "Andra stavningar, med komma emellan"
 found = { one = "{count} ljud hittat", other = "{count} ljud hittade" }

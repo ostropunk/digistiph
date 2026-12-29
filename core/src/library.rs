@@ -1,7 +1,8 @@
 //! The library: which folders Digistiph keeps track of, and what it knows about the sounds in them.
 //!
-//! One SQLite file. Everything in it except what only the library knows (corrections, favourites, tags,
-//! machines, kits and packs) can be rebuilt from the folders, so a scan is always safe to run.
+//! One SQLite file. Some things only the library knows: which folders it has, the user's corrections, favourites, tags,
+//! machines, kits and packs, and what the user has said about zip files. A scan leaves those alone. The rest can be
+//! found again by scanning the folders.
 //!
 //! - [`schema`]: the tables, and bringing an older file up to date
 //! - [`scan`]: the library's folders, and finding what is in them
@@ -9,7 +10,7 @@
 //! - [`marks`]: what only the library knows of a sound: corrections, favourites, tags, machines
 //! - [`collections`]: kits and packs
 //! - [`undo`]: taking back a change of the user's
-//! - [`writer`]: the window's writes, off its thread
+//! - [`writer`]: writes the window's changes, on a thread of its own
 //! - [`backup`]: copies of the library file
 //!
 //! Callers use what is in them as `library::…`: everything public is re-exported here, but for `backup`, which is

@@ -103,7 +103,7 @@ const ADD_ZIPS: &str = "
     ) WITHOUT ROWID;
 ";
 
-/// Adds which sampler a kit or pack is made for: the sampler's `key`.
+/// Adds which sampler a kit or pack is made for: the sampler's `saved_name`.
 const ADD_SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
 
 /// The version of the tables that this Digistiph works with.

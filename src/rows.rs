@@ -16,11 +16,11 @@ pub enum RowAction {
     ShowAll,
     ToggleFavourites,
     OpenCollection(i64),
-    /// Shows only this of the group, or all of it again.
+    /// Chooses this value and no other in the facet. If it is the only one already, takes it off.
     Only(Facet, FacetValue),
-    /// This too, or no longer.
+    /// Chooses this value too, or takes it off if it is chosen.
     Toggle(Facet, FacetValue),
-    /// Everything in the group.
+    /// Takes off all that is chosen in the facet.
     AnyOf(Facet),
     NewMachine,
     EditMachine(i64),
@@ -38,7 +38,7 @@ pub struct ChoiceRow {
     pub icon: Option<&'static str>,
 }
 
-/// What the sidebar and the filters show: the filter, how many sounds there are of each kind, and all machines and tags.
+/// What the sidebar and the filters show: the filter, how many sounds each value has, and all machines and tags.
 pub struct FilterContents<'a> {
     pub filter: &'a Filter,
     pub counts: &'a std::collections::HashMap<Facet, std::collections::HashMap<FacetValue, usize>>,
@@ -49,7 +49,7 @@ pub struct FilterContents<'a> {
 }
 
 impl FilterContents<'_> {
-    /// The rows of a group. `action_for`: what a click on the row of a value does.
+    /// The rows of a facet. `action_for`: what a click on the row of a value does.
     pub fn rows_of(&self, facet: Facet, action_for: fn(Facet, FacetValue) -> RowAction) -> Vec<ChoiceRow> {
         let no_counts = Default::default();
         let counts = self.counts.get(&facet).unwrap_or(&no_counts);

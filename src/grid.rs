@@ -1,4 +1,4 @@
-//! The grid: the folders in the place that shows, the kits and packs, and the sounds, each with its shape.
+//! The grid: tiles for the kits and packs, for the folders in the open folder, and for the sounds in it.
 
 use std::cell::RefCell;
 use std::rc::Rc;

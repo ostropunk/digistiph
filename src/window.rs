@@ -95,7 +95,7 @@ pub struct Window {
     search: gtk::SearchEntry,
     filter_bar: FilterBar,
     show_all: gtk::Button,
-    /// The filters, the path of folders to the one that shows, and the number of sounds.
+    /// What is above the sounds: the filters, the path of folders down to the open one, and the number of sounds.
     view_header: gtk::Box,
     /// What the path above the sounds shows: the folders from the library's own folder down to the one that is
     /// open, and the name of the open group. None until it is first shown.
@@ -106,7 +106,7 @@ pub struct Window {
     sidebar: Sidebar,
     list: Rc<SoundList>,
     grid: Rc<Grid>,
-    /// The list, or why it is empty.
+    /// The list, the grid, and the pages that show when there are no sounds to list.
     pages: gtk::Stack,
     panel: Rc<Panel>,
     panel_split: adw::OverlaySplitView,
@@ -140,7 +140,7 @@ pub struct Window {
     scanner: Scanner,
     data: RefCell<LibraryData>,
     filter: RefCell<Filter>,
-    /// What the list or grid was last filled by.
+    /// The filter that applied when the list or grid was last filled.
     shown_filter: RefCell<Filter>,
     /// The id of the kit or pack that the user has opened. The panel shows it once it has been read.
     open_id: Cell<Option<i64>>,
@@ -1083,7 +1083,7 @@ impl Window {
     }
 
     fn leave_out_folder(self: &This, folder: PathBuf) {
-        // (The library's own folder is removed, not left out.)
+        // (One of the library's own folders can't be left out, only removed. The user does that in this dialog.)
         if self.data.borrow().roots.contains(&folder) {
             return self.show_folders();
         }
@@ -1100,7 +1100,8 @@ impl Window {
         );
     }
 
-    /// Says why a folder couldn't be opened in the file manager.
+    /// Gives the function to call when the file manager has been asked to open a folder. If that failed, the function
+    /// tells the user why.
     fn tell_if_not_opened(&self) -> impl FnOnce(Result<(), glib::Error>) + 'static {
         let weak = self.toasts.downgrade();
         move |result| {
@@ -1134,7 +1135,7 @@ impl Window {
                 // (It may only have been a cover that came or went.)
                 self.grid.pictures.reload_all(has_changes);
                 if has_changes {
-                    // (Which tells of zip files once it is done.)
+                    // (Once the library has been read, zip files are announced too.)
                     self.reload();
                 } else {
                     self.announce_zips();
