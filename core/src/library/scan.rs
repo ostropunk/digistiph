@@ -606,7 +606,16 @@ fn write_sound(
 ) -> rusqlite::Result<()> {
     let ReadSound { path: path_key, file_state, fingerprint, info } = read_sound;
     let path = Path::new(&path_key);
-    let id = match known_sounds.get(&path_key) {
+    // (Its place in the library may have gone, in this scan, to a file with a new path that held the same.)
+    let is_still_there = |known_sound: &&KnownSound| -> rusqlite::Result<bool> {
+        transaction
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM sounds WHERE id = ?1 AND path = ?2)")?
+            .query_row(params![known_sound.id, path_key], |row| row.get(0))
+    };
+    let known_sound = known_sounds.get(&path_key);
+    let known_sound =
+        if known_sound.as_ref().map(is_still_there).transpose()? == Some(true) { known_sound } else { None };
+    let id = match known_sound {
         Some(known_sound) => {
             report.changed += 1;
             Some(known_sound.id)

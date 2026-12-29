@@ -125,6 +125,23 @@ fn corrections_stay() {
     assert_eq!(&*library.sound_named("Uno").instrument, "hihat");
 }
 
+/// A sound that was missing comes back under another name, and at the same time another file has got its old name.
+#[test]
+fn a_moved_sound_keeps_its_marks_when_its_old_name_is_taken() {
+    let library = TestLibrary::new("lib-old-name");
+    let old_path = library.write_sound("Zap.wav", 50.0);
+    library.scan();
+    set_favourite(&library.conn, &[library.sound_named("Zap").id], true).unwrap();
+    std::fs::remove_file(&old_path).unwrap();
+    library.scan();
+    library.write_sound("Alarm.wav", 50.0);
+    std::fs::write(&old_path, to_wav_16(&tone(48000, 1, 0.3, 70.0))).unwrap();
+    let report = library.scan();
+    assert_eq!((report.moved, report.added, report.changed), (1, 1, 0));
+    assert_eq!(library.sound_names(), ["Alarm", "Zap"]);
+    assert!(library.sound_named("Alarm").is_favourite && !library.sound_named("Zap").is_favourite);
+}
+
 /// Two files that hold the same are two sounds, and one that is moved takes its own marks along.
 #[test]
 fn copies_are_sounds_of_their_own() {
@@ -417,7 +434,6 @@ fn zips_in_the_folders() {
     assert!(waiting_names().is_empty());
     std::fs::rename(path_of("Moved/half.zip"), path_of("half.zip")).unwrap();
     library.scan();
-    assert!(waiting_names().is_empty());
     assert!(waiting_names().is_empty());
     assert_eq!(library.scan().added, 0);
     std::fs::remove_dir_all(path_of("New/Pack One")).unwrap();

@@ -196,9 +196,6 @@ impl Scanner {
                 // Since when a scan has been waiting to be made.
                 let mut waiting_since: Option<Instant> = None;
                 loop {
-                    if !has_scan_pending {
-                        waiting_since = None;
-                    }
                     // (The first backup waits for the first scan, so that what that finds is in it.)
                     if !has_scan_pending && !is_damaged && Instant::now() >= next_backup {
                         next_backup = Instant::now() + BACKUP_CHECK_INTERVAL;
@@ -297,7 +294,8 @@ impl Scanner {
                         }
                         None => {
                             has_scan_pending = false;
-                            let is_quiet = waiting_since.is_none_or(|since| since.elapsed() < MAX_SCAN_DELAY);
+                            let is_quiet =
+                                waiting_since.take().is_none_or(|since| since.elapsed() < MAX_SCAN_DELAY);
                             unavailable_roots = update_watches(&conn, &unavailable_roots);
                             let _ = event_sender.send_blocking(ScannerEvent::ScanRunning(true));
                             let scan_start = std::time::Instant::now();

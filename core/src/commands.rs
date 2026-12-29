@@ -22,7 +22,9 @@ pub fn run(arguments: &[&str]) -> ExitCode {
         ["export", name, target] if !name.starts_with("--") && !target.starts_with('-') => {
             export(&library_path, name, Path::new(target), None)
         }
-        ["export", name, target, "--for", key] | ["export", "--for", key, name, target] => {
+        ["export", name, target, "--for", key] | ["export", "--for", key, name, target]
+            if !name.starts_with("--") && !target.starts_with('-') =>
+        {
             let Some(sampler) = Sampler::from_saved_name(key) else { return print_usage_error() };
             export(&library_path, name, Path::new(target), Some(sampler))
         }
@@ -216,8 +218,13 @@ mod tests {
         let e = export("Bl\u{e5}", &library_path.join("x"), None).unwrap_err().to_string();
         assert!(e.contains("library.db"), "{e}");
         // An option isn't a folder.
-        for words in [["export", "--for", "x"], ["export", "Kit", "--help"], ["export", "Kit", "-h"]] {
-            assert_eq!(format!("{:?}", run(&words)), format!("{:?}", ExitCode::from(2)));
+        for words in [
+            &["export", "--for", "x"][..],
+            &["export", "Kit", "--help"],
+            &["export", "Kit", "-h"],
+            &["export", "Kit", "--help", "--for", "mpc-sample"],
+        ] {
+            assert_eq!(format!("{:?}", run(words)), format!("{:?}", ExitCode::from(2)));
         }
     }
 }
