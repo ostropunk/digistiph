@@ -21,6 +21,7 @@ cp LICENSE $app/Contents/Resources/
 # The settings and pictures that GTK looks for.
 cp "$from"/glib-2.0/schemas/*.xml $app/Contents/Resources/share/glib-2.0/schemas/
 glib-compile-schemas $app/Contents/Resources/share/glib-2.0/schemas
+cp packaging/mac/fonts.conf $app/Contents/Resources/share/
 cp -RL "$from"/icons/{Adwaita,hicolor} $app/Contents/Resources/share/icons/
 
 # The libraries, with their paths changed to those in the app.

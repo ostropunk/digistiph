@@ -49,6 +49,10 @@ the Finder isn't told the language or where other programs are; `mac_app.rs` fin
 On a Mac, GTK draws without the graphics chip (`GSK_RENDERER=cairo`). With the chip, the window is black on GitHub's
 Macs, for GTK's own example programs too. To try the chip on another Mac, set `GSK_RENDERER=gl`.
 
+Letters are measured and drawn with FreeType (`PANGOCAIRO_BACKEND=fc`), because the tops of some are cut off with the
+Mac's own way. `packaging/mac/fonts.conf` says where the fonts are and which one to use: Helvetica Neue. The first start is
+slower, since it looks through all fonts once.
+
 `packaging/mac/app.sh` makes the Mac app, with GTK and everything else that it needs inside.
 `.github/workflows/mac.yml` runs the tests on a Mac at GitHub, makes the app and starts it. That happens at each push,
 unless only documents or the Arch package changed.

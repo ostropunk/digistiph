@@ -31,6 +31,11 @@ pub fn prepare_environment() {
     if !is_set("GSK_RENDERER") {
         set_variable("GSK_RENDERER", "cairo".into());
     }
+    // The Mac's own way of measuring letters places them higher than GTK expects, and their tops are cut off. FreeType's
+    // way ("fc") doesn't.
+    if !is_set("PANGOCAIRO_BACKEND") {
+        set_variable("PANGOCAIRO_BACKEND", "fc".into());
+    }
     let mut path =
         std::env::var_os("PATH").filter(|path| !path.is_empty()).unwrap_or_else(|| "/usr/bin:/bin".into());
     path.push(":");
@@ -42,6 +47,7 @@ pub fn prepare_environment() {
         // add-ons, which may not fit the libraries in the app.)
         set_variable("GIO_MODULE_DIR", share.join("no-modules").into());
         set_variable("GDK_PIXBUF_MODULE_FILE", share.join("no-modules.cache").into());
+        set_variable("FONTCONFIG_FILE", share.join("fonts.conf").into());
         set_variable("XDG_DATA_DIRS", share.into());
     }
 }
