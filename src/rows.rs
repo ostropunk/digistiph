@@ -138,8 +138,7 @@ impl ChoiceList {
         line.append(&name);
         line.append(&gtk::Label::builder().css_classes(["dim-label", "numeric", "caption"]).build());
         if let RowAction::Only(Facet::Machine, FacetValue::Id(id)) = row.action {
-            let edit_button =
-                ui::row_button("document-edit-symbolic", &t!("sidebar.edit_machine", name = row.name));
+            let edit_button = ui::row_button("document-edit-symbolic", "");
             let on_action = self.on_action.clone();
             edit_button.connect_clicked(move |_| on_action(RowAction::EditMachine(id)));
             line.append(&edit_button);
@@ -162,6 +161,10 @@ fn update_row(widget: &gtk::ListBoxRow, row: &ChoiceRow) {
     }
     if let Some(count) = count {
         count.set_text(&number);
+        // (Only a machine has a button after the count.)
+        if let Some(edit_button) = count.next_sibling() {
+            ui::set_label(&edit_button, &t!("sidebar.edit_machine", name = row.name));
+        }
     }
     ui::mark_chosen(widget, row.is_on);
     let mut spoken = format!("{} {number}", row.name);

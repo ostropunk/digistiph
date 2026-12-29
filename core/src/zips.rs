@@ -121,13 +121,20 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
     let has_wav_folder = files.iter().any(|(_, path, _)| is_in_wav_folder(path));
     let is_for_other_sampler = |path: &[String]| path.len() > 1 && is_sampler_folder(&path[0]);
     let has_other_sounds = files.iter().any(|(_, path, _)| !is_for_other_sampler(path));
-    // If there is a WAV folder, the files outside it that have the same name as one in it are copies, and are left
-    // out. Others stay, such as those in a folder of loops.
-    let wav_folder_names: HashSet<&str> = files
-        .iter()
-        .filter(|(_, path, _)| is_in_wav_folder(path))
-        .map(|(_, path, _)| path[path.len() - 1].as_str())
-        .collect();
+    // If there is a WAV folder, the copies outside it of files in it are left out. Others stay, such as those in a
+    // folder of loops. The name alone doesn't make a copy, for many packs call their files 01, 02 and so on: the size
+    // or the name of the nearest folder has to be the same too.
+    let nearest_folder = |path: &[String]| path.len().checked_sub(2).map(|i| path[i].to_lowercase());
+    let mut wav_folder_files: HashMap<&str, Vec<(u64, Option<String>)>> = HashMap::new();
+    for (_, path, size) in files.iter().filter(|(_, path, _)| is_in_wav_folder(path)) {
+        wav_folder_files.entry(&path[path.len() - 1]).or_default().push((*size, nearest_folder(path)));
+    }
+    let is_wav_copy = |path: &[String], size: u64| {
+        wav_folder_files.get(path[path.len() - 1].as_str()).is_some_and(|same_names| {
+            let folder = nearest_folder(path);
+            same_names.iter().any(|(wav_size, wav_folder)| *wav_size == size || *wav_folder == folder)
+        })
+    };
     // Apple Loops are often the same sounds as the WAV files, in another format. Those are left out. But sometimes a
     // loop is there only as an Apple Loop.
     let is_apple_loop = |path: &[String]| {
@@ -150,12 +157,8 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
     let wanted = files
         .iter()
         .filter(|(_, path, _)| !is_loop_copy(path))
-        .filter(|(_, path, _)| match (has_wav_folder, has_other_sounds) {
-            (true, _) => {
-                is_in_wav_folder(path)
-                    || (!is_for_other_sampler(path)
-                        && !wav_folder_names.contains(path[path.len() - 1].as_str()))
-            }
+        .filter(|(_, path, size)| match (has_wav_folder, has_other_sounds) {
+            (true, _) => is_in_wav_folder(path) || !(is_for_other_sampler(path) || is_wav_copy(path, *size)),
             (_, true) => !is_for_other_sampler(path),
             _ => true,
         })
@@ -414,6 +417,10 @@ pub fn unpack(
             done_bytes += byte_count as u64;
             progress(done_bytes, total_bytes);
         }
+        // (Only at the end of the file does the `zip` library compare its checksum, and give an error if it is wrong.)
+        if entry_reader.into_inner().read(&mut buffer[..1])? > 0 {
+            return Err(zip::result::ZipError::InvalidArchive("a file is longer than its size".into()).into());
+        }
         if let Some(time) = modified {
             let _ = out_file.set_modified(time);
         }
@@ -642,6 +649,8 @@ mod tests {
                 ("909 Test Pack/MPC1000 and MPC2500/909 Test Pack/BD 01.wav", b"one"),
                 ("909 Test Pack/Kontakt 5.6/Samples/BD 01.wav", b"one"),
                 ("909 Test Pack/Bonus/Loop.wav", b"three"),
+                ("909 Test Pack/Bonus/SD 01.wav", b"another sound"),
+                ("909 Test Pack/16 bit/01. Clean Kit/SD 01.wav", b"the same, shorter"),
                 ("909 Test Pack/Read me.pdf", b"x"),
                 ("909 Test Pack/WAV/._BD 01.wav", b"x"),
                 ("__MACOSX/909 Test Pack/WAV/._BD 01.wav", b"x"),
@@ -650,12 +659,13 @@ mod tests {
         let pack = unpack_one(&zip, &packs_folder).unwrap();
         assert_eq!(
             pack,
-            UnpackedPack { folder: packs_folder.join("909 Test Pack"), sound_count: 3, left_out_count: 2 }
+            UnpackedPack { folder: packs_folder.join("909 Test Pack"), sound_count: 4, left_out_count: 3 }
         );
         assert_eq!(
             files_below(&packs_folder),
             [
                 "909 Test Pack/Bonus/Loop.wav",
+                "909 Test Pack/Bonus/SD 01.wav",
                 "909 Test Pack/Kits/01. Clean Kit/BD 01.wav",
                 "909 Test Pack/Kits/01. Clean Kit/SD 01.wav",
             ]
@@ -666,7 +676,7 @@ mod tests {
         );
         // Unpacking it again gives an error, and what is there stays as it is.
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::AlreadyUnpacked(_))));
-        assert_eq!(files_below(&packs_folder).len(), 3);
+        assert_eq!(files_below(&packs_folder).len(), 4);
     }
 
     /// Without a WAV folder, everything is unpacked but the copies for other samplers. If there is nothing else,
@@ -698,6 +708,24 @@ mod tests {
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::NoSounds)));
         std::fs::write(&zip, b"no zip").unwrap();
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::Zip(_))));
+    }
+
+    #[test]
+    fn a_damaged_zip_file_is_not_unpacked() {
+        let temp_dir = TempDir::new("zip-damaged");
+        let (zip, packs_folder) = (temp_dir.path().join("x.zip"), temp_dir.path().join("Packs"));
+        let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("P/a.wav", options).unwrap();
+        writer.write_all(b"GOODGOOD").unwrap();
+        writer.finish().unwrap();
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let start = bytes.windows(4).position(|part| part == b"GOOD").unwrap();
+        bytes[start] = b'X';
+        std::fs::write(&zip, bytes).unwrap();
+        assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::Io(_))));
+        assert_eq!(files_below(&packs_folder), Vec::<String>::new());
     }
 
     /// No file ends up outside the pack's own folder, and nothing is left of a pack that was stopped.

@@ -207,7 +207,7 @@ impl Window {
         let is_in_library = library::roots(&self.conn)
             .is_ok_and(|roots| roots.iter().any(|root| packs_folder.starts_with(root)));
         let unpack_jobs = zips.into_iter().map(|zip| (zip, packs_folder.clone())).collect();
-        if self.unpack_zips(unpack_jobs).await > 0 && !is_in_library {
+        if self.unpack_zips(unpack_jobs).await && !is_in_library {
             self.scanner.send(ScannerCommand::AddRoot(packs_folder));
         }
         Some(())
@@ -269,9 +269,9 @@ impl Window {
         }
     }
 
-    /// Unpacks packs. Each job is a zip file, and the folder where the pack's own folder is made. Gives how many
-    /// packs were unpacked.
-    async fn unpack_zips(self: &This, unpack_jobs: Vec<(PathBuf, PathBuf)>) -> usize {
+    /// Unpacks packs. Each job is a zip file, and the folder where the pack's own folder is made. Gives whether
+    /// there are packs in those folders now, also if they were unpacked earlier.
+    async fn unpack_zips(self: &This, unpack_jobs: Vec<(PathBuf, PathBuf)>) -> bool {
         self.zip_banner.set_revealed(false);
         let work = move |stop: &AtomicBool, report_progress: &(dyn Fn(Progress) + Sync)| {
             let progress = |zip: &Path, fraction: f64| {
@@ -279,7 +279,10 @@ impl Window {
             };
             zips::unpack_all(&unpack_jobs, stop, &progress)
         };
-        let Some(unpacked) = self.run_in_background(work).await else { return 0 };
+        let Some(unpacked) = self.run_in_background(work).await else {
+            // (If the user closed the window, some packs may have been unpacked.)
+            return self.is_closing.get();
+        };
         let count = unpacked.unpacked.len();
         if count > 0 {
             self.settle_zips(unpacked.unpacked.into_iter().map(|zip| (zip, ZipState::Done)).collect()).await;
@@ -289,7 +292,7 @@ impl Window {
         let failed: Vec<(String, String)> =
             unpacked.failed.iter().map(|(zip, e)| (fsx::name_of(zip), e.to_string())).collect();
         self.report_failures(&t!("zip.done_heading"), &failed);
-        count
+        count > 0 || unpacked.failed.iter().any(|(_, e)| matches!(e, zips::Error::AlreadyUnpacked(..)))
     }
 
     pub(super) fn export_open_collection(self: &This) {

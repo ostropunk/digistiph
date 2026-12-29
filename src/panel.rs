@@ -264,7 +264,12 @@ impl Panel {
             line.append(&key_label);
         }
         let row = gtk::ListBoxRow::builder().child(&line).build();
-        row.update_property(&[gtk::accessible::Property::Label(&t!("kit.slot", nr = position, name = name))]);
+        let spoken = if is_kit {
+            t!("kit.slot", nr = position, name = name)
+        } else {
+            t!("kit.pack_sound", nr = position, name = name)
+        };
+        row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
 
         let drop_target =
             gtk::DropTarget::new(Dragged::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);

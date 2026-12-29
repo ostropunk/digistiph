@@ -134,7 +134,7 @@ pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
     dialog.add_css_class("digistiph-keys");
     let mut sections: Vec<&str> = vec![];
     for shortcut in SHORTCUTS {
-        if !shortcut.section_key.is_empty() && !sections.contains(&shortcut.section_key) {
+        if !sections.contains(&shortcut.section_key) {
             sections.push(shortcut.section_key);
         }
     }

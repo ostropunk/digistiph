@@ -8,7 +8,8 @@ use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::panel::PanelAction;
-use crate::{dialogs, items, ui};
+use crate::{dialogs, ui};
+use digistiph_core::groups::SoundRow;
 use digistiph_core::library::{self, Collection, CollectionItem, CollectionKind, SLOT_COUNT};
 use digistiph_core::{browse, fsx, settings};
 
@@ -155,14 +156,12 @@ impl Window {
             .collect();
         browse::sort_sounds(&mut sounds, browse::SortBy::Name, false);
         // (From a group only one sound is added: the one that plays for the group.)
-        let mut rows = self.sound_rows(&self.data.borrow(), &browse::Filter::default(), sounds);
-        rows.retain(|row| !matches!(row, items::ShownItem::GroupMember(_)));
-        let ids: Vec<i64> = rows
-            .iter()
-            .filter_map(|row| row.main_sound())
-            .map(|sound| sound.id)
-            .take(SLOT_COUNT as usize)
-            .collect();
+        let rows = if self.is_action_on("groups") {
+            browse::place_multisamples(self.data.borrow().groups.rows(sounds), false)
+        } else {
+            sounds.into_iter().map(SoundRow::Sound).collect()
+        };
+        let ids: Vec<i64> = rows.iter().map(|row| row.main_sound().id).take(SLOT_COUNT as usize).collect();
         let name = kit_name_from_folder(folder);
         let name = library::free_collection_name(&self.conn, &name).unwrap_or(name);
         if rows.len() > ids.len() {

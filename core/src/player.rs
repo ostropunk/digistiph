@@ -212,11 +212,13 @@ impl Mixer {
         let mut mix_voice = |voice: &mut Voice| -> bool {
             let frame_count = voice.sound.audio.frame_count() as f64;
             let step = voice.speed * f64::from(voice.sound.audio.rate) / f64::from(rate);
-            let is_looping = is_repeating && !voice.is_let_go && frame_count >= 1.0;
+            // (While it fades out it goes on looping: if it ended in the middle of the fade, there would be a click.)
+            let is_looping =
+                is_repeating && frame_count >= 1.0 && (!voice.is_let_go || voice.fade_secs.is_some());
             let fade_step = voice.fade_secs.map(|secs| 1.0 / (secs * rate).max(1.0));
             for frame in out.chunks_exact_mut(2) {
                 if voice.position >= frame_count {
-                    if !is_looping || fade_step.is_some() {
+                    if !is_looping {
                         return true;
                     }
                     voice.position %= frame_count;
@@ -819,6 +821,25 @@ mod tests {
         let mut out = vec![0.0; 2000];
         mixer.fill_output(&mut out, 48000.0);
         assert!(out[0] > 1.2 && (out[1998] - 0.25).abs() < 0.001);
+    }
+
+    /// With Repeat on, a key is let go when its loop is near the end.
+    #[test]
+    fn a_loop_that_is_let_go_fades() {
+        let mut mixer =
+            Mixer { target_volume: 1.0, current_volume: 1.0, is_repeating: true, ..Default::default() };
+        mixer.play_key(sound_of(vec![1.0; 960]), KeyPress { level: 1.0, ..key_press(1, 1.0) });
+        let mut out = vec![0.0; 800];
+        mixer.fill_output(&mut out, 48000.0);
+        mixer.release_keys(|_| true);
+        let mut out = vec![0.0; 9600];
+        mixer.fill_output(&mut out, 48000.0);
+        assert!(
+            out.chunks(2)
+                .map(|frame| frame[0])
+                .is_sorted_by(|first, second| first - second < 0.01 && second <= first)
+        );
+        assert!(out[0] > 0.98 && out[9598] == 0.0 && mixer.fading_voices.is_empty());
     }
 
     fn key_press(id: u32, speed: f64) -> KeyPress {

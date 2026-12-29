@@ -90,6 +90,14 @@ impl SoundRow {
             SoundRow::Group(group) => &group.name,
         }
     }
+
+    /// The sound itself, or the one that plays for the group.
+    pub fn main_sound(&self) -> &Arc<Sound> {
+        match self {
+            SoundRow::Sound(sound) => sound,
+            SoundRow::Group(group) => &group.main_sound,
+        }
+    }
 }
 
 /// How good a format is: more bits, then more channels.

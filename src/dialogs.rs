@@ -307,6 +307,7 @@ pub fn ask_machine(
     let answers: Rc<PlaceAnswers> = Rc::default();
     let search_input = Arc::new((sounds, roots, excluded));
     let latest_search = Rc::new(Cell::new(0u64));
+    let search_to_drop = latest_search.clone();
     let start_search = {
         let (weak_name_entry, weak_words_entry, weak_button, found_places) =
             (name_entry.downgrade(), words_entry.downgrade(), save_button.downgrade(), found_places.clone());
@@ -365,7 +366,10 @@ pub fn ask_machine(
     for entry in [&name_entry, &words_entry] {
         let (start_search, typing_delay, weak_button) =
             (start_search.clone(), typing_delay.clone(), save_button.downgrade());
+        let latest_search = search_to_drop.clone();
         entry.connect_changed(move |_| {
+            // (A search that is under way is for what was typed before.)
+            latest_search.set(latest_search.get() + 1);
             if let Some(save_button) = weak_button.upgrade() {
                 save_button.set_sensitive(false);
             }
