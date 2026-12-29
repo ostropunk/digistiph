@@ -245,23 +245,45 @@ pub fn at_rate(sound: Samples, rate: u32) -> Result<Samples, Error> {
     Ok(Samples { rate, data: output.take_data(), bits: None, ..sound })
 }
 
-/// The bytes of a WAV file with 16 bits a sample.
-pub fn wav_16(sound: &Samples) -> Vec<u8> {
-    let bytes = sound.data.len() * 2;
-    let (channels, rate) = (sound.channels as u16, sound.rate);
-    let mut out = Vec::with_capacity(44 + bytes);
+/// The beginning of a WAV file, up to the samples.
+fn wav_head(sound: &Samples, bits: u16) -> Vec<u8> {
+    let (channels, rate, wide) = (sound.channels as u16, sound.rate, bits / 8);
+    let bytes = sound.data.len() * usize::from(wide);
+    // (With what makes the length even, which the file's own length counts.)
+    let whole = bytes + bytes % 2;
+    let mut out = Vec::with_capacity(44 + whole);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + bytes as u32).to_le_bytes());
+    out.extend_from_slice(&(36 + whole as u32).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
-    out.extend_from_slice(&(channels * 2).to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(channels * wide)).to_le_bytes());
+    out.extend_from_slice(&(channels * wide).to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(bytes as u32).to_le_bytes());
+    out
+}
+
+/// The bytes of a WAV file with 24 bits a sample: as much as a sound has here, so nothing needs to hide the
+/// rounding.
+pub fn wav_24(sound: &Samples) -> Vec<u8> {
+    let mut out = wav_head(sound, 24);
+    for s in &sound.data {
+        let value = (f64::from(*s) * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+        out.extend_from_slice(&value.to_le_bytes()[..3]);
+    }
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    out
+}
+
+/// The bytes of a WAV file with 16 bits a sample.
+pub fn wav_16(sound: &Samples) -> Vec<u8> {
+    let mut out = wav_head(sound, 16);
     // Rounding to fewer steps makes a faint buzz that follows the sound; noise smaller than hearing
     // hides it. Not for what has 16 bits already, which stays bit for bit, nor in silence.
     let is_exact = sound.bits == Some(16);
@@ -436,6 +458,25 @@ pub mod tests {
         std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
         assert!(read(&file, 10).is_ok_and(|s| s.frames() > 2000));
         assert!(read(d.path(), 10).is_err());
+    }
+
+    #[test]
+    fn twenty_four_bits_keep_all_of_it() {
+        let d = TempDir::new("audio-24");
+        let file = d.path().join("a.wav");
+        // (An odd number of bytes.)
+        let sound = Samples { data: vec![0.0, 0.5, -1.0, 1.0, -0.000_000_12], ..tone(44100, 1, 0.1, 440.0) };
+        let bytes = wav_24(&sound);
+        assert_eq!(bytes.len(), 44 + 15 + 1);
+        assert_eq!(bytes[4..8], (bytes.len() as u32 - 8).to_le_bytes());
+        std::fs::write(&file, &bytes).unwrap();
+        let back = read(&file, 10).unwrap();
+        assert_eq!((back.rate, back.bits, back.frames()), (44100, Some(24), 5));
+        assert!(
+            back.data.iter().zip(&sound.data).all(|(a, b)| (a - b).abs() < 0.000_000_13),
+            "{:?}",
+            back.data
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Kits and packs. A kit has 16 slots, as the Digitakt II has tracks; a pack any number of sounds in
+//! Kits and packs. A kit has 16 slots, as the Digitakt II has tracks and
+//! the MPC Sample pads; a pack any number of sounds in
 //! order. Both only point to sounds: no file is touched.
 
 use std::collections::HashMap;
@@ -7,12 +8,10 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::now;
+use crate::samplers::Sampler;
 
-/// The slots of a kit: one for each of the Digitakt II's tracks.
+/// The slots of a kit: one for each of the Digitakt II's tracks, or the pads of a bank on the MPC Sample.
 pub const SLOTS: i64 = 16;
-
-/// The most samples a project on the Digitakt II can hold (its manual, OS 1.17).
-pub const PROJECT_MOST: usize = 1016;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -25,6 +24,8 @@ pub struct Collection {
     pub id: i64,
     pub name: String,
     pub kind: Kind,
+    /// Which it is made for.
+    pub sampler: Sampler,
     pub count: usize,
 }
 
@@ -40,12 +41,14 @@ pub struct Item {
 
 pub fn collections(conn: &Connection) -> rusqlite::Result<Vec<Collection>> {
     conn.prepare(
-        "SELECT id, name, kind, (SELECT count(*) FROM items WHERE collection = id) FROM collections
+        "SELECT id, name, kind, (SELECT count(*) FROM items WHERE collection = id), sampler FROM collections
          ORDER BY kind, name COLLATE NOCASE",
     )?
     .query_map([], |r| {
         let kind = if r.get::<_, String>(2)? == "kit" { Kind::Kit } else { Kind::Pack };
-        Ok(Collection { id: r.get(0)?, name: r.get(1)?, kind, count: r.get::<_, i64>(3)? as usize })
+        let sampler = Sampler::from_key(&r.get::<_, String>(4)?).unwrap_or_default();
+        let count = r.get::<_, i64>(3)? as usize;
+        Ok(Collection { id: r.get(0)?, name: r.get(1)?, kind, sampler, count })
     })?
     .collect()
 }
@@ -57,15 +60,20 @@ fn is_free(conn: &Connection, name: &str, but: Option<i64>) -> rusqlite::Result<
 }
 
 /// Makes an empty one. None: the name is taken, or empty.
-pub fn create_collection(conn: &Connection, name: &str, kind: Kind) -> rusqlite::Result<Option<i64>> {
+pub fn create_collection(
+    conn: &Connection,
+    name: &str,
+    kind: Kind,
+    sampler: Sampler,
+) -> rusqlite::Result<Option<i64>> {
     let name = name.trim();
     if !is_free(conn, name, None)? {
         return Ok(None);
     }
     let kind = if kind == Kind::Kit { "kit" } else { "pack" };
     conn.execute(
-        "INSERT INTO collections (name, kind, created) VALUES (?1, ?2, ?3)",
-        params![name, kind, now()],
+        "INSERT INTO collections (name, kind, created, sampler) VALUES (?1, ?2, ?3, ?4)",
+        params![name, kind, now(), sampler.key()],
     )?;
     Ok(Some(conn.last_insert_rowid()))
 }
@@ -89,6 +97,11 @@ pub fn rename_collection(conn: &Connection, id: i64, name: &str) -> rusqlite::Re
     }
     conn.execute("UPDATE collections SET name = ?2 WHERE id = ?1", params![id, name])?;
     Ok(true)
+}
+
+pub fn set_sampler(conn: &Connection, id: i64, sampler: Sampler) -> rusqlite::Result<()> {
+    conn.execute("UPDATE collections SET sampler = ?2 WHERE id = ?1", params![id, sampler.key()])?;
+    Ok(())
 }
 
 pub fn delete_collection(conn: &Connection, id: i64) -> rusqlite::Result<()> {

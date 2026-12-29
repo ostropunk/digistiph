@@ -7,10 +7,9 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::{This, Window};
-use crate::digitakt::Elektroid;
 use crate::library::{self, Collection, Item, Kind, SLOTS};
 use crate::panel::Act;
-use crate::{browse, dialogs, fsx, ui};
+use crate::{browse, dialogs, fsx, settings, ui};
 
 /// A folder's name as a kit's: "01. Clean Kit" is "Clean Kit".
 fn kit_name(folder: &Path) -> String {
@@ -57,7 +56,7 @@ impl Window {
         self.bar.show_add(self.panel.open.borrow().as_ref().map(|c| c.name.as_str()));
         let has_sounds = !self.panel.items.borrow().is_empty();
         self.enable("export", has_sounds);
-        self.enable("send", has_sounds && Elektroid::find().is_some());
+        self.enable("send", has_sounds && self.panel.can_send());
         self.sidebar.show_collections(all, self.panel.open_id());
     }
 
@@ -109,9 +108,9 @@ impl Window {
 
     /// Makes one with these sounds, and opens it.
     fn make_collection(self: &This, name: String, kind: Kind, sounds: Vec<i64>) {
-        let asked = sounds.len();
+        let (asked, sampler) = (sounds.len(), settings::sampler());
         let write = move |c: &rusqlite::Connection| {
-            let Some(id) = library::create_collection(c, &name, kind)? else { return Ok(None) };
+            let Some(id) = library::create_collection(c, &name, kind, sampler)? else { return Ok(None) };
             Ok(Some((id, library::add_items(c, id, &sounds, 1)?.0)))
         };
         self.change(t!("done.collection"), write, move |w, made| match made {
@@ -279,6 +278,14 @@ impl Window {
                 self.change(t!("done.moved"), write, move |w, ()| w.panel.choose(to));
             }
             Act::Swap(..) => {}
+            Act::For(sampler) => {
+                // (At once, for an export may come right after. If it can't be saved, it is shown as it was.)
+                self.panel.show_sampler(sampler);
+                self.show_open(&self.data.borrow().collections);
+                let write = move |c: &rusqlite::Connection| library::set_sampler(c, id, sampler);
+                // The next one is for it too.
+                self.change(t!("done.sampler"), write, move |_, ()| settings::set_sampler(sampler));
+            }
             // One sound dropped on a slot goes there, whatever is in it; several where there is room.
             Act::Drop(sounds, place) => match (&sounds[..], place) {
                 ([sound], Some(place)) if self.panel.is_kit() => self.set_slot(place, *sound),

@@ -22,12 +22,14 @@ pub fn kind(key: &str) -> String {
     named("kind", crate::classify::KINDS, key)
 }
 
+/// "44.1 kHz".
+pub fn rate(rate: u32) -> String {
+    t!("sound.khz", rate = crate::lang::decimal(format!("{}", f64::from(rate) / 1000.0)))
+}
+
 /// "48 kHz · 24-bit · stereo".
 pub fn format(s: &Sound) -> String {
-    let rate = s.rate.map(|r| {
-        let khz = crate::lang::decimal(format!("{}", f64::from(r) / 1000.0));
-        t!("sound.khz", rate = khz)
-    });
+    let rate = s.rate.map(rate);
     let bits = s.bits.map(|b| t!("sound.bits", bits = b));
     [rate, bits, s.channels.map(channels)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }

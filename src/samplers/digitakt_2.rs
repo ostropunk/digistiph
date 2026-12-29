@@ -1,4 +1,4 @@
-//! Sends a kit's or pack's sounds to a Digitakt II, with `elektroid-cli` from Elektroid. They go into a new folder
+//! The Elektron Digitakt II. It takes plain folders of WAV files. A kit's or pack's sounds are sent to it with `elektroid-cli` from Elektroid. They go into a new folder
 //! there: nothing on the Digitakt is replaced, moved or deleted.
 
 use std::io::Read;
@@ -12,6 +12,34 @@ use gtk::glib;
 
 use crate::audio::Channels;
 use crate::{export, fsx};
+
+use super::{Device, Fault, Format, Link, Sent};
+
+pub struct Digitakt2;
+
+impl Device for Digitakt2 {
+    fn key(&self) -> &'static str {
+        "digitakt-2"
+    }
+
+    fn name(&self) -> String {
+        t!("digitakt_2.name")
+    }
+
+    /// Its own (its manual, OS 1.17).
+    fn format(&self) -> Format {
+        Format { rate: 48000, bits: 16 }
+    }
+
+    /// (Its manual too.)
+    fn most(&self) -> Option<usize> {
+        Some(1016)
+    }
+
+    fn link(&self) -> Option<Box<dyn Link>> {
+        Some(Box::new(Elektroid::find()?))
+    }
+}
 
 /// The folder on the Digitakt that all others are made in.
 const PARENT: &str = "Digistiph";
@@ -27,13 +55,13 @@ const SLOWEST: u64 = 10_000;
 const ENDING: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("{}", t!("send.not_there"))]
+enum Error {
+    #[error("{}", t!("digitakt_2.not_there"))]
     NotThere,
-    #[error("{}", t!("send.no_answer"))]
+    #[error("{}", t!("digitakt_2.no_answer"))]
     NoAnswer,
     /// The new folder isn't there, or isn't empty: sending could replace something.
-    #[error("{}", t!("send.no_folder"))]
+    #[error("{}", t!("digitakt_2.no_folder"))]
     NoFolder,
     #[error("{}", t!("window.stopping"))]
     Stopped,
@@ -46,23 +74,12 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct Sent {
-    /// Where they are on the Digitakt.
-    pub folder: String,
-    pub sounds: usize,
-    /// Those that couldn't be, and why.
-    pub failed: Vec<(String, String)>,
-    pub was_stopped: bool,
-}
-
 /// Elektroid's program for the command line.
-#[derive(Clone)]
-pub struct Elektroid(PathBuf);
+struct Elektroid(PathBuf);
 
 impl Elektroid {
     /// None: it isn't installed. (Looked for once.)
-    pub fn find() -> Option<Elektroid> {
+    fn find() -> Option<Elektroid> {
         static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
         FOUND.get_or_init(|| glib::find_program_in_path("elektroid-cli")).clone().map(Elektroid)
     }
@@ -105,7 +122,7 @@ impl Elektroid {
     }
 
     /// The number that Elektroid has for the Digitakt II now. It can change when something is connected.
-    pub fn digitakt(&self) -> Result<String, Error> {
+    fn digitakt(&self) -> Result<String, Error> {
         let list = self.ask(&["ld"])?;
         let line = list.lines().find(|l| l.contains(NAME)).ok_or(Error::NotThere)?;
         let number = line.split(':').next().unwrap_or_default().trim();
@@ -155,9 +172,33 @@ impl Elektroid {
         if is_new { Ok(folder) } else { Err(Error::NoFolder) }
     }
 
-    /// Sends `sounds` (each with its number) into a new folder called `name`, or that with a number if there is
-    /// one already. Each gets the Digitakt's format in `work` first, a folder to write in.
-    pub fn send(
+    fn send_one(
+        &self,
+        sound: &Path,
+        channels: Channels,
+        file: &Path,
+        folder: &str,
+        stop: &AtomicBool,
+    ) -> Result<(), Error> {
+        let bytes = export::convert(sound, channels, Digitakt2.format())?.bytes;
+        std::fs::write(file, &bytes)?;
+        let most = ANSWER + Duration::from_secs(bytes.len() as u64 / SLOWEST);
+        let to = format!("{}:{folder}", self.digitakt()?);
+        self.act(&["elektron:sample:ul", &file.to_string_lossy(), &to], most, stop)
+    }
+}
+
+impl Link for Elektroid {
+    fn check(&self) -> Result<(), Fault> {
+        Ok(self.digitakt().map(drop)?)
+    }
+
+    fn about(&self, count: usize) -> String {
+        tn!("digitakt_2.about", count)
+    }
+
+    /// (The folder is called `name`, or that with a number if there is one already.)
+    fn send(
         &self,
         sounds: &[(i64, PathBuf)],
         name: &str,
@@ -165,7 +206,7 @@ impl Elektroid {
         work: &Path,
         stop: &AtomicBool,
         progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<Sent, Error> {
+    ) -> Result<Sent, Fault> {
         let work = fsx::Unfinished::in_folder(work)?;
         let folder = self.new_folder(name)?;
         let mut sent = Sent { folder: folder.trim_start_matches('/').to_owned(), ..Sent::default() };
@@ -205,27 +246,13 @@ impl Elektroid {
                 Ok(there) => {
                     names.retain(|(name, _)| !there.contains(name));
                     sent.sounds -= names.len();
-                    sent.failed.extend(names.into_iter().map(|(_, sound)| (sound, t!("send.not_shown"))));
+                    sent.failed
+                        .extend(names.into_iter().map(|(_, sound)| (sound, t!("digitakt_2.not_shown"))));
                 }
-                Err(_) => sent.failed.push((sent.folder.clone(), t!("send.not_checked"))),
+                Err(_) => sent.failed.push((sent.folder.clone(), t!("digitakt_2.not_checked"))),
             }
         }
         Ok(sent)
-    }
-
-    fn send_one(
-        &self,
-        sound: &Path,
-        channels: Channels,
-        file: &Path,
-        folder: &str,
-        stop: &AtomicBool,
-    ) -> Result<(), Error> {
-        let bytes = export::convert(sound, channels)?;
-        std::fs::write(file, &bytes)?;
-        let most = ANSWER + Duration::from_secs(bytes.len() as u64 / SLOWEST);
-        let to = format!("{}:{folder}", self.digitakt()?);
-        self.act(&["elektron:sample:ul", &file.to_string_lossy(), &to], most, stop)
     }
 }
 
@@ -327,7 +354,7 @@ esac
         names.iter().enumerate().map(write).collect()
     }
 
-    fn send(e: &Elektroid, d: &TempDir, sounds: &[(i64, PathBuf)], name: &str) -> Result<Sent, Error> {
+    fn send(e: &Elektroid, d: &TempDir, sounds: &[(i64, PathBuf)], name: &str) -> Result<Sent, Fault> {
         let work = d.path().join("work");
         let sent = e.send(sounds, name, Channels::AsTheyAre, &work, &AtomicBool::new(false), &mut none);
         assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing is left over");
@@ -377,7 +404,8 @@ esac
         let other = program.replace(r#"mkdir) mkdir -p "$(path "$2")""#, "mkdir) true");
         assert_ne!(program, other);
         std::fs::write(&e.0, other).unwrap();
-        assert!(matches!(send(&e, &d, &all, "New"), Err(Error::NoFolder)));
+        let e = send(&e, &d, &all, "New").unwrap_err();
+        assert!(matches!(e.downcast_ref(), Some(Error::NoFolder)));
         assert_eq!(std::fs::read(d.path().join("device/DIGISTIPH/My Kit/01 Kick")).unwrap(), b"mine");
     }
 
@@ -400,15 +428,16 @@ esac
         assert_eq!((sent.sounds, sent.failed), (2, failed));
         // It said that all is well, but the sound isn't there.
         let sent = send(&e, &d, &sounds(&d, &["Kick", "Lose"]), "B").unwrap();
-        assert_eq!((sent.sounds, sent.failed), (1, vec![("Lose.wav".into(), t!("send.not_shown"))]));
+        assert_eq!((sent.sounds, sent.failed), (1, vec![("Lose.wav".into(), t!("digitakt_2.not_shown"))]));
         // One that can't be read.
         let gone = [(1, d.path().join("gone.wav"))];
         assert_eq!(send(&e, &d, &gone, "C").unwrap().failed.len(), 1);
         // The cable comes out: the rest isn't tried. What was sent is still told.
         let sent = send(&e, &d, &sounds(&d, &["Kick", "Pull", "Snare"]), "D").unwrap();
         assert_eq!((sent.sounds, sent.failed.len()), (1, 3));
-        assert_eq!(sent.failed[2].1, t!("send.not_checked"));
-        assert!(matches!(send(&e, &d, &sounds(&d, &["Kick"]), "E"), Err(Error::NotThere)));
+        assert_eq!(sent.failed[2].1, t!("digitakt_2.not_checked"));
+        let e = send(&e, &d, &sounds(&d, &["Kick"]), "E").unwrap_err();
+        assert!(matches!(e.downcast_ref(), Some(Error::NotThere)));
     }
 
     #[test]

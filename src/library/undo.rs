@@ -37,7 +37,7 @@ const TABLES: &[Table] = &[
     table("machines", &["id"], &["id", "name"]),
     table("machine_words", &["machine", "word"], &["machine", "word"]),
     table("sound_machines", &["sound", "machine"], &["sound", "machine", "state"]),
-    table("collections", &["id"], &["id", "name", "kind", "created"]),
+    table("collections", &["id"], &["id", "name", "kind", "created", "sampler"]),
     table("items", &["collection", "position"], &["collection", "position", "sound"]),
 ];
 

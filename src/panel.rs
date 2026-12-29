@@ -7,9 +7,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::digitakt::Elektroid;
 use crate::items::Dragged;
 use crate::library::{Collection, Item, Kind, SLOTS};
+use crate::samplers::Sampler;
 use crate::{fsx, keys, ui};
 
 /// What the user does in the panel, for the window to carry out.
@@ -24,12 +24,18 @@ pub enum Act {
     Swap(i64, i64),
     /// Sounds from the list were dropped on a place, or below them all.
     Drop(Vec<i64>, Option<i64>),
+    /// It is for another sampler.
+    For(Sampler),
 }
 
 pub struct Panel {
     pub widget: adw::ToolbarView,
     title: adw::WindowTitle,
     rows: gtk::ListBox,
+    /// Which sampler it is for.
+    sampler: gtk::DropDown,
+    send: gtk::Button,
+    export: gtk::Button,
     pub open: RefCell<Option<Collection>>,
     pub items: RefCell<Vec<Item>>,
     /// The choice is being put back, not made by the user.
@@ -76,19 +82,23 @@ impl Panel {
             .margin_top(8)
             .margin_bottom(10)
             .build();
-        let add_button = |label: String, action: &str, is_main: bool| {
+        let names: Vec<String> = Sampler::all().map(|s| s.name()).collect();
+        let sampler = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let label = gtk::Label::builder().label(t!("kit.for")).css_classes(["dim-label"]).build();
+        sampler.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+        let line = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
+        line.append(&label);
+        line.append(&sampler);
+        buttons.append(&line);
+        let add_button = |label: String, action: &str| {
             let button =
                 gtk::Button::builder().label(label).action_name(action).css_classes(["pill"]).build();
-            if is_main {
-                button.add_css_class("suggested-action");
-            }
             buttons.append(&button);
+            button
         };
-        let can_send = Elektroid::find().is_some();
-        if can_send {
-            add_button(t!("kit.send"), "win.send", true);
-        }
-        add_button(t!("kit.export"), "win.export", !can_send);
+        let send = add_button(String::new(), "win.send");
+        send.add_css_class("suggested-action");
+        let export = add_button(t!("kit.export"), "win.export");
         let widget = adw::ToolbarView::builder().content(&scroll).build();
         widget.add_top_bar(&header);
         widget.add_bottom_bar(&buttons);
@@ -96,6 +106,9 @@ impl Panel {
             widget,
             title,
             rows,
+            sampler,
+            send,
+            export,
             open: RefCell::default(),
             items: RefCell::default(),
             is_restoring: Cell::new(false),
@@ -129,6 +142,25 @@ impl Panel {
         self.open.borrow().as_ref().is_some_and(|c| c.kind == Kind::Kit)
     }
 
+    /// Whether what is open can go straight to the sampler it is for.
+    pub fn can_send(&self) -> bool {
+        self.open.borrow().as_ref().is_some_and(|c| c.sampler.link().is_some())
+    }
+
+    /// Shows which sampler it is for, and what can be done for that.
+    pub fn show_sampler(&self, sampler: Sampler) {
+        if let Some(open) = self.open.borrow_mut().as_mut() {
+            open.sampler = sampler;
+        }
+        let can_send = self.can_send();
+        self.send.set_label(&t!("kit.send", sampler = sampler.name()));
+        self.send.set_visible(can_send);
+        self.export.set_css_classes(if can_send { &["pill"] } else { &["pill", "suggested-action"] });
+        self.is_restoring.set(true);
+        self.sampler.set_selected(Sampler::all().position(|s| s == sampler).unwrap_or(0) as u32);
+        self.is_restoring.set(false);
+    }
+
     /// The place chosen: 1 is the first.
     pub fn place(&self) -> Option<i64> {
         self.rows.selected_row().map(|r| i64::from(r.index()) + 1)
@@ -154,7 +186,9 @@ impl Panel {
         });
         let is_kit = open.kind == Kind::Kit;
         let last = if is_kit { SLOTS } else { items.len() as i64 };
+        let sampler = open.sampler;
         self.open.replace(Some(open));
+        self.show_sampler(sampler);
         self.is_restoring.set(true);
         self.rows.remove_all();
         for place in 1..=last {
@@ -232,6 +266,13 @@ impl Panel {
     }
 
     fn add_input(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.sampler.connect_selected_notify(move |d| {
+            let Some(p) = weak.upgrade().filter(|p| !p.is_restoring.get()) else { return };
+            if let Some(sampler) = Sampler::all().nth(d.selected() as usize) {
+                p.act(Act::For(sampler));
+            }
+        });
         let weak = Rc::downgrade(self);
         self.rows.connect_row_selected(move |_, row| {
             let (Some(p), Some(row)) = (weak.upgrade(), row) else { return };

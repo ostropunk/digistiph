@@ -94,11 +94,14 @@ const ZIPS: &str = "
     ) WITHOUT ROWID;
 ";
 
+/// What a kit or pack is made for: `Sampler::key`.
+const SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
+
 /// The version of the tables that this Digistiph works with.
 pub(super) const VERSION: i64 = STEPS.len() as i64;
 
 /// What brings the tables from each version to the next, from none on.
-const STEPS: &[&str] = &[SCHEMA, ZIPS];
+const STEPS: &[&str] = &[SCHEMA, ZIPS, SAMPLER];
 
 /// Which Digistiph a library file is from.
 pub(super) enum Age {

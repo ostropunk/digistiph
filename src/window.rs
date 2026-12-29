@@ -844,7 +844,10 @@ impl Window {
                     then(&w, out);
                     w.reload();
                 }
-                Err(e) => w.tell(&t!("error.library", error = e)),
+                Err(e) => {
+                    w.tell(&t!("error.library", error = e));
+                    w.read_open();
+                }
             }
         });
     }

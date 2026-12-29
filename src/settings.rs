@@ -1,6 +1,7 @@
 //! Settings Digistiph keeps between runs: `~/.config/digistiph/settings.toml`. Only what the user chose;
 //! anything missing or unreadable is the default.
 
+use crate::samplers::Sampler;
 use std::path::{Path, PathBuf};
 
 pub fn path() -> PathBuf {
@@ -149,13 +150,31 @@ pub fn set_packs_folder(dir: &Path) {
     set_word("packs-folder", &dir.to_string_lossy())
 }
 
-/// The folder that kits and packs were exported to last.
-pub fn export_folder() -> Option<PathBuf> {
-    word("export-folder").map(PathBuf::from)
+/// The one that a kit or pack was made for last.
+pub fn sampler() -> Sampler {
+    word("sampler").and_then(|s| Sampler::from_key(&s)).unwrap_or_default()
 }
 
-pub fn set_export_folder(dir: &Path) {
-    set_word("export-folder", &dir.to_string_lossy())
+pub fn set_sampler(sampler: Sampler) {
+    set_word("sampler", sampler.key())
+}
+
+fn export_folder_key(sampler: Sampler) -> String {
+    // (The first had none of its own once.)
+    if sampler == Sampler::default() {
+        "export-folder".into()
+    } else {
+        format!("export-folder-{}", sampler.key())
+    }
+}
+
+/// The folder that kits and packs for it were exported to last.
+pub fn export_folder(sampler: Sampler) -> Option<PathBuf> {
+    word(&export_folder_key(sampler)).map(PathBuf::from)
+}
+
+pub fn set_export_folder(sampler: Sampler, dir: &Path) {
+    set_word(&export_folder_key(sampler), &dir.to_string_lossy())
 }
 
 pub fn export_channels() -> crate::audio::Channels {

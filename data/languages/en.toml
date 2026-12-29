@@ -16,7 +16,7 @@ decimal_mark = "."
 not_a_file = "“{name}” isn't a file"
 file = "“{name}”: {error}"
 library = "The library: {error}"
-usage = "Digistiph finds, sorts and plays samples, and builds kits for the Digitakt II.\n\n  digistiph                 open the window\n  digistiph backups         list the backups of the library\n  digistiph restore NAME    go back to one of them (or: latest)"
+usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                 open the window\n  digistiph backups         list the backups of the library\n  digistiph restore NAME    go back to one of them (or: latest)"
 
 [files]
 there_already = "“{name}” is there already"
@@ -213,6 +213,7 @@ leave_out = "Leave Its Folder Out"
 open_folder = "Open Its Folder"
 
 [done]
+sampler = "another sampler"
 favourite = "favourite"
 correct = "sorting"
 machine = "machine"
@@ -262,6 +263,7 @@ add_title = "Add a Folder with Samples"
 was_left_out = "“{name}” is left out. Find it under Folders in the menu"
 
 [kit]
+for = "For"
 kit = "Kit"
 pack = "Pack"
 new_kit = "New Kit"
@@ -273,7 +275,7 @@ empty_slot = "Empty"
 slot = "Slot {nr}: {name}"
 slot_key = "Key {key}"
 missing = "The file is gone"
-send = "Send to Digitakt…"
+send = "Send to {sampler}…"
 export = "Export…"
 close = "Close"
 more = "More"
@@ -288,8 +290,9 @@ folder_most = "The folder has {count} sounds; the kit has the first 16"
 pack_empty = "Choose sounds and press Return to add them"
 
 [export]
+pattern_stays = "{error}. The earlier one is still used."
 title = "Export “{name}”"
-body = { one = "{count} sound becomes a WAV file with 16 bits and 48 kHz, as the Digitakt II wants it, in a new folder.", other = "{count} sounds become WAV files with 16 bits and 48 kHz, as the Digitakt II wants them, in a new folder." }
+body = { one = "{count} sound becomes a WAV file with {bits} bits and {rate}, as the {sampler} wants it, in a new folder.", other = "{count} sounds become WAV files with {bits} bits and {rate}, as the {sampler} wants them, in a new folder." }
 channels = "Channels"
 as_they_are = "As They Are"
 mono = "Mono"
@@ -297,7 +300,7 @@ stereo = "Stereo"
 folder = "Folder"
 choose = "Choose Folder"
 button = "Export"
-too_many = "A project on the Digitakt II has room for {most} sounds."
+too_many = "A project on the {sampler} has room for {most} sounds."
 nothing = "There is nothing in it to export"
 working = "Exporting “{name}”"
 done = { one = "{count} sound exported", other = "{count} sounds exported" }
@@ -306,21 +309,33 @@ failed_heading = "Not All Sounds Were Exported"
 stopped = { one = "Stopped after {count} sound", other = "Stopped after {count} sounds" }
 
 [send]
+title = "Send “{name}” to the {sampler}?"
+button = "Send"
+working = "Sending “{name}” to the {sampler}"
+done = { one = "{count} sound sent to {folder} on the {sampler}", other = "{count} sounds sent to {folder} on the {sampler}" }
+stopped = { one = "Stopped after {count} sound, in {folder} on the {sampler}", other = "Stopped after {count} sounds, in {folder} on the {sampler}" }
+failed_heading = "Not All Sounds Were Sent"
+
+[digitakt_2]
+name = "Digitakt II"
+about = { one = "{count} sound goes into a new folder on the Digitakt, in the folder Digistiph. Nothing there is replaced. Save your project on the Digitakt first.", other = "{count} sounds go into a new folder on the Digitakt, in the folder Digistiph. Nothing there is replaced. Save your project on the Digitakt first." }
 not_there = "No Digitakt II found. Turn it on, connect it by USB, and try again."
 no_answer = "the Digitakt II doesn’t answer"
-title = "Send “{name}” to the Digitakt II?"
-body = { one = "{count} sound goes into a new folder on the Digitakt, in the folder Digistiph. Nothing there is replaced. Save your project on the Digitakt first.", other = "{count} sounds go into a new folder on the Digitakt, in the folder Digistiph. Nothing there is replaced. Save your project on the Digitakt first." }
-button = "Send"
-working = "Sending “{name}” to the Digitakt II"
-done = { one = "{count} sound sent to {folder} on the Digitakt", other = "{count} sounds sent to {folder} on the Digitakt" }
-stopped = { one = "Stopped after {count} sound, in {folder} on the Digitakt", other = "Stopped after {count} sounds, in {folder} on the Digitakt" }
 no_folder = "the Digitakt II didn’t make a new, empty folder, so nothing was sent"
 not_shown = "it was sent, but the Digitakt doesn’t show it"
 not_checked = "the Digitakt stopped answering, so it isn’t known whether all sounds are there"
-failed_heading = "Not All Sounds Were Sent"
+
+[mpc_sample]
+name = "MPC Sample"
+pattern = "Empty Project"
+pattern_missing = "Not chosen: only the sounds are exported. For a kit that the MPC Sample loads as one, save an empty project on it once, and choose its .xpj file here."
+pattern_there = "The kit becomes a project that the MPC Sample can load"
+choose_pattern = "Choose an Empty Project from the MPC Sample"
+no_project = "This isn’t a project from the MPC Sample"
+not_empty = "There are sounds in this project. Choose an empty one"
 
 [about]
-comments = "Finds, sorts and plays samples, and builds kits and packs for the Digitakt II"
+comments = "Finds, sorts and plays samples, and builds kits and packs for samplers"
 
 [keys]
 mute = "Sound on or off"
@@ -345,7 +360,7 @@ put_in_slot = "Put in the chosen slot, in place of what is there"
 play_slots = "With a kit open: play its slots, four on each row of keys"
 move_slot = "Move a sound up or down"
 empty_slot = "Take a sound out"
-send = "Send the open kit or pack to the Digitakt II"
+send = "Send the open kit or pack to its sampler"
 export = "Export the open kit or pack"
 close_kit = "Close the kit or pack"
 the_menu = "Menu"

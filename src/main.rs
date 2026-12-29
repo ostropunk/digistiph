@@ -1,4 +1,4 @@
-//! Digistiph: finds, sorts and plays samples, and builds kits and packs for the Digitakt II.
+//! Digistiph: finds, sorts and plays samples, and builds kits and packs for samplers.
 
 #[macro_use]
 mod lang;
@@ -6,7 +6,6 @@ mod audio;
 mod browse;
 mod classify;
 mod dialogs;
-mod digitakt;
 mod export;
 mod filterbar;
 mod format;
@@ -23,6 +22,7 @@ mod panel;
 mod playbar;
 mod player;
 mod rows;
+mod samplers;
 mod scanner;
 mod settings;
 mod shapes;

@@ -7,5 +7,5 @@ Exec=digistiph
 Icon=audio-x-generic
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=sample;samples;kit;drum;digitakt;
+Keywords=sample;samples;kit;drum;digitakt;mpc;
 StartupNotify=true

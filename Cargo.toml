@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
-description = "Finds, sorts and plays samples, and builds kits and packs for the Digitakt II"
+description = "Finds, sorts and plays samples, and builds kits and packs for the Digitakt II and the MPC Sample"
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
@@ -20,6 +20,8 @@ symphonia = { version = "0.6", features = ["mp3", "aiff"] }
 cpal = "0.18"
 alsa = "0.11"
 rubato = "4"
+flate2 = { version = "1.2", default-features = false, features = ["zlib-rs"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 thiserror = "2"
 

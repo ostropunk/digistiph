@@ -1,4 +1,4 @@
-//! What takes a while: folders and zip files into the library, exports, and what goes to the Digitakt. All of it off the window's thread.
+//! What takes a while: folders and zip files into the library, exports, and what goes to a sampler. All of it off the window's thread.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::dialogs::{self, FolderAct};
-use crate::digitakt::{self, Elektroid};
 use crate::library::ZipState;
+use crate::samplers::{Fault, Sampler, Sent};
 use crate::scanner::Command;
 use crate::{export, fsx, library, settings, ui, zips};
 
@@ -46,6 +46,19 @@ impl Disks {
     fn room(&self, zips: &[&library::Zip]) -> Option<zips::Room> {
         zips::tightest(zips.iter().filter_map(|z| Some((*self.of.get(&z.path)?, z.bytes))), &self.free)
     }
+}
+
+/// The folder that exports for it went to last, or its card if that is in the computer, or the music.
+async fn export_folder(sampler: Sampler) -> PathBuf {
+    let mounts = gio::VolumeMonitor::get().mounts();
+    let mounts: Vec<PathBuf> = mounts.iter().filter_map(|m| m.root().path()).collect();
+    let find = move || {
+        let last = settings::export_folder(sampler).filter(|f| f.is_dir());
+        last.or_else(|| mounts.into_iter().find(|m| sampler.is_card(m)))
+    };
+    // (A disk on the network can take its time.)
+    let found = gio::spawn_blocking(find).await.ok().flatten();
+    found.or_else(|| glib::user_special_dir(glib::UserDirectory::Music)).unwrap_or_else(glib::home_dir)
 }
 
 impl Window {
@@ -163,12 +176,7 @@ impl Window {
 
     /// Lets the user choose zip files, and unpacks them. None: nothing was chosen.
     async fn choose_zips(self: &This) -> Option<()> {
-        let filter = gtk::FileFilter::new();
-        filter.set_name(Some(&t!("zip.files")));
-        filter.add_suffix("zip");
-        let filters = gio::ListStore::new::<gtk::FileFilter>();
-        filters.append(&filter);
-        let dialog = gtk::FileDialog::builder().title(t!("zip.choose")).modal(true).filters(&filters).build();
+        let dialog = dialogs::file_chooser(&t!("zip.choose"), &t!("zip.files"), "zip");
         if let Some(downloads) = glib::user_special_dir(glib::UserDirectory::Downloads) {
             dialog.set_initial_folder(Some(&gio::File::for_path(downloads)));
         }
@@ -272,15 +280,35 @@ impl Window {
         }
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let (folder, channels) = (settings::export_folder(), settings::export_channels());
-            let asked = dialogs::export(&w.window, &open.name, sounds.len(), folder, channels).await;
-            let Some((into, channels)) = asked else { return };
-            settings::set_export_folder(&into);
-            settings::set_export_channels(channels);
-            let folder = match export::new_folder(&into, &open.name) {
-                Ok(folder) => folder,
-                Err(e) => return w.tell(&t!("error.file", name = open.name, error = e)),
+            let sampler = open.sampler;
+            let folder = export_folder(sampler).await;
+            // (Asked twice while it looked.)
+            if w.window.visible_dialog().is_some() {
+                return;
+            }
+            let ask = dialogs::Export {
+                name: &open.name,
+                count: sounds.len(),
+                sampler,
+                folder: folder.clone(),
+                channels: settings::export_channels(),
+                pattern: sampler.pattern(open.kind),
+                library: &w.db,
             };
+            let Some((into, channels)) = dialogs::export(&w.window, ask).await else { return };
+            // (What was only suggested isn't a choice: the card may be there another time.)
+            if into != folder {
+                settings::set_export_folder(sampler, &into);
+            }
+            settings::set_export_channels(channels);
+            let (name, library) = (open.name.clone(), w.db.clone());
+            let make = move || export::Place::new(&into, &name, open.kind, sampler, &library);
+            let place = match gio::spawn_blocking(make).await {
+                Ok(Ok(place)) => place,
+                Ok(Err(e)) => return w.tell(&t!("error.file", name = open.name, error = e)),
+                Err(_) => return,
+            };
+            let folder = place.folder.clone();
             // Before anything is in it: its sounds are in the library already.
             let roots = library::roots(&w.conn).unwrap_or_default();
             let left_out = export::in_library(&folder, &roots);
@@ -291,12 +319,17 @@ impl Window {
                 let text = t!("export.working", name = open.name);
                 let mut progress =
                     |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
-                export::export(&sounds, folder, channels, stop, &mut progress)
+                export::export(&sounds, place, channels, stop, &mut progress)
             };
-            let Some(done) = w.work(work).await else { return };
-            if let (0, Some(folder)) = (done.sounds, left_out) {
-                w.scanner.send(Command::TakeBackIn(folder));
+            let done = w.work(work).await;
+            if done.as_ref().is_none_or(|d| d.sounds == 0) {
+                // (Only if it is empty: it can have sounds, if the window was closed meanwhile.)
+                let _ = std::fs::remove_dir(&folder);
+                if let Some(folder) = left_out.filter(|_| !folder.exists()) {
+                    w.scanner.send(Command::TakeBackIn(folder));
+                }
             }
+            let Some(done) = done else { return };
             w.tell_exported(&done);
         });
     }
@@ -306,21 +339,21 @@ impl Window {
         self.panel.items.borrow().iter().map(|i| (i.position, i.path.clone())).collect()
     }
 
-    /// Sends the open kit or pack to the Digitakt II, if there is one and the user says yes.
+    /// Sends the open kit or pack to the sampler it is for, if there is one and the user says yes.
     pub(super) fn send(self: &This) {
-        let (Some(open), Some(elektroid)) = (self.panel.open.borrow().clone(), Elektroid::find()) else {
-            return;
-        };
+        let Some(open) = self.panel.open.borrow().clone() else { return };
+        let Some(link) = open.sampler.link() else { return };
         let sounds = self.open_sounds();
         if self.tells_busy() || sounds.is_empty() {
             return;
         }
         let w = self.clone();
         glib::spawn_future_local(async move {
-            // (Elektroid needs the Digitakt alone.)
+            let sampler = open.sampler;
+            // (What sends may need the sampler alone.)
             let _pause = w.midi.get().map(|m| m.pause());
-            let e = elektroid.clone();
-            if let Ok(Err(e)) = gio::spawn_blocking(move || e.digitakt()).await {
+            let check = move || sampler.link().map_or(Ok(()), |link| link.check());
+            if let Ok(Err(e)) = gio::spawn_blocking(check).await {
                 return w.tell(&e.to_string());
             }
             // (Asked twice while it looked.)
@@ -328,31 +361,42 @@ impl Window {
                 return;
             }
             let channels = settings::export_channels();
-            let Some(channels) = dialogs::send(&w.window, &open.name, sounds.len(), channels).await else {
+            let Some(channels) = dialogs::send(
+                &w.window,
+                &open.name,
+                sampler,
+                link.about(sounds.len()),
+                sounds.len(),
+                channels,
+            )
+            .await
+            else {
                 return;
             };
             settings::set_export_channels(channels);
             let name = open.name.clone();
-            let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
-                let text = t!("send.working", name = name);
-                let mut progress =
-                    |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
-                let place = glib::user_cache_dir().join("digistiph");
-                elektroid.send(&sounds, &name, channels, &place, stop, &mut progress)
-            };
-            match w.work(work).await {
-                Some(Ok(sent)) => w.tell_sent(&sent),
+            let work =
+                move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| -> Option<Result<Sent, Fault>> {
+                    let text = t!("send.working", name = name, sampler = sampler.name());
+                    let mut progress =
+                        |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
+                    let place = glib::user_cache_dir().join("digistiph");
+                    let link = sampler.link()?;
+                    Some(link.send(&sounds, &name, channels, &place, stop, &mut progress))
+                };
+            match w.work(work).await.flatten() {
+                Some(Ok(sent)) => w.tell_sent(&sent, sampler),
                 Some(Err(e)) => w.tell(&t!("error.file", name = open.name, error = e)),
                 None => {}
             }
         });
     }
 
-    fn tell_sent(self: &This, sent: &digitakt::Sent) {
+    fn tell_sent(self: &This, sent: &Sent, sampler: Sampler) {
         if sent.was_stopped {
-            self.tell(&tn!("send.stopped", sent.sounds, folder = sent.folder));
+            self.tell(&tn!("send.stopped", sent.sounds, folder = sent.folder, sampler = sampler.name()));
         } else if sent.sounds > 0 {
-            self.tell(&tn!("send.done", sent.sounds, folder = sent.folder));
+            self.tell(&tn!("send.done", sent.sounds, folder = sent.folder, sampler = sampler.name()));
         }
         self.tell_failed(&t!("send.failed_heading"), &sent.failed);
     }

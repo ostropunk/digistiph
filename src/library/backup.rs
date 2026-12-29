@@ -653,7 +653,9 @@ mod tests {
 
     impl Setup {
         fn make_album(&self, name: &str) {
-            super::super::create_collection(&self.conn, name, crate::library::Kind::Pack).unwrap().unwrap();
+            super::super::create_collection(&self.conn, name, crate::library::Kind::Pack, Default::default())
+                .unwrap()
+                .unwrap();
         }
 
         fn albums_in_file(&self) -> Vec<String> {
@@ -968,7 +970,8 @@ mod tests {
         let d = TempDir::new("backup-in-use");
         let db = d.path().join("digistiph/library.db");
         let conn = super::super::open(&db).unwrap();
-        super::super::create_collection(&conn, "Trip", crate::library::Kind::Pack).unwrap();
+        super::super::create_collection(&conn, "Trip", crate::library::Kind::Pack, Default::default())
+            .unwrap();
         let other = super::super::open(&db).unwrap();
         let reading = other.unchecked_transaction().unwrap();
         let _: i64 = reading.query_row("SELECT COUNT(*) FROM collections", [], |r| r.get(0)).unwrap();

@@ -91,7 +91,11 @@ The search looks in the names of files and folders, and finds sounds with all of
 
 ## Kits and packs
 
-A **kit** has 16 slots, as on the Digitakt. A **pack** is a list of any length. Both only point to your sounds.
+A **kit** has 16 slots, for the Digitakt's tracks or a bank of pads. A **pack** is a list of any length. Both only point
+to your sounds.
+
+**For**, below the slots, says which sampler it is for: the Digitakt II or the MPC Sample. That decides the format of an
+export, and whether the sounds can be sent straight to it. A new kit or pack is for the one you chose last.
 
 The **Add** button by the player adds the sound you hear to the open kit or pack. If none is open, it asks which one, or
 makes a new one. If you have chosen several sounds, it adds them all.
@@ -129,21 +133,40 @@ begin, and from middle C.
 
 ## Exporting
 
-**Export…** makes a new folder with a WAV file for each sound, 16 bits and 48 kHz. Kits are numbered by slot:
+**Export…** makes a new folder with a WAV file for each sound: 16 bits and 48 kHz for the Digitakt II, 24 bits and
+44.1 kHz for the MPC Sample. Kits are numbered by slot:
 `01 Kick.wav`. You choose whether the sounds stay as they are, or become mono or stereo. Digistiph never writes over
 anything: if the folder is there, the new one gets a number. It tells you when there are more sounds than the 1016
 that a Digitakt II project has room for.
+
+### Kits for the MPC Sample
+
+The MPC Sample loads a kit from a project: a file `Name.xpj`, and beside it a folder `Name_[ProjectData]` with the sounds.
+Digistiph makes both, with slot 1 on pad 1 of bank A, and so on. It needs an empty project from an MPC Sample for that,
+once:
+
+1. On the MPC Sample, make a new project and save it on the microSD card without any sounds.
+2. Choose **SD Card Access** in its Project menu, and connect it to the computer.
+3. In Digistiph's **Export…**, press the button at **Empty Project** and choose the project's `.xpj` file.
+
+Digistiph keeps a copy. Do it again if a new version of the MPC Sample's software doesn't take the kits.
+
+Choose the card itself as the folder: kits go into `MPC-Sample/Projects`, and packs into `MPC-Sample/Samples`. Letters
+such as "å" become "a" in the names, and other unusual characters `-`. Without the
+empty project only a kit's sounds are exported. If you stop, no half project is left.
+
+### Exports in the library
 
 An export into a folder of the library is left out of the library, so that its sounds don't show twice. **Folders**
 in the menu lists it, and can take it back in.
 
 ## Sending to the Digitakt II
 
-**Send to Digitakt…** (Ctrl+Shift+S) converts the sounds as an export does and sends them by USB into a new folder on
+**Send to Digitakt II…** (Ctrl+Shift+S) converts the sounds as an export does and sends them by USB into a new folder on
 the Digitakt: `Digistiph/Name of the kit`. Nothing on the Digitakt is replaced, moved or deleted: if the folder is
 there, the new one gets a number, and Digistiph checks that the new folder is empty before it sends. Names are cut to
 32 characters, and characters that the Digitakt lacks become `-`. Digistiph asks first, and reminds you to save your project. The button shows when
-Elektroid is installed. It sends sounds only, not the Digitakt's own kits: you choose the sounds on its tracks.
+the kit or pack is for the Digitakt II and Elektroid is installed. It sends sounds only, not the Digitakt's own kits: you choose the sounds on its tracks.
 
 ## Backups
 

@@ -1,6 +1,7 @@
 # Digistiph
 
-Digistiph finds, sorts and plays samples on Linux, and builds kits and packs for the Elektron Digitakt II.
+Digistiph finds, sorts and plays samples on Linux, and builds kits and packs for the Elektron Digitakt II
+and the Akai MPC Sample.
 
 - **Listen:** choose a sound with the arrow keys, and it plays at once.
 - **Play:** a kit from the computer's keyboard, or any sound from a MIDI keyboard.
@@ -9,7 +10,8 @@ Digistiph finds, sorts and plays samples on Linux, and builds kits and packs for
 - **Unpack:** packs in zip files that come into your folders, if you say yes.
 - **Sort:** by instrument, genre, type of sound, and by machine: the drum machines and synths you name yourself.
 - **Build:** put sounds in a kit's 16 slots, or in a pack of any size.
-- **Export:** a new folder of WAV files with 16 bits and 48 kHz, ready to send to the Digitakt II.
+- **Export:** a new folder of WAV files as the Digitakt II or the MPC Sample wants them, or a kit as a project that the MPC
+  Sample loads.
 
 Digistiph never moves or changes your sound files. What it does and how to use it is in
 [docs/design.md](docs/design.md); how it is built is in [docs/specs.md](docs/specs.md).
@@ -40,8 +42,13 @@ sudo pacman -Syu digistiph
 
 ## Send to the Digitakt II
 
-Install [Elektroid](https://github.com/dagargo/elektroid) and connect the Digitakt II by USB. An open kit or pack then
-has the button **Send to Digitakt…**. Without Elektroid you can still export, and send the files another way.
+Install [Elektroid](https://github.com/dagargo/elektroid) and connect the Digitakt II by USB. An open kit or pack for
+it then has the button **Send to Digitakt II…**. Without Elektroid you can still export, and send the files another way.
+
+## Kits for the MPC Sample
+
+Choose **MPC Sample** below the slots of a kit, then **Export…**. The first time, Digistiph needs an empty project saved on
+your MPC Sample: [how](docs/design.md#kits-for-the-mpc-sample).
 
 ## Licence
 

@@ -1,7 +1,7 @@
 # How Digistiph is built
 
 Rust 2024. `src/` has three parts: the core, which knows nothing of GTK (`library`, `scanner`, `classify`, `audio`,
-`browse`, `groups`, `zips`, `export`, `digitakt`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
+`browse`, `groups`, `zips`, `samplers`, `export`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
 `filterbar`, `panel`, `playbar`, `dialogs`). The list and the grid share `items` (the model, what is chosen, dragging), and
 the sidebar and the filters share `rows`. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there.
 
@@ -17,6 +17,26 @@ the sidebar and the filters share `rows`. It started from Apertiph's code: the s
 
 Sounds go to the Digitakt II with `elektroid-cli` (Elektroid 3.4, GPL-3.0, run as its own program and not part of
 Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/digistiph` first, and removed when sent.
+
+### Samplers
+
+Each sampler is a file of its own in `src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of Digistiph has no
+device by name; it asks a `Sampler` for what it needs. To add one:
+
+1. Write a file with its `Device`. It must have a key (kept in the library, so never changed), a name, and the format of
+   its WAV files. That is enough for exports.
+2. Say more if it is so: how many sounds it has room for, which names it can show, what its card looks like, how a kit
+   becomes a project (`Pattern` and `Project`), or how sounds are sent to it (`Link`).
+3. Put it in `ALL` in `src/samplers.rs`, and its texts under a heading of its own in each language file.
+
+They are built into the program: a new one comes with a new version of Digistiph, not as a file to install. The library
+keeps the key in the column `sampler` of `collections` (version 3). A key that this version doesn't know counts as the
+first in `ALL`.
+
+A project for the MPC Sample is five lines of text and then JSON, packed with gzip. Digistiph changes the user's own empty
+project: it adds the sounds to the lists `samples`, and puts each on the first layer of its pad, up to its last sample
+frame. All else stays, number for number, for the MPC Sample tells `1.0` from `1`. How the files are built was learnt from
+[mpcsample](https://github.com/WorldLinkStudio/mpcsample) (GPL-3.0); none of its code or data is here.
 
 MIDI comes through ALSA's sequencer, on the window's thread. A device is connected to only while the window is active and
 nothing is sent: a program such as Elektroid needs the Digitakt's port alone, and gets "device busy" otherwise.
@@ -92,5 +112,6 @@ how each sound was sorted.
 | alsa, glib-unix | MIDI keyboards | MIT (alsa: or Apache-2.0) |
 | rubato | another sample rate | MIT |
 | zip | packs | MIT |
+| flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |
 | notify | seeing changes in folders | CC0-1.0 |
 | md-5, async-channel, toml, libc, thiserror | fingerprints, threads, settings, errors | MIT or Apache-2.0 |

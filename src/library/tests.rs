@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use super::*;
 use crate::audio::tests::tone;
 use crate::audio::wav_16;
+use crate::samplers::Sampler;
 use crate::testutil::TempDir;
 
 struct Setup {
@@ -176,7 +177,7 @@ fn what_is_gone_for_long_is_forgotten_unless_it_matters() {
     }
     s.scan();
     set_favourite(&s.conn, &[s.get("Favourite").id], true).unwrap();
-    let kit = create_collection(&s.conn, "K", Kind::Kit).unwrap().unwrap();
+    let kit = create_collection(&s.conn, "K", Kind::Kit, Default::default()).unwrap().unwrap();
     set_slot(&s.conn, kit, 1, s.get("In a kit").id).unwrap();
     for name in ["Plain", "Favourite", "In a kit"] {
         std::fs::remove_file(s.root().join(format!("{name}.wav"))).unwrap();
@@ -202,7 +203,7 @@ fn no_mark_is_forgotten() {
         &|c, id| correct(c, &[id], Group::Kind, Some("loop")),
         &|c, id| set_tag(c, &[id], "Loud", true),
         &|c, id| save_machine(c, None, "808", &["808".into()], &[], &[id]).map(drop),
-        &|c, id| set_slot(c, create_collection(c, "K", Kind::Kit)?.unwrap(), 1, id),
+        &|c, id| set_slot(c, create_collection(c, "K", Kind::Kit, Default::default())?.unwrap(), 1, id),
     ];
     let files: Vec<PathBuf> =
         (0..=marks.len()).map(|i| s.put(&format!("{i}.wav"), 50.0 + i as f64)).collect();
@@ -292,8 +293,8 @@ fn kits_have_16_slots_and_packs_an_order() {
     let mut ids: Vec<i64> = sounds(&s.conn).unwrap().iter().map(|s| s.id).collect();
     ids.sort();
     let c = &s.conn;
-    let kit = create_collection(c, " Kit ", Kind::Kit).unwrap().unwrap();
-    assert_eq!(create_collection(c, "kit", Kind::Pack).unwrap(), None);
+    let kit = create_collection(c, " Kit ", Kind::Kit, Default::default()).unwrap().unwrap();
+    assert_eq!(create_collection(c, "kit", Kind::Pack, Default::default()).unwrap(), None);
     assert_eq!(free_collection_name(c, "Kit").unwrap(), "Kit 2");
     set_slot(c, kit, 3, ids[0]).unwrap();
     set_slot(c, kit, 17, ids[0]).unwrap();
@@ -310,7 +311,15 @@ fn kits_have_16_slots_and_packs_an_order() {
     swap_items(c, kit, 2, 17).unwrap();
     assert_eq!(slots(c, kit)[1], (2, ids[0]));
 
-    let pack = create_collection(c, "Pack", Kind::Pack).unwrap().unwrap();
+    // What it is for, and back.
+    let mpc = Sampler::from_key("mpc-sample").unwrap();
+    let sampler = || collections(c).unwrap().iter().find(|k| k.id == kit).unwrap().sampler;
+    assert_eq!(sampler(), Sampler::default());
+    let ((), back) = change(c, |c| set_sampler(c, kit, mpc)).unwrap();
+    assert_eq!(sampler(), mpc);
+    undo(c, &back).unwrap();
+    assert_eq!(sampler(), Sampler::default());
+    let pack = create_collection(c, "Pack", Kind::Pack, Default::default()).unwrap().unwrap();
     assert_eq!(add_items(c, pack, &ids[..3], 0).unwrap().0, 3);
     assert_eq!(add_items(c, pack, &ids[2..5], 0).unwrap(), (2, Some(4)), "not twice");
     remove_item(c, pack, 1).unwrap();
@@ -437,7 +446,7 @@ fn every_change_can_be_taken_back() {
         ),
         ("not from it", Box::new(|c| set_machine(c, ids, machine, false))),
         ("machine gone", Box::new(|c| delete_machine(c, machine))),
-        ("kit", Box::new(|c| create_collection(c, "Kit", Kind::Kit).map(drop))),
+        ("kit", Box::new(|c| create_collection(c, "Kit", Kind::Kit, Default::default()).map(drop))),
         ("fill", Box::new(|c| add_items(c, kit, ids, 1).map(drop))),
         ("slot", Box::new(|c| set_slot(c, kit, 1, ids[5]))),
         ("swap", Box::new(|c| swap_items(c, kit, 1, 2))),

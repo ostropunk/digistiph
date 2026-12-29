@@ -16,7 +16,7 @@ decimal_mark = ","
 not_a_file = "”{name}” är ingen fil"
 file = "”{name}”: {error}"
 library = "Biblioteket: {error}"
-usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit till Digitakt II.\n\n  digistiph                 öppna fönstret\n  digistiph backups         lista bibliotekets säkerhetskopior\n  digistiph restore NAMN    gå tillbaka till en av dem (eller: latest)"
+usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers.\n\n  digistiph                 öppna fönstret\n  digistiph backups         lista bibliotekets säkerhetskopior\n  digistiph restore NAMN    gå tillbaka till en av dem (eller: latest)"
 
 [files]
 there_already = "”{name}” finns redan"
@@ -214,6 +214,7 @@ leave_out = "Utelämna dess mapp"
 open_folder = "Öppna dess mapp"
 
 [done]
+sampler = "en annan sampler"
 favourite = "favorit"
 correct = "sortering"
 machine = "maskin"
@@ -263,6 +264,7 @@ add_title = "Lägg till en mapp med ljud"
 was_left_out = "”{name}” är utelämnad. Den finns under Mappar i menyn"
 
 [kit]
+for = "För"
 kit = "Kit"
 pack = "Paket"
 new_kit = "Nytt kit"
@@ -274,7 +276,7 @@ empty_slot = "Tom"
 slot = "Plats {nr}: {name}"
 slot_key = "Tangent {key}"
 missing = "Filen är borta"
-send = "Skicka till Digitakt…"
+send = "Skicka till {sampler}…"
 export = "Exportera…"
 close = "Stäng"
 more = "Mer"
@@ -289,8 +291,9 @@ folder_most = "Mappen har {count} ljud; kitet har de första 16"
 pack_empty = "Välj ljud och tryck på Retur för att lägga till dem"
 
 [export]
+pattern_stays = "{error}. Det tidigare används fortfarande."
 title = "Exportera ”{name}”"
-body = { one = "{count} ljud blir en WAV-fil med 16 bitar och 48 kHz, som Digitakt II vill ha den, i en ny mapp.", other = "{count} ljud blir WAV-filer med 16 bitar och 48 kHz, som Digitakt II vill ha dem, i en ny mapp." }
+body = { one = "{count} ljud blir en WAV-fil med {bits} bitar och {rate}, som {sampler} vill ha den, i en ny mapp.", other = "{count} ljud blir WAV-filer med {bits} bitar och {rate}, som {sampler} vill ha dem, i en ny mapp." }
 channels = "Kanaler"
 as_they_are = "Som de är"
 mono = "Mono"
@@ -298,7 +301,7 @@ stereo = "Stereo"
 folder = "Mapp"
 choose = "Välj mapp"
 button = "Exportera"
-too_many = "Ett projekt på Digitakt II har plats för {most} ljud."
+too_many = "Ett projekt på {sampler} har plats för {most} ljud."
 nothing = "Det finns inget i det att exportera"
 working = "Exporterar ”{name}”"
 done = { one = "{count} ljud exporterat", other = "{count} ljud exporterade" }
@@ -307,21 +310,33 @@ failed_heading = "Alla ljud exporterades inte"
 stopped = { one = "Stoppat efter {count} ljud", other = "Stoppat efter {count} ljud" }
 
 [send]
+title = "Skicka ”{name}” till {sampler}?"
+button = "Skicka"
+working = "Skickar ”{name}” till {sampler}"
+done = { one = "{count} ljud skickat till {folder} på {sampler}", other = "{count} ljud skickade till {folder} på {sampler}" }
+stopped = { one = "Stoppat efter {count} ljud, i {folder} på {sampler}", other = "Stoppat efter {count} ljud, i {folder} på {sampler}" }
+failed_heading = "Alla ljud skickades inte"
+
+[digitakt_2]
+name = "Digitakt II"
+about = { one = "{count} ljud läggs i en ny mapp på Digitakt, i mappen Digistiph. Inget där ersätts. Spara ditt projekt på Digitakt först.", other = "{count} ljud läggs i en ny mapp på Digitakt, i mappen Digistiph. Inget där ersätts. Spara ditt projekt på Digitakt först." }
 not_there = "Ingen Digitakt II hittades. Slå på den, anslut den med USB och försök igen."
 no_answer = "Digitakt II svarar inte"
-title = "Skicka ”{name}” till Digitakt II?"
-body = { one = "{count} ljud läggs i en ny mapp på Digitakt, i mappen Digistiph. Inget där ersätts. Spara ditt projekt på Digitakt först.", other = "{count} ljud läggs i en ny mapp på Digitakt, i mappen Digistiph. Inget där ersätts. Spara ditt projekt på Digitakt först." }
-button = "Skicka"
-working = "Skickar ”{name}” till Digitakt II"
-done = { one = "{count} ljud skickat till {folder} på Digitakt", other = "{count} ljud skickade till {folder} på Digitakt" }
-stopped = { one = "Stoppat efter {count} ljud, i {folder} på Digitakt", other = "Stoppat efter {count} ljud, i {folder} på Digitakt" }
 no_folder = "Digitakt II skapade ingen ny, tom mapp, så inget skickades"
 not_shown = "det skickades, men Digitakt visar det inte"
 not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud är där"
-failed_heading = "Alla ljud skickades inte"
+
+[mpc_sample]
+name = "MPC Sample"
+pattern = "Tomt projekt"
+pattern_missing = "Inte valt: bara ljuden exporteras. För ett kit som MPC Sample laddar som ett, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
+pattern_there = "Kitet blir ett projekt som MPC Sample kan ladda"
+choose_pattern = "Välj ett tomt projekt från MPC Sample"
+no_project = "Det här är inget projekt från MPC Sample"
+not_empty = "Det finns ljud i det här projektet. Välj ett tomt"
 
 [about]
-comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till Digitakt II"
+comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers"
 
 [keys]
 mute = "Ljud på eller av"
@@ -346,7 +361,7 @@ put_in_slot = "Lägg på den valda platsen, i stället för det som finns där"
 play_slots = "Med ett kit öppet: spela dess platser, fyra på varje tangentrad"
 move_slot = "Flytta ett ljud uppåt eller nedåt"
 empty_slot = "Ta ut ett ljud"
-send = "Skicka det öppna kitet eller paketet till Digitakt II"
+send = "Skicka det öppna kitet eller paketet till sin sampler"
 export = "Exportera det öppna kitet eller paketet"
 close_kit = "Stäng kitet eller paketet"
 the_menu = "Meny"
