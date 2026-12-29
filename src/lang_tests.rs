@@ -88,8 +88,9 @@ fn words_in(code: &str) -> Vec<String> {
         "alternative_text",
         "accessible_label",
         "announce",
-        "tell",
-        "toast",
+        "show_message",
+        "show_message_with_button",
+        "report_error",
         "Label",
         "Description",
         "ValueText",
@@ -141,7 +142,7 @@ fn words_are_found_wherever_they_are_given() {
         );
         let row = gtk::Label::builder().label("Size").css_classes(["heading"]).build();
         w.update_property(&[gtk::accessible::Property::Label("Tags")]);
-        organiser.tell(&format!("Saved {n}"));
+        window.show_message(&format!("Saved {n}"));
         title.set_title(&t!("menu.open"));
         zoom.set_label("100%");
         window.set_title(Some("Digistiph"));
@@ -156,9 +157,9 @@ fn every_key_in_the_code_is_in_english() {
     let en = english();
     let missing: Vec<_> = keys_in_code().into_iter().filter(|(k, _)| !en.contains_key(k)).collect();
     assert!(missing.is_empty(), "not in en.toml: {missing:#?}");
-    let missing: Vec<_> = crate::keys::KEYS
+    let missing: Vec<_> = crate::keys::SHORTCUTS
         .iter()
-        .flat_map(|k| [k.section, k.what])
+        .flat_map(|k| [k.section_key, k.text_key])
         .filter(|k| !k.is_empty() && !en.contains_key(*k))
         .collect();
     assert!(missing.is_empty(), "not in en.toml: {missing:#?}");
@@ -167,7 +168,9 @@ fn every_key_in_the_code_is_in_english() {
 #[test]
 fn every_english_text_is_used() {
     let mut used: std::collections::HashSet<String> = keys_in_code().into_iter().map(|(k, _)| k).collect();
-    used.extend(crate::keys::KEYS.iter().flat_map(|k| [k.section.to_string(), k.what.to_string()]));
+    used.extend(
+        crate::keys::SHORTCUTS.iter().flat_map(|k| [k.section_key.to_string(), k.text_key.to_string()]),
+    );
     // Keys put together in the code: every key starting so counts as used.
     let made = ["instrument.", "kind.", "format."];
     let unused: Vec<_> = english()

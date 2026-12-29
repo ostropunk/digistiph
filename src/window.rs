@@ -35,10 +35,10 @@ use digistiph_core::scanner::{Scanner, ScannerCommand, ScannerEvent};
 use digistiph_core::{fsx, settings};
 
 /// The most changes that can be taken back.
-const MOST_UNDO: usize = 100;
+const MAX_UNDO_STEPS: usize = 100;
 
 /// Everything that the window shows from the library, all read at the same time.
-struct Data {
+struct LibraryData {
     sounds: Vec<Arc<Sound>>,
     groups: Arc<Groups>,
     machines: Vec<NamedId>,
@@ -50,35 +50,39 @@ struct Data {
     /// Packs in zip files that could be unpacked.
     zips: Vec<library::WaitingZip>,
     /// The open kit or pack with its contents. None: nothing is open, or it has been deleted.
-    open: Option<(Collection, Vec<CollectionItem>)>,
+    open_collection: Option<(Collection, Vec<CollectionItem>)>,
     /// Folders inside the library's folders that the user has left out of the library.
-    left_out: Vec<PathBuf>,
+    left_out_folders: Vec<PathBuf>,
 }
 
 /// Reads the library file. `old_sounds`: the sounds from the last reading. A sound that hasn't changed keeps its
 /// old object, so that its row in the list needn't be made again.
-fn read(
-    db: &Path,
-    sort: (SortBy, bool),
-    open: Option<i64>,
-    before: &[Arc<Sound>],
+fn read_library(
+    db_path: &Path,
+    order: (SortBy, bool),
+    open_id: Option<i64>,
+    old_sounds: &[Arc<Sound>],
     groups: &Arc<Groups>,
-) -> rusqlite::Result<Data> {
-    let conn = library::open_to_read(db)?;
+) -> rusqlite::Result<LibraryData> {
+    let conn = library::open_to_read(db_path)?;
     let mut sounds = library::sounds(&conn)?;
-    keep_same(before, &mut sounds);
-    browse::sort_sounds(&mut sounds, sort.0, sort.1);
+    reuse_unchanged_sounds(old_sounds, &mut sounds);
+    browse::sort_sounds(&mut sounds, order.0, order.1);
     let collections = library::collections(&conn)?;
-    let open = collections.iter().find(|c| Some(c.id) == open).cloned();
-    Ok(Data {
-        open: open.map(|c| library::collection_items(&conn, c.id).map(|items| (c, items))).transpose()?,
+    let open_collection = collections.iter().find(|collection| Some(collection.id) == open_id).cloned();
+    Ok(LibraryData {
+        open_collection: open_collection
+            .map(|collection| {
+                library::collection_items(&conn, collection.id).map(|items| (collection, items))
+            })
+            .transpose()?,
         groups: Groups::find_if_changed(groups, &sounds),
         sounds,
         machines: library::machines(&conn)?,
         tags: library::tags(&conn)?,
         collections,
         roots: library::roots(&conn)?,
-        left_out: library::left_out_folders(&conn)?,
+        left_out_folders: library::left_out_folders(&conn)?,
         previews: library::collection_previews(&conn)?,
         zips: library::waiting_zips(&conn)?,
     })
@@ -87,16 +91,16 @@ fn read(
 pub struct Window {
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
-    title: gtk::Label,
+    count_label: gtk::Label,
     search: gtk::SearchEntry,
-    filters: FilterBar,
+    filter_bar: FilterBar,
     show_all: gtk::Button,
     /// The filters, the path of folders to the one that shows, and the number of sounds.
-    count_line: gtk::Box,
+    view_header: gtk::Box,
     /// What the path above the sounds shows: the folders from the library's own folder down to the one that is
     /// open, and the name of the open group. None until it is first shown.
-    way: RefCell<Option<(Vec<PathBuf>, Option<String>)>>,
-    way_box: adw::WrapBox,
+    breadcrumbs: RefCell<Option<(Vec<PathBuf>, Option<String>)>>,
+    breadcrumb_box: adw::WrapBox,
     /// Says that there are packs in zip files to unpack.
     zip_banner: adw::Banner,
     sidebar: Sidebar,
@@ -106,7 +110,7 @@ pub struct Window {
     pages: gtk::Stack,
     panel: Rc<Panel>,
     panel_split: adw::OverlaySplitView,
-    bar: Rc<PlayBar>,
+    play_bar: Rc<PlayBar>,
     /// None: the computer has no MIDI.
     midi: std::cell::OnceCell<Rc<Midi>>,
     /// Whether the MIDI keyboard's keys play the slots of the open kit instead of the sound in the player.
@@ -114,40 +118,40 @@ pub struct Window {
     /// The groups that are open in the list.
     open_groups: RefCell<HashSet<GroupId>>,
     /// The chosen group, if it has a file for each of several notes: each MIDI key then plays the nearest note.
-    instrument: RefCell<Option<Rc<Group>>>,
+    played_group: RefCell<Option<Rc<Group>>>,
     /// Waits to read the group's notes until the user has stopped going from one group to another.
-    resting: ui::Rest,
+    notes_read_delay: ui::Rest,
     /// The keys on the computer's keyboard that are held down and play slots, by their hardware key codes.
-    slot_keys: RefCell<HashSet<u32>>,
+    held_slot_keys: RefCell<HashSet<u32>>,
     work_bar: gtk::Revealer,
     work_text: gtk::Label,
     work_progress: gtk::ProgressBar,
     work_stop: gtk::Button,
     /// Set to true to stop the unpacking, export or sending that is going on.
-    stop: RefCell<Arc<AtomicBool>>,
+    stop_flag: RefCell<Arc<AtomicBool>>,
     /// Something is being unpacked, exported or sent: the work bar shows that, and not a scan.
     is_working: Cell<bool>,
     /// The user has closed the window while such work was going on: the window closes once the work has stopped.
     is_closing: Cell<bool>,
-    db: PathBuf,
+    db_path: PathBuf,
     /// The window's own connection to the library. It only reads.
     conn: Connection,
     writer: Writer,
     scanner: Scanner,
-    data: RefCell<Data>,
+    data: RefCell<LibraryData>,
     filter: RefCell<Filter>,
     /// What the list or grid was last filled by.
     shown_filter: RefCell<Filter>,
     /// The id of the kit or pack that the user has opened. The panel shows it once it has been read.
-    open: Cell<Option<i64>>,
-    undo: RefCell<Vec<(String, UndoSteps)>>,
+    open_id: Cell<Option<i64>>,
+    undo_steps: RefCell<Vec<(String, UndoSteps)>>,
     /// The number of the latest reading of the library. The result of an earlier one that ends later isn't shown.
-    reading: Cell<u64>,
+    latest_reading: Cell<u64>,
     is_damage_told: Cell<bool>,
     /// The scanner has seen no changes in the folders for a moment, so no large copying seems to be going on.
-    is_quiet: Cell<bool>,
+    is_library_quiet: Cell<bool>,
     /// The user is choosing zip files or being asked about them, or those are being unpacked.
-    is_asking: Cell<bool>,
+    is_handling_zips: Cell<bool>,
 }
 
 type This = Rc<Window>;
@@ -155,8 +159,8 @@ type This = Rc<Window>;
 impl Window {
     pub fn new(app: &adw::Application) -> This {
         let db = library::default_path();
-        let (conn, failed) = match library::open_to_read(&db) {
-            Ok(c) => (c, None),
+        let (conn, open_error) = match library::open_to_read(&db) {
+            Ok(conn) => (conn, None),
             Err(e) => (library::open_in_memory().expect("a library in memory"), Some(e)),
         };
         let (scanner, events) = Scanner::start(db.clone());
@@ -186,23 +190,23 @@ impl Window {
             let weak = weak.clone();
             let on_pick: OnPick = Rc::new(move |pick| {
                 if let Some(w) = weak.upgrade() {
-                    w.pick(pick);
+                    w.apply_pick(pick);
                 }
             });
             Window {
                 window,
                 toasts: adw::ToastOverlay::new(),
-                title: gtk::Label::builder().css_classes(["dim-label", "numeric"]).build(),
+                count_label: gtk::Label::builder().css_classes(["dim-label", "numeric"]).build(),
                 search,
-                filters: FilterBar::new(on_pick.clone(), &show_all),
+                filter_bar: FilterBar::new(on_pick.clone(), &show_all),
                 show_all,
-                way: RefCell::default(),
-                way_box: adw::WrapBox::builder().child_spacing(2).hexpand(true).build(),
+                breadcrumbs: RefCell::default(),
+                breadcrumb_box: adw::WrapBox::builder().child_spacing(2).hexpand(true).build(),
                 zip_banner: adw::Banner::builder()
                     .button_label(t!("zip.look"))
                     .action_name("win.unpack-zips")
                     .build(),
-                count_line: gtk::Box::builder()
+                view_header: gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
                     .visible(false)
                     .build(),
@@ -219,76 +223,76 @@ impl Window {
                     .min_sidebar_width(270.0)
                     .max_sidebar_width(360.0)
                     .build(),
-                bar: PlayBar::new(),
+                play_bar: PlayBar::new(),
                 midi: Default::default(),
                 midi_plays_kit: Cell::new(settings::midi_plays_kit()),
                 open_groups: RefCell::default(),
-                instrument: RefCell::default(),
-                resting: ui::Rest::default(),
-                slot_keys: RefCell::default(),
+                played_group: RefCell::default(),
+                notes_read_delay: ui::Rest::default(),
+                held_slot_keys: RefCell::default(),
                 work_bar: gtk::Revealer::builder()
                     .transition_type(gtk::RevealerTransitionType::SlideUp)
                     .build(),
                 work_text,
                 work_progress,
                 work_stop,
-                stop: RefCell::default(),
+                stop_flag: RefCell::default(),
                 is_working: Cell::new(false),
                 is_closing: Cell::new(false),
                 writer: Writer::start(db.clone()),
-                db,
+                db_path: db,
                 conn,
                 scanner,
-                data: RefCell::new(Data {
+                data: RefCell::new(LibraryData {
                     groups: Arc::default(),
                     sounds: vec![],
                     machines: vec![],
                     tags: vec![],
                     collections: vec![],
-                    left_out: vec![],
+                    left_out_folders: vec![],
                     roots: vec![],
                     previews: HashMap::new(),
                     zips: vec![],
-                    open: None,
+                    open_collection: None,
                 }),
                 filter: RefCell::default(),
                 shown_filter: RefCell::default(),
-                open: Cell::new(None),
-                undo: RefCell::default(),
-                reading: Cell::new(0),
+                open_id: Cell::new(None),
+                undo_steps: RefCell::default(),
+                latest_reading: Cell::new(0),
                 is_damage_told: Cell::new(false),
-                is_quiet: Cell::new(false),
-                is_asking: Cell::new(false),
+                is_library_quiet: Cell::new(false),
+                is_handling_zips: Cell::new(false),
             }
         });
-        w.build();
+        w.build_widgets();
         w.add_actions();
-        w.connect();
+        w.connect_signals();
         let weak = Rc::downgrade(&w);
         glib::spawn_future_local(async move {
             while let Ok(event) = events.recv().await {
                 let Some(w) = weak.upgrade() else { return };
-                w.hear(event);
+                w.handle_scanner_event(event);
             }
         });
         // (If the library is damaged, the scanner says so.)
-        if let Some(e) = failed.filter(|e| !backup::is_damage(e)) {
-            w.tell(&t!("library.couldnt_open", error = e));
+        if let Some(e) = open_error.filter(|e| !backup::is_damage(e)) {
+            w.show_message(&t!("library.couldnt_open", error = e));
         }
         w.reload();
         // Nothing else keeps the window's object alive, so it is kept here until the window is destroyed.
-        let held = RefCell::new(Some(w.clone()));
-        w.window.connect_destroy(move |_| drop(held.take()));
+        let kept_window = RefCell::new(Some(w.clone()));
+        w.window.connect_destroy(move |_| drop(kept_window.take()));
         w
     }
 
-    fn build(self: &This) {
-        let add = gio::Menu::new();
-        add.append_section(
+    fn build_widgets(self: &This) {
+        let add_menu = gio::Menu::new();
+        add_menu.append_section(
             None,
             &ui::menu(&[(t!("menu.add_folder"), "win.add-folder"), (t!("menu.add_zips"), "win.add-zips")]),
         );
-        add.append_section(
+        add_menu.append_section(
             None,
             &ui::menu(&[
                 (t!("menu.new_kit"), "win.new-kit"),
@@ -296,10 +300,10 @@ impl Window {
                 (t!("menu.new_machine"), "win.new-machine"),
             ]),
         );
-        let add_button = ui::menu_button("list-add-symbolic", &t!("window.add"), &add);
-        let all = gio::Menu::new();
-        all.append_section(None, &ui::menu(&[(t!("player.at_once"), "win.play-at-once")]));
-        all.append_section(
+        let add_button = ui::menu_button("list-add-symbolic", &t!("window.add"), &add_menu);
+        let main_menu = gio::Menu::new();
+        main_menu.append_section(None, &ui::menu(&[(t!("player.at_once"), "win.play-at-once")]));
+        main_menu.append_section(
             None,
             &ui::menu(&[
                 (t!("menu.folders"), "win.folders"),
@@ -307,14 +311,14 @@ impl Window {
                 (t!("menu.about"), "win.about"),
             ]),
         );
-        let menu_button = ui::menu_button("open-menu-symbolic", &t!("common.menu"), &all);
+        let menu_button = ui::menu_button("open-menu-symbolic", &t!("common.menu"), &main_menu);
         // F10 opens this menu.
         menu_button.set_primary(true);
 
         let side_header =
             adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Digistiph", "")).build();
-        let side = adw::ToolbarView::builder().content(&self.sidebar.widget).build();
-        side.add_top_bar(&side_header);
+        let sidebar_view = adw::ToolbarView::builder().content(&self.sidebar.widget).build();
+        sidebar_view.add_top_bar(&side_header);
         side_header.pack_start(&add_button);
 
         let header = adw::HeaderBar::builder().title_widget(&self.search).build();
@@ -334,7 +338,7 @@ impl Window {
         }
         header.pack_end(&ui::icon_button("edit-undo-symbolic", &t!("window.undo"), "win.undo"));
 
-        let line = gtk::Box::builder()
+        let breadcrumb_line = gtk::Box::builder()
             .spacing(8)
             .margin_start(8)
             .margin_end(16)
@@ -342,27 +346,27 @@ impl Window {
             .margin_bottom(4)
             .height_request(34)
             .build();
-        self.way_box.set_valign(gtk::Align::Center);
-        self.way_box.set_align(0.0);
-        line.append(&self.way_box);
-        line.append(&self.title);
-        self.count_line.append(&self.filters.widget);
-        self.count_line.append(&line);
+        self.breadcrumb_box.set_valign(gtk::Align::Center);
+        self.breadcrumb_box.set_align(0.0);
+        breadcrumb_line.append(&self.breadcrumb_box);
+        breadcrumb_line.append(&self.count_label);
+        self.view_header.append(&self.filter_bar.widget);
+        self.view_header.append(&breadcrumb_line);
 
-        let scroll = gtk::ScrolledWindow::builder().child(&self.list.view).vexpand(true).build();
-        self.pages.add_named(&scroll, Some("list"));
-        let scroll = gtk::ScrolledWindow::builder()
+        let list_scroll = gtk::ScrolledWindow::builder().child(&self.list.view).vexpand(true).build();
+        self.pages.add_named(&list_scroll, Some("list"));
+        let grid_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&self.grid.view)
             .vexpand(true)
             .build();
-        self.pages.add_named(&scroll, Some("grid"));
-        let nothing = adw::StatusPage::builder()
+        self.pages.add_named(&grid_scroll, Some("grid"));
+        let nothing_found_page = adw::StatusPage::builder()
             .icon_name("edit-find-symbolic")
             .title(t!("window.nothing_title"))
             .description(t!("window.nothing_body"))
             .build();
-        self.pages.add_named(&nothing, Some("nothing"));
+        self.pages.add_named(&nothing_found_page, Some("nothing"));
         let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
         for (label, action, class) in [
             (t!("menu.add_folder"), "win.add-folder", "suggested-action"),
@@ -372,60 +376,60 @@ impl Window {
                 &gtk::Button::builder().label(label).action_name(action).css_classes(["pill", class]).build(),
             );
         }
-        let empty = adw::StatusPage::builder()
+        let empty_library_page = adw::StatusPage::builder()
             .icon_name("audio-x-generic-symbolic")
             .title(t!("window.empty_title"))
             .description(t!("window.empty_body"))
             .child(&buttons)
             .build();
-        self.pages.add_named(&empty, Some("empty"));
+        self.pages.add_named(&empty_library_page, Some("empty"));
         self.pages.set_visible_child_name("list");
 
-        let middle = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        middle.append(&self.zip_banner);
-        middle.append(&self.count_line);
-        middle.append(&self.pages);
-        self.toasts.set_child(Some(&middle));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&self.zip_banner);
+        content.append(&self.view_header);
+        content.append(&self.pages);
+        self.toasts.set_child(Some(&content));
         self.panel_split.set_content(Some(&self.toasts));
         self.panel_split.set_sidebar(Some(&self.panel.widget));
 
-        let work = gtk::Box::builder()
+        let work_box = gtk::Box::builder()
             .spacing(12)
             .margin_start(12)
             .margin_end(12)
             .margin_top(6)
             .margin_bottom(6)
             .build();
-        work.append(&self.work_text);
-        work.append(&self.work_progress);
-        work.append(&self.work_stop);
-        self.work_bar.set_child(Some(&work));
+        work_box.append(&self.work_text);
+        work_box.append(&self.work_progress);
+        work_box.append(&self.work_stop);
+        self.work_bar.set_child(Some(&work_box));
 
-        let main = adw::ToolbarView::builder()
+        let main_view = adw::ToolbarView::builder()
             .content(&self.panel_split)
             .bottom_bar_style(adw::ToolbarStyle::Raised)
             .build();
-        main.add_top_bar(&header);
-        main.add_bottom_bar(&self.work_bar);
-        main.add_bottom_bar(&self.bar.widget);
-        let split = adw::OverlaySplitView::builder()
-            .sidebar(&side)
-            .content(&main)
+        main_view.add_top_bar(&header);
+        main_view.add_bottom_bar(&self.work_bar);
+        main_view.add_bottom_bar(&self.play_bar.widget);
+        let sidebar_split = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar_view)
+            .content(&main_view)
             .min_sidebar_width(210.0)
             .max_sidebar_width(270.0)
             .build();
-        self.window.set_content(Some(&split));
+        self.window.set_content(Some(&sidebar_split));
 
-        let middling =
+        let medium_breakpoint =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1000sp").expect("a condition"));
-        middling.add_setter(&self.panel_split, "collapsed", Some(&true.to_value()));
-        self.window.add_breakpoint(middling);
-        let narrow =
+        medium_breakpoint.add_setter(&self.panel_split, "collapsed", Some(&true.to_value()));
+        self.window.add_breakpoint(medium_breakpoint);
+        let narrow_breakpoint =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").expect("a condition"));
-        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-        narrow.add_setter(&self.panel_split, "collapsed", Some(&true.to_value()));
-        self.bar.set_up_narrow(&narrow);
-        self.window.add_breakpoint(narrow);
+        narrow_breakpoint.add_setter(&sidebar_split, "collapsed", Some(&true.to_value()));
+        narrow_breakpoint.add_setter(&self.panel_split, "collapsed", Some(&true.to_value()));
+        self.play_bar.set_up_narrow(&narrow_breakpoint);
+        self.window.add_breakpoint(narrow_breakpoint);
 
         let provider = gtk::CssProvider::new();
         provider.load_from_string(
@@ -437,71 +441,73 @@ impl Window {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        let s = split.clone();
-        let toggle = gio::SimpleAction::new("sidebar", None);
-        toggle.connect_activate(move |_, _| s.set_show_sidebar(!s.shows_sidebar()));
-        self.window.add_action(&toggle);
+        let split = sidebar_split.clone();
+        let toggle_sidebar = gio::SimpleAction::new("sidebar", None);
+        toggle_sidebar.connect_activate(move |_, _| split.set_show_sidebar(!split.shows_sidebar()));
+        self.window.add_action(&toggle_sidebar);
     }
 
     fn add_actions(self: &This) {
-        let add = |name: &str, f: fn(&This)| self.window.add_action(&ui::action(name, self, f));
-        add("search", |w| {
+        let add_action = |name: &str, run: fn(&This)| self.window.add_action(&ui::action(name, self, run));
+        add_action("search", |w| {
             w.search.grab_focus();
         });
-        add("show-all", |w| {
+        add_action("show-all", |w| {
             w.set_filter(Filter::default());
             w.search.set_text("");
         });
-        add("unpack-zips", |w| w.ask_about_zips());
-        add("correct", |w| w.correct());
-        add("favourite", |w| w.favourite());
-        add("undo", |w| w.take_back());
-        add("new-machine", |w| w.edit_machine(None));
-        add("add-folder", |w| w.add_folder());
-        add("add-zips", |w| w.add_zips());
-        add("folders", |w| w.show_folders());
-        add("new-kit", |w| w.new_collection(library::CollectionKind::Kit, vec![]));
-        add("new-pack", |w| w.new_collection(library::CollectionKind::Pack, vec![]));
-        add("add-to-open", |w| w.add_to_open());
-        add("add-heard", |w| w.add_heard());
-        add("mute", |w| w.bar.mute_or_not());
-        add("rename-open", |w| {
+        add_action("unpack-zips", |w| w.ask_about_zips());
+        add_action("correct", |w| w.correct_sounds());
+        add_action("favourite", |w| w.toggle_favourite());
+        add_action("undo", |w| w.undo_last_change());
+        add_action("new-machine", |w| w.edit_machine(None));
+        add_action("add-folder", |w| w.add_folder());
+        add_action("add-zips", |w| w.add_zips());
+        add_action("folders", |w| w.show_folders());
+        add_action("new-kit", |w| w.new_collection(library::CollectionKind::Kit, vec![]));
+        add_action("new-pack", |w| w.new_collection(library::CollectionKind::Pack, vec![]));
+        add_action("add-to-open", |w| w.add_chosen_to_open());
+        add_action("add-heard", |w| w.add_to_open_or_ask());
+        add_action("mute", |w| w.play_bar.mute_or_not());
+        add_action("rename-open", |w| {
             if let Some(id) = w.panel.open_id() {
                 w.rename_collection(id);
             }
         });
-        add("delete-open", |w| {
+        add_action("delete-open", |w| {
             if let Some(id) = w.panel.open_id() {
                 w.delete_collection(id);
             }
         });
-        add("close-kit", |w| w.close_collection());
-        add("export", |w| w.export());
-        add("send", |w| w.send());
-        add("stop", |w| w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
-        add("heard-to-new-kit", |w| w.new_collection(library::CollectionKind::Kit, w.heard()));
-        add("heard-to-new-pack", |w| w.new_collection(library::CollectionKind::Pack, w.heard()));
+        add_action("close-kit", |w| w.close_collection());
+        add_action("export", |w| w.export_open_collection());
+        add_action("send", |w| w.send_open_collection());
+        add_action("stop", |w| w.stop_flag.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
+        add_action("heard-to-new-kit", |w| w.new_collection(library::CollectionKind::Kit, w.sounds_to_add()));
+        add_action("heard-to-new-pack", |w| {
+            w.new_collection(library::CollectionKind::Pack, w.sounds_to_add())
+        });
         // These actions take a value from the menu they are in: a path, or the id of a kit or pack.
-        let on_folder = |name: &str, f: fn(&This, PathBuf)| {
-            self.window.add_action(&ui::action_with(name, self, move |w, path: String| f(w, path.into())))
+        let add_folder_action = |name: &str, run: fn(&This, PathBuf)| {
+            self.window.add_action(&ui::action_with(name, self, move |w, path: String| run(w, path.into())))
         };
-        on_folder("go-to", |w, folder| w.go_to(Some(folder)));
-        on_folder("only-folder", |w, folder| w.only_folder(folder));
-        on_folder("leave-out", |w, folder| w.leave_out(folder));
-        on_folder("open-folder", |w, folder| w.launch_folder(&folder));
-        on_folder("show-in-files", |w, path| w.show_in_files(&path));
-        on_folder("kit-from-folder", |w, folder| w.kit_from_folder(&folder));
+        add_folder_action("go-to", |w, folder| w.go_to(Some(folder)));
+        add_folder_action("only-folder", |w, folder| w.show_only_folder(folder));
+        add_folder_action("leave-out", |w, folder| w.leave_out_folder(folder));
+        add_folder_action("open-folder", |w, folder| w.open_in_file_manager(&folder));
+        add_folder_action("show-in-files", |w, path| w.show_in_files(&path));
+        add_folder_action("kit-from-folder", |w, folder| w.kit_from_folder(&folder));
         self.window.add_action(&ui::action_with("open-group", self, |w, id: String| w.open_group(id.into())));
-        let on_collection = |name: &str, f: fn(&This, i64)| {
-            self.window.add_action(&ui::action_with(name, self, move |w, id: i64| f(w, id)))
+        let add_collection_action = |name: &str, run: fn(&This, i64)| {
+            self.window.add_action(&ui::action_with(name, self, move |w, id: i64| run(w, id)))
         };
-        on_collection("open-kit", |w, id| w.open_collection(id));
-        on_collection("rename-kit", |w, id| w.rename_collection(id));
-        on_collection("delete-kit", |w, id| w.delete_collection(id));
-        on_collection("heard-to", |w, id| w.add_sounds(id, w.heard(), 1));
-        add("shortcuts", |w| keys::shortcuts_dialog().present(Some(&w.window)));
-        add("about", |w| w.about());
-        add("close", |w| w.window.close());
+        add_collection_action("open-kit", |w, id| w.open_collection(id));
+        add_collection_action("rename-kit", |w, id| w.rename_collection(id));
+        add_collection_action("delete-kit", |w, id| w.delete_collection(id));
+        add_collection_action("heard-to", |w, id| w.add_sounds(id, w.sounds_to_add(), 1));
+        add_action("shortcuts", |w| keys::shortcuts_dialog().present(Some(&w.window)));
+        add_action("about", |w| w.show_about());
+        add_action("close", |w| w.window.close());
         let weak = Rc::downgrade(self);
         self.window.add_action(&ui::switch_action("grid", settings::shows_grid(), move |on| {
             if let Some(w) = weak.upgrade() {
@@ -514,11 +520,11 @@ impl Window {
                 w.set_groups(on);
             }
         }));
-        let bar = Rc::downgrade(&self.bar);
+        let bar = Rc::downgrade(&self.play_bar);
         self.window.add_action(&ui::switch_action("repeat", settings::repeats(), move |on| {
             settings::set_repeats(on);
-            if let Some(b) = bar.upgrade() {
-                b.set_repeats(on);
+            if let Some(play_bar) = bar.upgrade() {
+                play_bar.set_repeats(on);
             }
         }));
         self.window.add_action(&ui::switch_action(
@@ -528,45 +534,45 @@ impl Window {
         ));
     }
 
-    fn connect(self: &This) {
+    fn connect_signals(self: &This) {
         // Unpacking, exporting and sending are stopped first, so that nothing half done stays on the disk. If the
         // user closes the window a second time, it closes at once.
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| match weak.upgrade() {
             Some(w) if w.is_working.get() && !w.is_closing.replace(true) => {
-                w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed);
+                w.stop_flag.borrow().store(true, std::sync::atomic::Ordering::Relaxed);
                 w.work_text.set_text(&t!("window.stopping"));
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
         });
         let weak = Rc::downgrade(self);
-        self.search.connect_search_changed(move |s| {
+        self.search.connect_search_changed(move |search| {
             let Some(w) = weak.upgrade() else { return };
-            let filter = Filter { search_text: s.text().trim().to_owned(), ..w.filter.borrow().clone() };
+            let filter = Filter { search_text: search.text().trim().to_owned(), ..w.filter.borrow().clone() };
             if filter.search_text != w.filter.borrow().search_text {
                 w.set_filter(Filter { group: None, ..filter });
             }
         });
         // Down or Return in the search field moves the focus to the sounds that were found.
-        let down = gtk::EventControllerKey::new();
+        let key_controller = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        down.connect_key_pressed(move |_, key, _, _| {
+        key_controller.connect_key_pressed(move |_, key, _, _| {
             let Some(w) = weak.upgrade() else { return glib::Propagation::Proceed };
             if key == gdk::Key::Down || key == gdk::Key::Return {
-                w.items().focus();
+                w.visible_items().focus();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
-        self.search.add_controller(down);
+        self.search.add_controller(key_controller);
 
         self.connect_items(&self.list.items);
         self.connect_items(&self.grid.items);
         let weak = Rc::downgrade(self);
-        self.grid.connect_tile_menu(move |tile, at, x, y| {
+        self.grid.connect_tile_menu(move |tile, tile_widget, x, y| {
             if let Some(w) = weak.upgrade() {
-                w.show_tile_menu(tile, at, x, y);
+                w.show_tile_menu(tile, tile_widget, x, y);
             }
         });
         let weak = Rc::downgrade(self);
@@ -574,31 +580,31 @@ impl Window {
             let Some(w) = weak.upgrade() else { return };
             let (by, reverse) = w.list.sort();
             browse::sort_sounds(&mut w.data.borrow_mut().sounds, by, reverse);
-            w.show();
+            w.show_sounds();
         });
         let weak = Rc::downgrade(self);
-        self.list.view.connect_activate(move |_, at| {
+        self.list.view.connect_activate(move |_, position| {
             if let Some(w) = weak.upgrade() {
-                w.activate(at);
+                w.activate_item(position);
             }
         });
         let weak = Rc::downgrade(self);
-        self.grid.view.connect_activate(move |_, at| {
+        self.grid.view.connect_activate(move |_, position| {
             if let Some(w) = weak.upgrade() {
-                w.activate(at);
+                w.activate_item(position);
             }
         });
 
         let weak = Rc::downgrade(self);
         self.panel.connect_act(move |act| {
             if let Some(w) = weak.upgrade() {
-                w.act(act);
+                w.handle_panel_act(act);
             }
         });
         let weak = Rc::downgrade(self);
-        self.bar.on_error.replace(Some(Box::new(move |text| {
+        self.play_bar.on_error.replace(Some(Box::new(move |text| {
             if let Some(w) = weak.upgrade() {
-                w.tell(&text);
+                w.show_message(&text);
             }
         })));
         self.connect_keyboards();
@@ -610,10 +616,10 @@ impl Window {
         items.connect_chosen(move || {
             let Some(w) = weak.upgrade() else { return };
             // (Nothing plays when several sounds are chosen.)
-            if let (1, Some(sound)) = w.items().first_chosen() {
-                w.hear_sound(&sound.path, w.is_on("play-at-once"));
+            if let (1, Some(sound)) = w.visible_items().first_chosen() {
+                w.play_or_show_sound(&sound.path, w.is_action_on("play-at-once"));
             }
-            w.set_instrument(w.items().chosen_group());
+            w.set_played_group(w.visible_items().chosen_group());
         });
         let weak = Rc::downgrade(self);
         items.connect_menu(move |x, y| {
@@ -621,70 +627,72 @@ impl Window {
                 w.show_menu(x, y);
             }
         });
-        let hears = gtk::EventControllerKey::new();
-        hears.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        hears.connect_key_pressed(move |_, key, _, state| {
+        key_controller.connect_key_pressed(move |_, key, _, state| {
             use glib::Propagation::{Proceed, Stop};
             let Some(w) = weak.upgrade() else { return Proceed };
-            let mods = state & gtk::accelerator_get_default_mod_mask();
-            let none = gdk::ModifierType::empty();
+            let modifiers = state & gtk::accelerator_get_default_mod_mask();
+            let no_modifiers = gdk::ModifierType::empty();
             match key {
-                gdk::Key::space if mods == none => w.play_or_stop(),
-                gdk::Key::Return | gdk::Key::KP_Enter if mods == keys::MAIN => w.put_in_slot(),
+                gdk::Key::space if modifiers == no_modifiers => w.play_or_stop(),
+                gdk::Key::Return | gdk::Key::KP_Enter if modifiers == keys::MAIN_MODIFIER => {
+                    w.put_chosen_in_slot()
+                }
                 gdk::Key::Menu => w.show_menu_at_focus(),
-                gdk::Key::F10 if mods == gdk::ModifierType::SHIFT_MASK => w.show_menu_at_focus(),
-                gdk::Key::BackSpace if mods == none => w.go_up(),
-                gdk::Key::Right if mods == none && w.fold_by_key(true) => {}
-                gdk::Key::Left if mods == none && w.fold_by_key(false) => {}
+                gdk::Key::F10 if modifiers == gdk::ModifierType::SHIFT_MASK => w.show_menu_at_focus(),
+                gdk::Key::BackSpace if modifiers == no_modifiers => w.go_up(),
+                gdk::Key::Right if modifiers == no_modifiers && w.toggle_group_by_key(true) => {}
+                gdk::Key::Left if modifiers == no_modifiers && w.toggle_group_by_key(false) => {}
                 _ => return Proceed,
             }
             Stop
         });
-        items.view.add_controller(hears);
+        items.view.add_controller(key_controller);
     }
 
     /// Does what Return or a double click does on the item at this position in the list or grid.
-    fn activate(self: &This, at: u32) {
-        match self.items().at(at) {
+    fn activate_item(self: &This, position: u32) {
+        match self.visible_items().at(position) {
             Some(items::Item::Tile(tile)) => self.open_place(&tile.target),
             Some(items::Item::Group(group, _)) => self.open_group(group.id.clone()),
-            _ if self.panel.open_id().is_some() => self.add_to_open(),
-            _ => self.bar.play_again(),
+            _ if self.panel.open_id().is_some() => self.add_chosen_to_open(),
+            _ => self.play_bar.play_again(),
         }
     }
 
     /// Turns an action on or off. Buttons and menu rows for an action that is off are grey.
-    fn enable(&self, action: &str, on: bool) {
-        if let Some(a) = self.window.lookup_action(action).and_downcast::<gio::SimpleAction>() {
-            a.set_enabled(on);
+    fn set_action_enabled(&self, action: &str, is_enabled: bool) {
+        if let Some(simple_action) = self.window.lookup_action(action).and_downcast::<gio::SimpleAction>() {
+            simple_action.set_enabled(is_enabled);
         }
     }
 
-    fn is_on(&self, action: &str) -> bool {
-        self.window.action_state(action).and_then(|s| s.get::<bool>()).unwrap_or(false)
+    fn is_action_on(&self, action: &str) -> bool {
+        self.window.action_state(action).and_then(|state| state.get::<bool>()).unwrap_or(false)
     }
 
     /// Puts a sound in the player, and plays it if `plays` is true.
-    fn hear_sound(&self, path: &Path, plays: bool) {
+    fn play_or_show_sound(&self, path: &Path, plays: bool) {
         if plays {
-            self.bar.play(path)
+            self.play_bar.play(path)
         } else {
-            self.bar.show(path)
+            self.play_bar.show(path)
         }
-        self.enable("add-heard", true);
+        self.set_action_enabled("add-heard", true);
     }
 
     fn play_or_stop(&self) {
-        self.bar.play_or_stop();
+        self.play_bar.play_or_stop();
     }
 
-    pub fn tell(&self, text: &str) {
-        self.toast(text, None);
+    pub fn show_message(&self, text: &str) {
+        self.show_message_with_button(text, None);
     }
 
     /// Shows a message for six seconds. `button`: the text of a button in it, and the action that the button runs.
-    fn toast(&self, text: &str, button: Option<(&str, &str)>) {
+    fn show_message_with_button(&self, text: &str, button: Option<(&str, &str)>) {
         let toast = adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(6).build();
         if let Some((label, action)) = button {
             toast.set_button_label(Some(label));
@@ -702,112 +710,114 @@ impl Window {
 
     /// Reads the library anew, off this thread, and shows it.
     fn reload(self: &This) {
-        let nr = self.reading.get() + 1;
-        self.reading.set(nr);
-        let (db, sort, weak) = (self.db.clone(), self.list.sort(), Rc::downgrade(self));
-        let open = self.open.get();
-        let (before, groups) = {
+        let reading_number = self.latest_reading.get() + 1;
+        self.latest_reading.set(reading_number);
+        let (db, order, weak) = (self.db_path.clone(), self.list.sort(), Rc::downgrade(self));
+        let open_id = self.open_id.get();
+        let (old_sounds, groups) = {
             let data = self.data.borrow();
             (data.sounds.clone(), data.groups.clone())
         };
         glib::spawn_future_local(async move {
-            let read = gio::spawn_blocking(move || read(&db, sort, open, &before, &groups)).await;
-            let Some(w) = weak.upgrade().filter(|w| w.reading.get() == nr) else { return };
-            match read {
+            let result =
+                gio::spawn_blocking(move || read_library(&db, order, open_id, &old_sounds, &groups)).await;
+            let Some(w) = weak.upgrade().filter(|w| w.latest_reading.get() == reading_number) else { return };
+            match result {
                 Ok(Ok(mut data)) => {
                     // The user has chosen another order in the meantime.
-                    let now = w.list.sort();
-                    if now != sort {
-                        browse::sort_sounds(&mut data.sounds, now.0, now.1);
+                    let new_order = w.list.sort();
+                    if new_order != order {
+                        browse::sort_sounds(&mut data.sounds, new_order.0, new_order.1);
                     }
-                    let names = data.machines.iter().map(|m| (m.id, m.name.clone())).collect();
-                    w.list.machine_names.replace(names);
-                    let read = data.open.take();
-                    for (facet, there) in
+                    let machine_names =
+                        data.machines.iter().map(|machine| (machine.id, machine.name.clone())).collect();
+                    w.list.machine_names.replace(machine_names);
+                    let open_collection = data.open_collection.take();
+                    for (facet, existing) in
                         [(browse::Facet::Machine, &data.machines), (browse::Facet::Tag, &data.tags)]
                     {
-                        w.filter.borrow_mut().drop_missing_choices(facet, there);
+                        w.filter.borrow_mut().drop_missing_choices(facet, existing);
                     }
                     // (The open group is closed if its files are gone.)
                     w.filter.borrow_mut().group.take_if(|id| data.groups.group_name(id).is_none());
-                    w.grid.shapes.leave_out(std::mem::take(&mut data.left_out));
+                    w.grid.shapes.leave_out(std::mem::take(&mut data.left_out_folders));
                     w.data.replace(data);
-                    if w.open.get() == open {
-                        w.show_collection(read);
+                    if w.open_id.get() == open_id {
+                        w.show_collection(open_collection);
                     } else {
                         // The user has opened another kit or pack in the meantime.
-                        w.read_open();
+                        w.load_open_collection();
                     }
-                    w.show();
-                    w.tell_of_zips();
+                    w.show_sounds();
+                    w.announce_zips();
                 }
                 Ok(Err(e)) if backup::is_damage(&e) => {}
-                Ok(Err(e)) => w.tell(&t!("error.library", error = e)),
+                Ok(Err(e)) => w.show_message(&t!("error.library", error = e)),
                 Err(_) => {}
             }
         });
     }
 
     /// Shows what the filter lets through.
-    fn show(self: &This) {
+    fn show_sounds(self: &This) {
         let data = self.data.borrow();
         let filter = self.filter.borrow().clone();
-        let of_group = filter.group.as_ref().map(|id| {
+        let group_sounds = filter.group.as_ref().map(|id| {
             let mut sounds = data.groups.sounds_of_group(id, &data.sounds);
             self.sort_parts(&mut sounds);
             sounds
         });
-        let shown = browse::filter_sounds(of_group.as_ref().unwrap_or(&data.sounds), &filter);
-        let (all, count) = (data.sounds.len(), shown.sounds.len());
-        self.title.set_text(&if count == all {
-            tn!("count.sounds", all)
+        let shown = browse::filter_sounds(group_sounds.as_ref().unwrap_or(&data.sounds), &filter);
+        let (total, shown_count) = (data.sounds.len(), shown.sounds.len());
+        self.count_label.set_text(&if shown_count == total {
+            tn!("count.sounds", total)
         } else {
-            tn!("count.shown", count, all = all)
+            tn!("count.shown", shown_count, all = total)
         });
-        let is_grid = self.is_on("grid");
-        let page = match (all, count) {
+        let is_grid = self.is_action_on("grid");
+        let page = match (total, shown_count) {
             (0, _) if data.roots.is_empty() => "empty",
             (_, 0) if !filter.is_empty() => "nothing",
             _ if is_grid => "grid",
             _ => "list",
         };
         self.pages.set_visible_child_name(page);
-        self.count_line.set_visible(page != "empty");
+        self.view_header.set_visible(page != "empty");
         self.show_all.set_visible(!filter.is_empty());
-        self.enable("undo", !self.undo.borrow().is_empty());
-        self.enable("add-heard", self.bar.current().is_some());
-        self.show_open(&data.collections);
+        self.set_action_enabled("undo", !self.undo_steps.borrow().is_empty());
+        self.set_action_enabled("add-heard", self.play_bar.current().is_some());
+        self.show_which_is_open(&data.collections);
         let group = filter.group.as_ref().and_then(|id| data.groups.group_name(id));
-        self.show_way(filter.folder.as_deref(), &data.roots, group);
+        self.show_breadcrumbs(filter.folder.as_deref(), &data.roots, group);
         let contents = Contents {
             filter: &filter,
             counts: &shown.counts,
-            all,
-            favourites: data.sounds.iter().filter(|s| s.is_favourite).count(),
+            all: total,
+            favourites: data.sounds.iter().filter(|sound| sound.is_favourite).count(),
             machines: &data.machines,
             tags: &data.tags,
         };
         self.sidebar.show(&contents);
-        self.filters.show(&contents);
+        self.filter_bar.show(&contents);
         let items = if is_grid {
             self.grid_items(&data, &filter, shown.sounds)
         } else {
-            self.rows(&data, &filter, shown.sounds)
+            self.sound_rows(&data, &filter, shown.sounds)
         };
         drop(data);
-        let begins = self.shown_filter.replace(filter.clone()) != filter;
-        self.items().set(items, begins);
-        self.set_instrument(self.items().chosen_group());
+        let is_new_filter = self.shown_filter.replace(filter.clone()) != filter;
+        self.visible_items().set(items, is_new_filter);
+        self.set_played_group(self.visible_items().chosen_group());
     }
 
     fn set_filter(self: &This, filter: Filter) {
         if *self.filter.borrow() != filter {
             self.filter.replace(filter);
-            self.show();
+            self.show_sounds();
         }
     }
 
-    fn pick(self: &This, pick: Pick) {
+    fn apply_pick(self: &This, pick: Pick) {
         let mut filter = Filter { group: None, ..self.filter.borrow().clone() };
         match pick {
             Pick::All => return WidgetExt::activate_action(&self.window, "win.show-all", None).unwrap_or(()),
@@ -825,49 +835,49 @@ impl Window {
 
     /// Changes something in the library with `write`, in a way that can be undone. `description` is what the user
     /// is told was undone. `on_success` gets what `write` returned.
-    fn change<T: Send + 'static>(
+    fn change_library<T: Send + 'static>(
         self: &This,
-        what: String,
-        f: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
-        then: impl FnOnce(&This, T) + 'static,
+        description: String,
+        write: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+        on_success: impl FnOnce(&This, T) + 'static,
     ) {
         let (weak, writer) = (Rc::downgrade(self), self.writer.clone());
         glib::spawn_future_local(async move {
-            let done = writer.run(move |c| library::make_undoable_change(c, f)).await;
+            let result = writer.run(move |conn| library::make_undoable_change(conn, write)).await;
             let Some(w) = weak.upgrade() else { return };
-            match done {
-                Ok((out, undo)) => {
+            match result {
+                Ok((value, undo)) => {
                     if !undo.is_empty() {
-                        let mut all = w.undo.borrow_mut();
-                        all.push((what, undo));
-                        if all.len() > MOST_UNDO {
-                            all.remove(0);
+                        let mut undo_steps = w.undo_steps.borrow_mut();
+                        undo_steps.push((description, undo));
+                        if undo_steps.len() > MAX_UNDO_STEPS {
+                            undo_steps.remove(0);
                         }
                     }
-                    then(&w, out);
+                    on_success(&w, value);
                     w.reload();
                 }
                 Err(e) => {
-                    w.tell(&t!("error.library", error = e));
-                    w.read_open();
+                    w.show_message(&t!("error.library", error = e));
+                    w.load_open_collection();
                 }
             }
         });
     }
 
-    fn take_back(self: &This) {
-        let Some((what, undo)) = self.undo.borrow_mut().pop() else { return };
+    fn undo_last_change(self: &This) {
+        let Some((description, undo)) = self.undo_steps.borrow_mut().pop() else { return };
         let (weak, writer) = (Rc::downgrade(self), self.writer.clone());
         glib::spawn_future_local(async move {
             let to_run = undo.clone();
-            let done = writer.run(move |c| library::undo(c, &to_run)).await;
+            let result = writer.run(move |conn| library::undo(conn, &to_run)).await;
             let Some(w) = weak.upgrade() else { return };
-            match done {
-                Ok(()) => w.tell(&t!("window.undone", what = what)),
+            match result {
+                Ok(()) => w.show_message(&t!("window.undone", what = description)),
                 Err(e) => {
-                    w.tell(&t!("error.library", error = e));
+                    w.show_message(&t!("error.library", error = e));
                     // (So that it can be tried again.)
-                    w.undo.borrow_mut().push((what, undo));
+                    w.undo_steps.borrow_mut().push((description, undo));
                 }
             }
             w.reload();
@@ -875,50 +885,58 @@ impl Window {
     }
 
     fn chosen_ids(&self) -> Vec<i64> {
-        self.items().chosen().iter().map(|s| s.id).collect()
+        self.visible_items().chosen().iter().map(|sound| sound.id).collect()
     }
 
-    fn favourite(self: &This) {
-        let chosen = self.items().chosen_all();
+    fn toggle_favourite(self: &This) {
+        let chosen = self.visible_items().chosen_all();
         if chosen.is_empty() {
             return;
         }
-        let on = !chosen.iter().all(|s| s.is_favourite);
-        let ids: Vec<i64> = chosen.iter().map(|s| s.id).collect();
-        self.change(t!("done.favourite"), move |c| library::set_favourite(c, &ids, on), |_, ()| ());
+        let is_favourite = !chosen.iter().all(|sound| sound.is_favourite);
+        let ids: Vec<i64> = chosen.iter().map(|sound| sound.id).collect();
+        self.change_library(
+            t!("done.favourite"),
+            move |conn| library::set_favourite(conn, &ids, is_favourite),
+            |_, ()| (),
+        );
     }
 
-    fn correct(self: &This) {
-        let sounds = self.items().chosen_all();
+    fn correct_sounds(self: &This) {
+        let sounds = self.visible_items().chosen_all();
         if sounds.is_empty() {
             return;
         }
-        let ids: Vec<i64> = sounds.iter().map(|s| s.id).collect();
+        let ids: Vec<i64> = sounds.iter().map(|sound| sound.id).collect();
         let (machines, tags, genres) = {
             let data = self.data.borrow();
-            let genres: HashSet<String> =
-                data.sounds.iter().filter(|s| !s.genre.is_empty()).map(|s| s.genre.to_string()).collect();
+            let genres: HashSet<String> = data
+                .sounds
+                .iter()
+                .filter(|sound| !sound.genre.is_empty())
+                .map(|sound| sound.genre.to_string())
+                .collect();
             let mut genres: Vec<String> = genres.into_iter().collect();
             genres.sort_by(|a, b| browse::compare_names(a, b));
             (data.machines.clone(), data.tags.clone(), genres)
         };
         let weak = Rc::downgrade(self);
-        dialogs::correct(&self.window, &sounds, &genres, &machines, &tags, move |c| {
+        dialogs::correct(&self.window, &sounds, &genres, &machines, &tags, move |correction| {
             let Some(w) = weak.upgrade() else { return };
-            let has_genre = c.groups.iter().any(|(g, _)| *g == library::Category::Genre);
+            let has_genre = correction.groups.iter().any(|(group, _)| *group == library::Category::Genre);
             let write = move |conn: &Connection| {
-                for (group, value) in &c.groups {
+                for (group, value) in &correction.groups {
                     library::correct_category(conn, &ids, *group, value.as_deref())?;
                 }
-                for (machine, on) in &c.machines {
-                    library::set_machine(conn, &ids, *machine, *on)?;
+                for (machine, is_set) in &correction.machines {
+                    library::set_machine(conn, &ids, *machine, *is_set)?;
                 }
-                for (tag, on) in &c.tags {
-                    library::set_tag(conn, &ids, tag, *on)?;
+                for (tag, is_set) in &correction.tags {
+                    library::set_tag(conn, &ids, tag, *is_set)?;
                 }
                 Ok(())
             };
-            w.change(t!("done.correct"), write, move |w, ()| {
+            w.change_library(t!("done.correct"), write, move |w, ()| {
                 // A genre that the user has just made up may also be in the names of other files.
                 if has_genre {
                     w.scanner.send(ScannerCommand::Scan);
@@ -929,36 +947,56 @@ impl Window {
 
     fn edit_machine(self: &This, id: Option<i64>) {
         let data = self.data.borrow();
-        let now = id.and_then(|id| {
-            let name = data.machines.iter().find(|m| m.id == id)?.name.clone();
+        let current_machine = id.and_then(|id| {
+            let name = data.machines.iter().find(|machine| machine.id == id)?.name.clone();
             let words = library::machine_words(&self.conn, id).ok()?;
             let not = library::sounds_not_from_machine(&self.conn, id).ok()?;
             Some(dialogs::MachineNow { id, name, words, not })
         });
-        let id = now.as_ref().map(|n| n.id);
-        let others: Vec<String> =
-            data.machines.iter().filter(|m| Some(m.id) != id).map(|m| m.name.to_lowercase()).collect();
-        let is_taken = move |name: &str| others.contains(&name.to_lowercase());
-        let (weak, deleting) = (Rc::downgrade(self), Rc::downgrade(self));
-        let save = move |a: dialogs::MachineAnswer| {
+        let id = current_machine.as_ref().map(|machine| machine.id);
+        let other_names: Vec<String> = data
+            .machines
+            .iter()
+            .filter(|machine| Some(machine.id) != id)
+            .map(|machine| machine.name.to_lowercase())
+            .collect();
+        let is_taken = move |name: &str| other_names.contains(&name.to_lowercase());
+        let (weak, weak_for_delete) = (Rc::downgrade(self), Rc::downgrade(self));
+        let save = move |answer: dialogs::MachineAnswer| {
             let Some(w) = weak.upgrade() else { return };
-            let write = move |c: &Connection| library::save_machine(c, id, &a.name, &a.words, &a.yes, &a.no);
-            w.change(t!("done.machine"), write, |w, saved| {
+            let write = move |conn: &Connection| {
+                library::save_machine(conn, id, &answer.name, &answer.words, &answer.yes, &answer.no)
+            };
+            w.change_library(t!("done.machine"), write, |w, saved| {
                 if saved.is_none() {
-                    w.tell(&t!("machine.taken"));
+                    w.show_message(&t!("machine.taken"));
                 }
                 w.scanner.send(ScannerCommand::Scan);
             });
         };
         let delete = move || {
-            let (Some(w), Some(id)) = (deleting.upgrade(), id) else { return };
+            let (Some(w), Some(id)) = (weak_for_delete.upgrade(), id) else { return };
             w.delete_machine(id);
         };
-        dialogs::machine(&self.window, now, data.sounds.clone(), data.roots.clone(), is_taken, save, delete);
+        dialogs::machine(
+            &self.window,
+            current_machine,
+            data.sounds.clone(),
+            data.roots.clone(),
+            is_taken,
+            save,
+            delete,
+        );
     }
 
     fn delete_machine(self: &This, id: i64) {
-        let name = self.data.borrow().machines.iter().find(|m| m.id == id).map(|m| m.name.clone());
+        let name = self
+            .data
+            .borrow()
+            .machines
+            .iter()
+            .find(|machine| machine.id == id)
+            .map(|machine| machine.name.clone());
         let (Some(name), weak) = (name, Rc::downgrade(self)) else { return };
         let window = self.window.clone();
         glib::spawn_future_local(async move {
@@ -971,66 +1009,66 @@ impl Window {
                 filter.toggle(browse::Facet::Machine, browse::FacetValue::Id(id));
             }
             w.set_filter(filter);
-            w.change(
+            w.change_library(
                 t!("done.machine_deleted"),
-                move |c| library::delete_machine(c, id),
+                move |conn| library::delete_machine(conn, id),
                 |w, ()| {
                     let undo = t!("common.undo");
-                    w.toast(&t!("done.machine_deleted"), Some((&undo, "win.undo")));
+                    w.show_message_with_button(&t!("done.machine_deleted"), Some((&undo, "win.undo")));
                 },
             );
         });
     }
 
     fn show_menu_at_focus(self: &This) {
-        if self.is_on("grid") && self.grid.menu_at_focus() {
+        if self.is_action_on("grid") && self.grid.menu_at_focus() {
             return;
         }
-        let (x, y) = self.items().focus_place();
+        let (x, y) = self.visible_items().focus_place();
         self.show_menu(x, y);
     }
 
     /// The menu of the chosen sounds.
     fn show_menu(self: &This, x: f64, y: f64) {
-        let Some(sound) = self.items().first_chosen().1 else { return };
+        let Some(sound) = self.visible_items().first_chosen().1 else { return };
         let (Some(path), Some(folder)) = (sound.path.to_str(), sound.path.parent().and_then(Path::to_str))
         else {
             return;
         };
         let menu = gio::Menu::new();
-        let section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
-        if let Some((_, items::Item::Group(group, is_open))) = self.items().only_chosen() {
+        let add_section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
+        if let Some((_, items::Item::Group(group, is_open))) = self.visible_items().only_chosen() {
             let name = if is_open { t!("common.close") } else { t!("menu.open") };
-            section(&[(name, ui::action_on("win.open-group", &&*group.id))]);
+            add_section(&[(name, ui::action_on("win.open-group", &&*group.id))]);
         }
-        section(&[
+        add_section(&[
             (t!("menu.correct"), "win.correct".into()),
             (t!("menu.favourite"), "win.favourite".into()),
         ]);
         if self.panel.open_id().is_some() {
-            section(&[(t!("menu.add_to_open"), "win.add-to-open".into())]);
+            add_section(&[(t!("menu.add_to_open"), "win.add-to-open".into())]);
         }
-        section(&[
+        add_section(&[
             (t!("menu.kit_from_folder"), ui::action_on("win.kit-from-folder", &folder)),
             (t!("menu.only_folder"), ui::action_on("win.only-folder", &folder)),
             (t!("menu.open_folder"), ui::action_on("win.show-in-files", &path)),
             (t!("menu.leave_out"), ui::action_on("win.leave-out", &folder)),
         ]);
-        self.pop_up(&menu, &self.items().view, x, y);
+        self.pop_up(&menu, &self.visible_items().view, x, y);
     }
 
-    fn only_folder(self: &This, folder: PathBuf) {
+    fn show_only_folder(self: &This, folder: PathBuf) {
         self.set_filter(Filter { folder: Some(folder), ..Filter::default() });
         self.search.set_text("");
-        self.items().focus_first();
+        self.visible_items().focus_first();
     }
 
-    fn leave_out(self: &This, folder: PathBuf) {
+    fn leave_out_folder(self: &This, folder: PathBuf) {
         // (The library's own folder is removed, not left out.)
         if self.data.borrow().roots.contains(&folder) {
             return self.show_folders();
         }
-        self.tell(&t!("folders.was_left_out", name = fsx::name_of(&folder)));
+        self.show_message(&t!("folders.was_left_out", name = fsx::name_of(&folder)));
         self.scanner.send(ScannerCommand::LeaveOut(folder));
     }
 
@@ -1046,22 +1084,22 @@ impl Window {
     /// Says why a folder couldn't be opened in the file manager.
     fn tell_if_not_opened(&self) -> impl FnOnce(Result<(), glib::Error>) + 'static {
         let weak = self.toasts.downgrade();
-        move |done| {
-            if let (Err(e), Some(t)) = (done, weak.upgrade()) {
-                t.add_toast(adw::Toast::new(&glib::markup_escape_text(&e.to_string())));
+        move |result| {
+            if let (Err(e), Some(toasts)) = (result, weak.upgrade()) {
+                toasts.add_toast(adw::Toast::new(&glib::markup_escape_text(&e.to_string())));
             }
         }
     }
 
-    fn hear(self: &This, event: ScannerEvent) {
+    fn handle_scanner_event(self: &This, event: ScannerEvent) {
         match event {
-            ScannerEvent::ScanRunning(on) => {
+            ScannerEvent::ScanRunning(is_scanning) => {
                 if !self.is_working.get() {
                     self.work_stop.set_visible(false);
                     self.work_progress.set_visible(false);
                     self.work_text.set_text(&t!("window.scanning"));
                     // (Most scans are over before one could read it.)
-                    self.work_bar.set_reveal_child(on && self.data.borrow().sounds.is_empty());
+                    self.work_bar.set_reveal_child(is_scanning && self.data.borrow().sounds.is_empty());
                 }
             }
             ScannerEvent::Progress(done, total) => {
@@ -1073,39 +1111,39 @@ impl Window {
                 }
             }
             ScannerEvent::Scanned { is_quiet, has_changes } => {
-                self.is_quiet.set(is_quiet);
+                self.is_library_quiet.set(is_quiet);
                 // (It may only have been a cover that came or went.)
                 self.grid.shapes.read_again(has_changes);
                 if has_changes {
                     // (Which tells of zip files once it is done.)
                     self.reload();
                 } else {
-                    self.tell_of_zips();
+                    self.announce_zips();
                 }
             }
             ScannerEvent::FoldersChanged => self.reload(),
-            ScannerEvent::Error(e) => self.tell(&t!("error.library", error = e)),
-            ScannerEvent::BackupFailed(e) => self.tell(&t!("backup.failed", error = e)),
-            ScannerEvent::Damaged(e) => self.library_is_damaged(&e),
+            ScannerEvent::Error(e) => self.show_message(&t!("error.library", error = e)),
+            ScannerEvent::BackupFailed(e) => self.show_message(&t!("backup.failed", error = e)),
+            ScannerEvent::Damaged(e) => self.ask_about_damaged_library(&e),
         }
     }
 
     /// Asks what to do about a damaged library. Nothing is written until the user has answered.
-    fn library_is_damaged(self: &This, error: &str) {
+    fn ask_about_damaged_library(self: &This, error: &str) {
         glib::g_warning!("digistiph", "library: {error}");
         if self.is_damage_told.replace(true) {
             return;
         }
-        let best = backup::latest_good(&self.db);
-        let body = match &best {
-            Some(b) => t!("backup.damaged_body", time = b.time()),
+        let latest_backup = backup::latest_good(&self.db_path);
+        let body = match &latest_backup {
+            Some(backup) => t!("backup.damaged_body", time = backup.time()),
             None => t!("backup.damaged_body_none"),
         };
         let dialog = adw::AlertDialog::new(Some(&t!("backup.damaged_heading")), Some(&body));
         dialog.add_response("cancel", &t!("backup.not_now"));
         dialog.add_response("empty", &t!("backup.start_empty"));
         dialog.set_response_appearance("empty", adw::ResponseAppearance::Destructive);
-        if best.is_some() {
+        if latest_backup.is_some() {
             dialog.add_response("back", &t!("backup.go_back"));
             dialog.set_response_appearance("back", adw::ResponseAppearance::Suggested);
         }
@@ -1116,47 +1154,48 @@ impl Window {
         glib::spawn_future_local(async move {
             let answer = dialog.choose_future(Some(&window)).await;
             let Some(w) = weak.upgrade() else { return };
-            let done = match answer.as_str() {
-                "back" => backup::restore(&w.db, backup::LATEST_GOOD),
-                "empty" => backup::start_empty(&w.db),
+            let result = match answer.as_str() {
+                "back" => backup::restore(&w.db_path, backup::LATEST_GOOD),
+                "empty" => backup::start_empty(&w.db_path),
                 _ => return,
             };
-            match done {
+            match result {
                 // This window still has the old library file open, so a new window takes its place.
-                Ok(r) => {
+                Ok(replaced) => {
                     let Some(app) = w.window.application().and_downcast::<adw::Application>() else { return };
-                    let new = Window::new(&app);
-                    new.window.present();
+                    let new_window = Window::new(&app);
+                    new_window.window.present();
                     w.window.destroy();
                     // (Said before the window is on the screen, nobody would see it.)
-                    let text = r.text();
+                    let text = replaced.text();
                     glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
-                        new.tell(&text)
+                        new_window.show_message(&text)
                     });
                 }
-                Err(e) => w.tell(&t!("error.library", error = e)),
+                Err(e) => w.show_message(&t!("error.library", error = e)),
             }
         });
     }
 
-    fn about(&self) {
-        let about = adw::AboutDialog::builder()
+    fn show_about(&self) {
+        let about_dialog = adw::AboutDialog::builder()
             .application_name("Digistiph")
             .application_icon("audio-x-generic")
             .version(env!("CARGO_PKG_VERSION"))
             .comments(t!("about.comments"))
             .license_type(gtk::License::MitX11)
             .build();
-        about.present(Some(&self.window));
+        about_dialog.present(Some(&self.window));
     }
 }
 
 /// Replaces each new sound that is equal to the old one with the same id by the old object.
-fn keep_same(before: &[Arc<Sound>], now: &mut [Arc<Sound>]) {
-    let by_id: std::collections::HashMap<i64, &Arc<Sound>> = before.iter().map(|s| (s.id, s)).collect();
-    for s in now {
-        if let Some(old) = by_id.get(&s.id).filter(|old| ***old == *s) {
-            *s = (*old).clone();
+fn reuse_unchanged_sounds(old_sounds: &[Arc<Sound>], new_sounds: &mut [Arc<Sound>]) {
+    let by_id: std::collections::HashMap<i64, &Arc<Sound>> =
+        old_sounds.iter().map(|sound| (sound.id, sound)).collect();
+    for sound in new_sounds {
+        if let Some(old) = by_id.get(&sound.id).filter(|old| ***old == *sound) {
+            *sound = (*old).clone();
         }
     }
 }

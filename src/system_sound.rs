@@ -25,7 +25,10 @@ impl SystemSound {
         Rc::new_cyclic(|weak: &std::rc::Weak<SystemSound>| {
             let weak = weak.clone();
             let system = System::start(move |is_muted| {
-                if weak.upgrade().is_some_and(|s| s.is_muted.replace(is_muted) != is_muted) {
+                if weak
+                    .upgrade()
+                    .is_some_and(|system_sound| system_sound.is_muted.replace(is_muted) != is_muted)
+                {
                     on_change();
                 }
             });

@@ -23,24 +23,24 @@ use system::{Port, System};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     /// A key was pressed: its note, where 60 is middle C, and how hard, 1 to 127.
-    Down(u8, u8),
-    Up(u8),
+    KeyDown(u8, u8),
+    KeyUp(u8),
     /// All keys count as let go, for example because a keyboard is no longer listened to.
-    AllUp,
+    AllKeysUp,
     /// A keyboard was connected or disconnected.
-    Devices,
+    DevicesChanged,
 }
 
 /// What `midi/linux.rs` or `midi/mac.rs` tells this part.
-enum Heard {
+enum SystemEvent {
     /// The three bytes of a MIDI message.
     Message([u8; 3]),
     /// Some ports are gone, and so are Digistiph's connections to them. The function says whether a port is one of
     /// them.
-    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there `Changed` says it all"))]
-    Gone(Box<dyn Fn(&Port) -> bool>),
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there `DevicesChanged` says it all"))]
+    PortsGone(Box<dyn Fn(&Port) -> bool>),
     /// Devices came or went.
-    Changed,
+    DevicesChanged,
 }
 
 /// A MIDI keyboard or another instrument that sends notes, with the ports it sends them from.
@@ -53,34 +53,34 @@ pub struct Midi {
     system: Rc<System>,
     devices: RefCell<Vec<Device>>,
     /// The ports it is connected to.
-    heard: RefCell<Vec<Port>>,
+    connected_ports: RefCell<Vec<Port>>,
     /// The user is working in Digistiph's window, so keyboards are to be listened to.
-    is_wanted: Cell<bool>,
+    is_window_active: Cell<bool>,
     /// The names of the devices that the user has chosen not to listen to.
-    left_out: RefCell<Vec<String>>,
+    ignored_names: RefCell<Vec<String>>,
     /// How many [`ListeningPause`]s there are. Nothing is listened to until there are none.
     pauses: Cell<usize>,
     on_event: Box<dyn Fn(Event)>,
 }
 
 /// While this value exists, Digistiph isn't connected to any MIDI device. Dropping it connects to them again.
-pub struct Pause(Rc<Midi>);
+pub struct ListeningPause(Rc<Midi>);
 
-impl Drop for Pause {
+impl Drop for ListeningPause {
     fn drop(&mut self) {
         self.0.pauses.set(self.0.pauses.get() - 1);
-        self.0.connect();
+        self.0.update_connections();
     }
 }
 
 /// What a MIDI message says about the keys. None: it is about something else.
-fn event_of([status, first, second]: [u8; 3]) -> Option<Event> {
+fn key_event_of([status, first, second]: [u8; 3]) -> Option<Event> {
     match status & 0xF0 {
         // (Many keyboards send "key pressed" with no force when a key is let go.)
-        0x90 if second > 0 => Some(Event::Down(first, second)),
-        0x80 | 0x90 => Some(Event::Up(first)),
+        0x90 if second > 0 => Some(Event::KeyDown(first, second)),
+        0x80 | 0x90 => Some(Event::KeyUp(first)),
         // All sound off, and all notes off.
-        0xB0 if matches!(first, 120 | 123) => Some(Event::AllUp),
+        0xB0 if matches!(first, 120 | 123) => Some(Event::AllKeysUp),
         _ => None,
     }
 }
@@ -91,114 +91,114 @@ impl Midi {
         let midi = Rc::new(Midi {
             system: Rc::new(System::open()?),
             devices: RefCell::default(),
-            heard: RefCell::default(),
-            is_wanted: Cell::new(false),
-            left_out: RefCell::new(settings::midi_left_out()),
+            connected_ports: RefCell::default(),
+            is_window_active: Cell::new(false),
+            ignored_names: RefCell::new(settings::midi_left_out()),
             pauses: Cell::new(0),
             on_event: Box::new(on_event),
         });
         let weak = Rc::downgrade(&midi);
-        midi.system.listen(move |heard| {
-            if let Some(m) = weak.upgrade() {
-                m.hear(heard);
+        midi.system.listen(move |event| {
+            if let Some(midi) = weak.upgrade() {
+                midi.handle_system_event(event);
             }
         })?;
-        midi.find();
+        midi.refresh_devices();
         Ok(midi)
     }
 
-    fn hear(&self, heard: Heard) {
-        match heard {
-            Heard::Message(bytes) => {
-                if let Some(event) = event_of(bytes).filter(|_| self.is_listening()) {
+    fn handle_system_event(&self, event: SystemEvent) {
+        match event {
+            SystemEvent::Message(bytes) => {
+                if let Some(event) = key_event_of(bytes).filter(|_| self.is_listening()) {
                     (self.on_event)(event);
                 }
             }
-            Heard::Gone(is_gone) => self.forget(is_gone),
-            Heard::Changed => self.find(),
+            SystemEvent::PortsGone(is_gone) => self.forget_ports(is_gone),
+            SystemEvent::DevicesChanged => self.refresh_devices(),
         }
     }
 
     /// Takes ports off the list of connected ones: those for which `is_gone` is true.
-    fn forget(&self, is_gone: impl Fn(&Port) -> bool) {
-        let mut heard = self.heard.borrow_mut();
-        let before = heard.len();
-        heard.retain(|a| !is_gone(a));
-        let has_lost = heard.len() < before;
-        drop(heard);
+    fn forget_ports(&self, is_gone: impl Fn(&Port) -> bool) {
+        let mut connected_ports = self.connected_ports.borrow_mut();
+        let old_count = connected_ports.len();
+        connected_ports.retain(|port| !is_gone(port));
+        let has_lost = connected_ports.len() < old_count;
+        drop(connected_ports);
         // (Keys that are held on a lost keyboard won't be heard when they are let go.)
         if has_lost {
-            (self.on_event)(Event::AllUp);
+            (self.on_event)(Event::AllKeysUp);
         }
     }
 
     /// Reads the list of devices again, and connects to those that are to be listened to.
-    fn find(&self) {
+    fn refresh_devices(&self) {
         self.devices.replace(self.system.devices());
-        self.connect();
-        (self.on_event)(Event::Devices);
+        self.update_connections();
+        (self.on_event)(Event::DevicesChanged);
     }
 
     /// Connects to the devices that are to be listened to now, and disconnects from the others.
-    fn connect(&self) {
-        let (is_listening, left_out) = (self.is_listening(), self.left_out.borrow());
+    fn update_connections(&self) {
+        let (is_listening, ignored_names) = (self.is_listening(), self.ignored_names.borrow());
         let devices = self.devices.borrow();
-        let wanted: Vec<Port> = devices
+        let wanted_ports: Vec<Port> = devices
             .iter()
-            .filter(|d| is_listening && !left_out.contains(&d.name))
-            .flat_map(|d| d.ports.iter().cloned())
+            .filter(|device| is_listening && !ignored_names.contains(&device.name))
+            .flat_map(|device| device.ports.iter().cloned())
             .collect();
-        drop((left_out, devices));
-        self.forget(|a| {
-            let is_gone = !wanted.contains(a);
+        drop((ignored_names, devices));
+        self.forget_ports(|port| {
+            let is_gone = !wanted_ports.contains(port);
             if is_gone {
-                self.system.disconnect(a);
+                self.system.disconnect(port);
             }
             is_gone
         });
-        let mut heard = self.heard.borrow_mut();
-        for a in wanted {
+        let mut connected_ports = self.connected_ports.borrow_mut();
+        for port in wanted_ports {
             // (If it can't connect, another program has the device for itself. It tries again the next time the user
             // comes back to the window.)
-            if !heard.contains(&a) && self.system.connect(&a) {
-                heard.push(a);
+            if !connected_ports.contains(&port) && self.system.connect(&port) {
+                connected_ports.push(port);
             }
         }
     }
 
     fn is_listening(&self) -> bool {
-        self.is_wanted.get() && self.pauses.get() == 0
+        self.is_window_active.get() && self.pauses.get() == 0
     }
 
     pub fn set_listening(&self, on: bool) {
-        self.is_wanted.set(on);
-        self.connect();
+        self.is_window_active.set(on);
+        self.update_connections();
     }
 
-    pub fn pause(self: &Rc<Self>) -> Pause {
+    pub fn pause(self: &Rc<Self>) -> ListeningPause {
         self.pauses.set(self.pauses.get() + 1);
-        self.connect();
-        Pause(self.clone())
+        self.update_connections();
+        ListeningPause(self.clone())
     }
 
     /// The names of the connected devices, and for each whether the user wants it listened to.
     pub fn devices(&self) -> Vec<(String, bool)> {
-        let left_out = self.left_out.borrow();
-        let mut names: Vec<String> = self.devices.borrow().iter().map(|d| d.name.clone()).collect();
+        let ignored_names = self.ignored_names.borrow();
+        let mut names: Vec<String> = self.devices.borrow().iter().map(|device| device.name.clone()).collect();
         names.sort();
         names.dedup();
-        names.into_iter().map(|n| (n.clone(), !left_out.contains(&n))).collect()
+        names.into_iter().map(|name| (name.clone(), !ignored_names.contains(&name))).collect()
     }
 
-    pub fn listen_to(&self, name: &str, on: bool) {
-        let mut left_out = self.left_out.borrow_mut();
-        left_out.retain(|n| n != name);
+    pub fn set_device_listening(&self, name: &str, on: bool) {
+        let mut ignored_names = self.ignored_names.borrow_mut();
+        ignored_names.retain(|ignored_name| ignored_name != name);
         if !on {
-            left_out.push(name.to_owned());
+            ignored_names.push(name.to_owned());
         }
-        settings::set_midi_left_out(&left_out);
-        drop(left_out);
-        self.connect();
+        settings::set_midi_left_out(&ignored_names);
+        drop(ignored_names);
+        self.update_connections();
     }
 }
 
@@ -207,12 +207,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_keys_say() {
-        assert_eq!(event_of([0x93, 60, 90]), Some(Event::Down(60, 90)));
-        assert_eq!(event_of([0x90, 60, 0]), Some(Event::Up(60)));
-        assert_eq!(event_of([0x8F, 60, 64]), Some(Event::Up(60)));
-        assert_eq!(event_of([0xB0, 123, 0]), Some(Event::AllUp));
-        assert_eq!(event_of([0xB0, 1, 0]), None);
-        assert_eq!(event_of([0xF8, 0, 0]), None);
+    fn messages_become_key_events() {
+        assert_eq!(key_event_of([0x93, 60, 90]), Some(Event::KeyDown(60, 90)));
+        assert_eq!(key_event_of([0x90, 60, 0]), Some(Event::KeyUp(60)));
+        assert_eq!(key_event_of([0x8F, 60, 64]), Some(Event::KeyUp(60)));
+        assert_eq!(key_event_of([0xB0, 123, 0]), Some(Event::AllKeysUp));
+        assert_eq!(key_event_of([0xB0, 1, 0]), None);
+        assert_eq!(key_event_of([0xF8, 0, 0]), None);
     }
 }

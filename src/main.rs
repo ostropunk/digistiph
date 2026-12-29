@@ -35,7 +35,7 @@ pub const APP_ID: &str = "io.github.ostropunk.Digistiph";
 
 fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
-    mac_app::prepare();
+    mac_app::prepare_environment();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
         return commands::run(&args.iter().map(String::as_str).collect::<Vec<_>>());
@@ -44,9 +44,9 @@ fn main() -> ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(keys::bind_window_keys);
     #[cfg(target_os = "macos")]
-    app.connect_startup(mac_app::add_quit);
+    app.connect_startup(mac_app::add_quit_action);
     app.connect_activate(|app| match app.active_window() {
-        Some(w) => w.present(),
+        Some(window) => window.present(),
         None => window::Window::new(app).window.present(),
     });
     glib::set_application_name("Digistiph");

@@ -9,7 +9,7 @@ use alsa::seq::{
 use alsa::{Direction, PollDescriptors};
 use gtk::glib;
 
-use super::{Device, Heard};
+use super::{Device, SystemEvent};
 
 pub type Error = alsa::Error;
 pub type Port = Addr;
@@ -17,18 +17,26 @@ pub type Port = Addr;
 pub struct System {
     seq: Seq,
     /// Digistiph's own port. The keyboards are connected to it.
-    port: Addr,
+    input_port: Addr,
 }
 
 /// A key or a controller, as the bytes that came through the cable.
-fn message_of(e: &Event) -> Option<[u8; 3]> {
-    let note = |status: u8| e.get_data::<EvNote>().map(|n| [status | n.channel, n.note, n.velocity]);
-    match e.get_type() {
+fn message_of(event: &Event) -> Option<[u8; 3]> {
+    let note = |status: u8| {
+        event
+            .get_data::<EvNote>()
+            .map(|key_data| [status | key_data.channel, key_data.note, key_data.velocity])
+    };
+    match event.get_type() {
         EventType::Noteon => note(0x90),
         EventType::Noteoff => note(0x80),
         EventType::Controller => {
-            let c = e.get_data::<EvCtrl>()?;
-            Some([0xB0 | c.channel, c.param.try_into().ok()?, c.value.try_into().ok()?])
+            let controller = event.get_data::<EvCtrl>()?;
+            Some([
+                0xB0 | controller.channel,
+                controller.param.try_into().ok()?,
+                controller.value.try_into().ok()?,
+            ])
         }
         _ => None,
     }
@@ -39,85 +47,92 @@ impl System {
         let seq = Seq::open(None, None, true)?;
         let name = CString::new("Digistiph").unwrap_or_default();
         seq.set_client_name(&name)?;
-        let port = seq.create_simple_port(
+        let port_number = seq.create_simple_port(
             &name,
             PortCap::WRITE | PortCap::SUBS_WRITE,
             PortType::MIDI_GENERIC | PortType::APPLICATION,
         )?;
-        let port = Addr { client: seq.client_id()?, port };
-        Ok(System { seq, port })
+        let input_port = Addr { client: seq.client_id()?, port: port_number };
+        Ok(System { seq, input_port })
     }
 
-    pub fn listen(self: &Rc<Self>, tell: impl Fn(Heard) + 'static) -> Result<(), Error> {
+    pub fn listen(self: &Rc<Self>, on_event: impl Fn(SystemEvent) + 'static) -> Result<(), Error> {
         // This port of ALSA's own says when devices come and go.
         self.subscribe(Addr::system_announce())?;
-        let tell = Rc::new(tell);
+        let on_event = Rc::new(on_event);
         for fd in (&self.seq, Some(Direction::Capture)).get()? {
-            let (weak, tell) = (Rc::downgrade(self), tell.clone());
-            let hear = move |_, _| match weak.upgrade() {
-                Some(s) => {
-                    s.hear(&*tell);
+            let (weak, on_event) = (Rc::downgrade(self), on_event.clone());
+            let on_readable = move |_, _| match weak.upgrade() {
+                Some(system) => {
+                    system.read_events(&*on_event);
                     glib::ControlFlow::Continue
                 }
                 None => glib::ControlFlow::Break,
             };
-            let high = glib::Priority::HIGH;
-            glib_unix::unix_fd_add_local_full(fd.fd, high, glib::IOCondition::IN, hear);
+            let priority = glib::Priority::HIGH;
+            glib_unix::unix_fd_add_local_full(fd.fd, priority, glib::IOCondition::IN, on_readable);
         }
         Ok(())
     }
 
-    fn hear(&self, tell: &impl Fn(Heard)) {
+    fn read_events(&self, on_event: &impl Fn(SystemEvent)) {
         let mut has_changed = false;
         let mut input = self.seq.input();
         // (An error means that there are no more events for now, or that some were lost.)
-        while let Ok(e) = input.event_input() {
-            match e.get_type() {
+        while let Ok(event) = input.event_input() {
+            match event.get_type() {
                 EventType::ClientStart | EventType::PortStart | EventType::PortChange => has_changed = true,
                 // (Its connection is gone too. That is told at once, for the device can be back before the list of
                 // devices is read again, and would then seem to be connected still.)
                 kind @ (EventType::ClientExit | EventType::PortExit) => {
                     has_changed = true;
-                    if let Some(gone) = e.get_data::<Addr>() {
-                        tell(Heard::Gone(Box::new(move |a| {
-                            a.client == gone.client && (kind == EventType::ClientExit || a.port == gone.port)
+                    if let Some(gone_address) = event.get_data::<Addr>() {
+                        on_event(SystemEvent::PortsGone(Box::new(move |port| {
+                            port.client == gone_address.client
+                                && (kind == EventType::ClientExit || port.port == gone_address.port)
                         })));
                     }
                 }
                 _ => {
-                    if let Some(bytes) = message_of(&e) {
-                        tell(Heard::Message(bytes));
+                    if let Some(bytes) = message_of(&event) {
+                        on_event(SystemEvent::Message(bytes));
                     }
                 }
             }
         }
         drop(input);
         if has_changed {
-            tell(Heard::Changed);
+            on_event(SystemEvent::DevicesChanged);
         }
     }
 
     pub fn devices(&self) -> Vec<Device> {
-        let from = PortCap::READ | PortCap::SUBS_READ;
-        let ports = |client: i32| -> Vec<Addr> {
+        let sends_notes = PortCap::READ | PortCap::SUBS_READ;
+        let note_ports_of = |client: i32| -> Vec<Addr> {
             PortIter::new(&self.seq, client)
-                .filter(|p| p.get_capability().contains(from) && p.get_type().contains(PortType::HARDWARE))
-                .map(|p| p.addr())
+                .filter(|port| {
+                    port.get_capability().contains(sends_notes)
+                        && port.get_type().contains(PortType::HARDWARE)
+                })
+                .map(|port| port.addr())
                 .collect()
         };
         ClientIter::new(&self.seq)
-            .filter_map(|c| {
-                Some(Device { name: c.get_name().ok()?.to_owned(), ports: ports(c.get_client()) })
+            .filter_map(|client| {
+                Some(Device {
+                    name: client.get_name().ok()?.to_owned(),
+                    ports: note_ports_of(client.get_client()),
+                })
             })
-            .filter(|d| !d.ports.is_empty())
+            .filter(|device| !device.ports.is_empty())
             .collect()
     }
 
-    fn subscribe(&self, from: Addr) -> Result<(), Error> {
-        let link = PortSubscribe::empty()?;
-        link.set_sender(from);
-        link.set_dest(self.port);
-        self.seq.subscribe_port(&link)
+    fn subscribe(&self, source: Addr) -> Result<(), Error> {
+        let subscription = PortSubscribe::empty()?;
+        subscription.set_sender(source);
+        subscription.set_dest(self.input_port);
+        self.seq.subscribe_port(&subscription)
     }
 
     pub fn connect(&self, port: &Port) -> bool {
@@ -125,7 +140,7 @@ impl System {
     }
 
     pub fn disconnect(&self, port: &Port) {
-        let _ = self.seq.unsubscribe_port(*port, self.port);
+        let _ = self.seq.unsubscribe_port(*port, self.input_port);
     }
 }
 
@@ -134,7 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn messages_are_as_in_the_cable() {
+    fn events_become_the_bytes_of_the_cable() {
         let note = EvNote { channel: 3, note: 60, velocity: 90, off_velocity: 0, duration: 0 };
         assert_eq!(message_of(&Event::new(EventType::Noteon, &note)), Some([0x93, 60, 90]));
         assert_eq!(message_of(&Event::new(EventType::Noteoff, &note)), Some([0x83, 60, 90]));

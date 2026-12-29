@@ -22,7 +22,7 @@ the window's tests turn on.
 
 Where a system has a way of its own, there is a common part and one file for each system beside it, much as with the
 samplers. The common part says at its top what a system's file has to give. Nothing else in Digistiph asks which system
-it is on, but for the main key of the shortcuts (`keys::MAIN`: Ctrl, or Cmd on a Mac).
+it is on, but for the main key of the shortcuts (`keys::MAIN_MODIFIER`: Ctrl, or Cmd on a Mac).
 
 | Common part | Linux | Mac |
 | --- | --- | --- |
