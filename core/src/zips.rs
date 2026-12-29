@@ -350,7 +350,7 @@ pub fn unpack(
     let _promise = promises.make(packs, total)?;
 
     let part = fsx::Unfinished::in_folder(packs)?;
-    let mut done = 0;
+    let (mut done, mut sounds) = (0, 0);
     let mut buffer = vec![0; 256 * 1024];
     for w in &wanted {
         let to = part.path().join(&w.to);
@@ -381,6 +381,7 @@ pub fn unpack(
         if let Some(t) = modified {
             let _ = out.set_modified(t);
         }
+        sounds += 1;
     }
     // (Another pack may have got the name meanwhile.)
     let folder = loop {
@@ -391,7 +392,7 @@ pub fn unpack(
             Err(e) => return Err(e.into()),
         }
     };
-    Ok(Pack { folder, sounds: wanted.len(), left_out })
+    Ok(Pack { folder, sounds, left_out })
 }
 
 /// What came of unpacking several.
@@ -435,7 +436,7 @@ pub fn unpack_many(
     // (Those that weren't begun when it was stopped are the last.)
     for ((zip, _), result) in all.iter().zip(results) {
         let zip = zip.clone();
-        match result {
+        match result.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::InvalidData).into())) {
             Ok(pack) => {
                 glib::g_debug!("digistiph", "{pack:?}");
                 out.done.push(zip);

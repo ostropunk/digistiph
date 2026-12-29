@@ -422,10 +422,11 @@ impl Shared {
         Ok(Some(sound))
     }
 
-    /// Plays what was asked for, if no key has been hit since.
-    fn start_late(&self, sound: Arc<Sound>, from: f64, strikes: u64) {
+    /// Plays what was asked for, if it is still wanted and no key has been hit since.
+    fn start_late(&self, sound: Arc<Sound>, from: f64, strikes: u64, is_wanted: &dyn Fn() -> bool) {
         self.mix(|m| {
-            if self.strikes.load(Ordering::Relaxed) == strikes {
+            // (Seen with the mixer locked: it may have been stopped just now.)
+            if is_wanted() && self.strikes.load(Ordering::Relaxed) == strikes {
                 m.start(sound, from);
             }
         });
@@ -473,7 +474,7 @@ fn play_one(
                 let (outlines, seconds) = (sound.outlines.clone(), sound.seconds);
                 let is_cut = sound.samples.is_cut;
                 if let Some(from) = job.from.filter(|_| can_play) {
-                    shared.start_late(sound, from, job.strikes);
+                    shared.start_late(sound, from, job.strikes, &is_wanted);
                 }
                 Event::Ready { path, outlines, seconds, is_cut }
             }
@@ -858,9 +859,12 @@ mod tests {
         assert_eq!(count(&shared), 2);
         // A key was hit while the file was read.
         shared.strikes.fetch_add(1, Ordering::Relaxed);
-        shared.start_late(short.clone(), 0.0, 0);
+        shared.start_late(short.clone(), 0.0, 0, &|| true);
         assert_eq!((count(&shared), lock(&shared.mixer).now.is_some()), (2, false));
-        shared.start_late(short, 0.0, 1);
+        // Nor if it was stopped meanwhile.
+        shared.start_late(short.clone(), 0.0, 1, &|| false);
+        assert!(lock(&shared.mixer).now.is_none());
+        shared.start_late(short, 0.0, 1, &|| true);
         assert_eq!((count(&shared), lock(&shared.mixer).now.is_some()), (0, true));
     }
 

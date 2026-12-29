@@ -291,7 +291,7 @@ fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> 
         done();
         read
     };
-    threads::for_all(&files, 8, || false, read).into_iter().flatten().collect()
+    threads::for_all(&files, 8, || false, read).into_iter().flatten().flatten().collect()
 }
 
 /// Brings the library in line with its folders. `progress` is told how many of how many new files have
@@ -419,7 +419,7 @@ pub(super) fn look_at_zips(
     }
     r.zips += gone.len() + back.len();
     for ((path, f), contents) in new.into_iter().zip(contents) {
-        let Some(c) = contents else {
+        let Some(c) = contents.flatten() else {
             r.zips += tx.execute("DELETE FROM zips WHERE path = ?1", [path])?;
             continue;
         };
