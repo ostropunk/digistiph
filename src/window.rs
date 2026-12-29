@@ -994,8 +994,9 @@ impl Window {
             }
             Event::Scanned { is_quiet, has_changes } => {
                 self.is_quiet.set(is_quiet);
+                // (It may only have been a cover that came or went.)
+                self.grid.shapes.read_again(has_changes);
                 if has_changes {
-                    self.grid.shapes.read_again();
                     // (Which tells of zip files once it is done.)
                     self.reload();
                 } else {

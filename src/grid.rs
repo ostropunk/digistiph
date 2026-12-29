@@ -182,10 +182,12 @@ impl Grid {
             p.about.set_text(&about);
             p.star.set_visible(of.sound().is_some_and(|s| s.is_favourite));
             item.set_accessible_label(&format!("{name}, {about}"));
-            let (look, sounds) = match of {
+            let (look, sounds) = match &of {
                 Item::Sound(s) => (Look::Sound, vec![s.path.clone()]),
-                Item::Tile(t) if matches!(t.place, Place::Folder(_)) => (Look::Folder, t.previews.clone()),
-                Item::Tile(t) => (Look::Collection, t.previews.clone()),
+                Item::Tile(t) => match &t.place {
+                    Place::Folder(path) => (Look::Folder(path.clone()), t.previews.clone()),
+                    Place::Collection(..) => (Look::Collection, t.previews.clone()),
+                },
             };
             g.shapes.show(&p.picture, look, sounds);
         });

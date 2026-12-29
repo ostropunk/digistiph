@@ -19,11 +19,9 @@ pub const ENDINGS: &[&str] = &["wav", "wave", "aif", "aiff", "aifc", "flac", "mp
 /// No more than this of a sound is read into memory: a recording of an hour would take gigabytes.
 pub const LONGEST_SECS: u32 = 10 * 60;
 
-/// Whether the file is a sound, by its name. (`._Kick.wav`: what macOS puts beside a file; no sound.)
+/// Whether the file is a sound, by its name.
 pub fn is_sound(path: &Path) -> bool {
-    let is_hidden = path.file_name().is_none_or(|n| n.to_string_lossy().starts_with('.'));
-    let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-    !is_hidden && ending.is_some_and(|e| ENDINGS.contains(&e.as_str()))
+    crate::fsx::has_ending(path, ENDINGS)
 }
 
 /// Whether nothing in a folder with this name counts: hidden ones, and what macOS puts in zip files beside

@@ -70,8 +70,7 @@ const OTHER_SAMPLERS: &[&str] = &[
 
 /// Whether a file is a zip file, by its name.
 pub fn is_zip(path: &Path) -> bool {
-    let is_hidden = path.file_name().is_none_or(|n| n.to_string_lossy().starts_with('.'));
-    !is_hidden && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    crate::fsx::has_ending(path, &["zip"])
 }
 
 /// Whether a folder's name is one of those, also with a version ("Kontakt 5.6", "MPC1000 and MPC2500").

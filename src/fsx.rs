@@ -47,6 +47,13 @@ pub fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the file's name ends with one of `endings`, in small letters. Not a hidden one: `._Kick.wav` is what
+/// macOS puts beside a file.
+pub fn has_ending(path: &Path, endings: &[&str]) -> bool {
+    let is_hidden = path.file_name().is_none_or(|n| n.as_bytes().starts_with(b"."));
+    !is_hidden && path.extension().is_some_and(|e| endings.iter().any(|w| e.eq_ignore_ascii_case(w)))
+}
+
 /// Its name without the ending.
 pub fn stem_of(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
