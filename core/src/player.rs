@@ -18,9 +18,9 @@ const STOP_FADE_SECS: f32 = 0.004;
 /// How long a sound takes to fade out when its key is let go.
 const KEY_FADE_SECS: f32 = 0.06;
 /// A sound up to this long plays to its end even if its key is let go: a drum is hit, not held.
-const PLAYS_TO_END_SECS: f64 = 2.0;
+const MAX_SHORT_SOUND_SECS: f64 = 2.0;
 /// How many keys can be heard at once, at most.
-const MAX_KEYS: usize = 32;
+const MAX_KEY_VOICES: usize = 32;
 /// How many samples are kept in memory for the open kit, at most: some seven minutes in stereo, or 160 MB. As many
 /// again are kept for the notes of the chosen group, and as many for all other sounds.
 const MAX_CACHED_SAMPLES: usize = 40_000_000;
@@ -70,8 +70,8 @@ impl LoadedSound {
     /// The left and right value at a position that may be between two frames, taken from a smooth curve through the
     /// four frames around it. `is_looping`: the first frame comes after the last. Otherwise it is silent outside the
     /// sound.
-    fn interpolated_frame(&self, position: f64, is_looping: bool) -> [f32; 2] {
-        let (i, fraction) = (position as isize, position.fract() as f32);
+    fn interpolated_frame(&self, frame_position: f64, is_looping: bool) -> [f32; 2] {
+        let (i, fraction) = (frame_position as isize, frame_position.fract() as f32);
         let frame_count = self.audio.frame_count() as isize;
         let sample_at = |index: isize, channel: usize| {
             let index = if is_looping { index.rem_euclid(frame_count.max(1)) } else { index };
@@ -96,7 +96,7 @@ impl LoadedSound {
 #[derive(Clone, Copy, Debug)]
 pub struct KeyPress {
     /// Which key it is. If the same key is hit again, the new sound takes over from its old one.
-    pub id: u32,
+    pub key_id: u32,
     /// How fast the sound plays, which also sets its pitch: 1 is as it is, and 2 is an octave up.
     pub speed: f64,
     /// How loud, from 0 to 1: how hard the key was hit.
@@ -106,7 +106,7 @@ pub struct KeyPress {
 struct Voice {
     sound: Arc<LoadedSound>,
     /// Where in the sound it plays next, in frames. It may be between two frames.
-    position: f64,
+    frame_position: f64,
     speed: f64,
     /// How loud it plays, from 0 to 1. Goes down to 0 once it is being stopped.
     gain: f32,
@@ -153,10 +153,10 @@ impl Mixer {
     /// Stops all that plays, and plays this sound alone. `start_position` is where in it to begin, from 0 to 1.
     fn play_main(&mut self, sound: Arc<LoadedSound>, start_position: f64) {
         self.stop_all();
-        let position = (sound.audio.frame_count() as f64 * start_position.clamp(0.0, 1.0)).floor();
+        let frame_position = (sound.audio.frame_count() as f64 * start_position.clamp(0.0, 1.0)).floor();
         self.main_voice = Some(Voice {
             sound,
-            position,
+            frame_position,
             speed: 1.0,
             gain: 1.0,
             fade_secs: None,
@@ -171,15 +171,15 @@ impl Mixer {
         if let Some(voice) = self.main_voice.take() {
             self.fade_out(voice, STOP_FADE_SECS);
         }
-        let same_key_index = self.key_voices.iter().position(|voice| voice.key_id == Some(key_press.id));
-        if let Some(index) = same_key_index.or((self.key_voices.len() >= MAX_KEYS).then_some(0)) {
+        let same_key_index = self.key_voices.iter().position(|voice| voice.key_id == Some(key_press.key_id));
+        if let Some(index) = same_key_index.or((self.key_voices.len() >= MAX_KEY_VOICES).then_some(0)) {
             let voice = self.key_voices.remove(index);
             self.fade_out(voice, STOP_FADE_SECS);
         }
-        let (gain, key_id) = (key_press.level.clamp(0.0, 1.0), Some(key_press.id));
+        let (gain, key_id) = (key_press.level.clamp(0.0, 1.0), Some(key_press.key_id));
         self.key_voices.push(Voice {
             sound,
-            position: 0.0,
+            frame_position: 0.0,
             speed: key_press.speed,
             gain,
             fade_secs: None,
@@ -190,7 +190,7 @@ impl Mixer {
 
     /// Whether a sound that a key plays ends when the key is let go: if it is long, or Repeat is on.
     fn ends_on_release(&self, sound: &LoadedSound, speed: f64) -> bool {
-        self.is_repeating || sound.audio.seconds() / speed > PLAYS_TO_END_SECS
+        self.is_repeating || sound.audio.seconds() / speed > MAX_SHORT_SOUND_SECS
     }
 
     fn release_keys(&mut self, is_let_go: impl Fn(u32) -> bool) {
@@ -217,11 +217,11 @@ impl Mixer {
                 is_repeating && frame_count >= 1.0 && (!voice.is_let_go || voice.fade_secs.is_some());
             let fade_step = voice.fade_secs.map(|secs| 1.0 / (secs * rate).max(1.0));
             for frame in out.chunks_exact_mut(2) {
-                if voice.position >= frame_count {
+                if voice.frame_position >= frame_count {
                     if !is_looping {
                         return true;
                     }
-                    voice.position %= frame_count;
+                    voice.frame_position %= frame_count;
                 }
                 if let Some(fade_step) = fade_step {
                     voice.gain -= fade_step;
@@ -229,10 +229,10 @@ impl Mixer {
                         return true;
                     }
                 }
-                let [left, right] = voice.sound.interpolated_frame(voice.position, is_looping);
+                let [left, right] = voice.sound.interpolated_frame(voice.frame_position, is_looping);
                 frame[0] += left * voice.gain;
                 frame[1] += right * voice.gain;
-                voice.position += step;
+                voice.frame_position += step;
             }
             false
         };
@@ -269,7 +269,7 @@ struct SoundCache {
 
 impl SoundCache {
     /// Finds the sound, and puts it last, as the one used last. It stays in the cache.
-    fn take_cached(&mut self, path: &Path) -> Option<Arc<LoadedSound>> {
+    fn find_and_mark_used(&mut self, path: &Path) -> Option<Arc<LoadedSound>> {
         let index = self.sounds.iter().position(|sound| sound.path == path)?;
         let sound = self.sounds.remove(index);
         self.sounds.push(sound.clone());
@@ -445,7 +445,7 @@ impl SharedState {
             // (The new list has room in advance, so that the sound card's thread needn't ask the system for memory.)
             let ended = match mixer.ended_voices.is_empty() && mixer.ended_voices.capacity() > 0 {
                 true => vec![],
-                false => std::mem::replace(&mut mixer.ended_voices, Vec::with_capacity(4 * MAX_KEYS)),
+                false => std::mem::replace(&mut mixer.ended_voices, Vec::with_capacity(4 * MAX_KEY_VOICES)),
             };
             (action(&mut mixer), ended)
         };
@@ -461,7 +461,7 @@ impl SharedState {
         is_wanted: &dyn Fn() -> bool,
     ) -> Result<Option<Arc<LoadedSound>>, audio::Error> {
         let modified = modified_time(path);
-        let cached = lock(&self.cache).take_cached(path);
+        let cached = lock(&self.cache).find_and_mark_used(path);
         if let Some(sound) = cached.filter(|sound| modified.is_some() && sound.modified == modified) {
             return Ok(Some(sound));
         }
@@ -492,16 +492,16 @@ impl SharedState {
     /// Plays the sound of a key once it has been read. Not if everything has been stopped since the key was hit, nor
     /// if the key is up again and the sound is one that ends with its key.
     fn play_key_if_wanted(&self, sound: Arc<LoadedSound>, key_press: KeyPress, stops_seen: u64) {
-        self.with_mixer(|m| {
+        self.with_mixer(|mixer| {
             // (Looked up while the mixer is locked: if the key is let go just now, `release_keys` has to wait, and
             // then finds the sound that it is to end.)
-            let is_down = lock(&self.keys_down).contains(&key_press.id);
+            let is_down = lock(&self.keys_down).contains(&key_press.key_id);
             if self.stop_count.load(Ordering::Relaxed) == stops_seen
-                && (is_down || !m.ends_on_release(&sound, key_press.speed))
+                && (is_down || !mixer.ends_on_release(&sound, key_press.speed))
             {
-                m.play_key(sound, key_press);
+                mixer.play_key(sound, key_press);
                 if !is_down {
-                    m.release_keys(|id| id == key_press.id);
+                    mixer.release_keys(|id| id == key_press.key_id);
                 }
             }
         });
@@ -513,11 +513,11 @@ impl SharedState {
 fn run_main_jobs(
     shared: &Arc<SharedState>,
     jobs: mpsc::Receiver<MainJob>,
-    latest_job: &AtomicU64,
+    latest_job_number: &AtomicU64,
     event_sender: &async_channel::Sender<Event>,
 ) {
     for job in jobs {
-        let is_wanted = || latest_job.load(Ordering::Relaxed) == job.number;
+        let is_wanted = || latest_job_number.load(Ordering::Relaxed) == job.number;
         if !is_wanted() {
             continue;
         }
@@ -604,10 +604,10 @@ fn run_key_jobs(
 
 pub struct Player {
     shared: Arc<SharedState>,
-    jobs: mpsc::Sender<MainJob>,
-    key_jobs: mpsc::Sender<KeyJob>,
+    main_job_sender: mpsc::Sender<MainJob>,
+    key_job_sender: mpsc::Sender<KeyJob>,
     /// The number of the latest job for the main sound. Jobs with lower numbers are skipped.
-    latest_job: Arc<AtomicU64>,
+    latest_job_number: Arc<AtomicU64>,
 }
 
 impl Player {
@@ -619,31 +619,37 @@ impl Player {
         let mixer =
             Mixer { target_volume: volume_factor(volume), is_muted, is_repeating, ..Default::default() };
         let shared = Arc::new(SharedState { mixer: Mutex::new(mixer), ..Default::default() });
-        let latest_job = Arc::new(AtomicU64::new(0));
-        let (jobs, job_receiver) = mpsc::channel();
-        let (key_jobs, key_job_receiver) = mpsc::channel();
+        let latest_job_number = Arc::new(AtomicU64::new(0));
+        let (main_job_sender, main_job_receiver) = mpsc::channel();
+        let (key_job_sender, key_job_receiver) = mpsc::channel();
         let (event_sender, events) = async_channel::unbounded();
         let spawn_thread = |name: &str, run_jobs: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name.into()).spawn(run_jobs).expect("a thread for playing")
         };
-        let (shared_for_keys, events_for_keys) = (shared.clone(), event_sender.clone());
+        let (shared_for_keys, event_sender_for_keys) = (shared.clone(), event_sender.clone());
         spawn_thread(
             "digistiph-keys",
-            Box::new(move || run_key_jobs(&shared_for_keys, key_job_receiver, &events_for_keys)),
+            Box::new(move || run_key_jobs(&shared_for_keys, key_job_receiver, &event_sender_for_keys)),
         );
-        let (shared_for_main, latest_for_main) = (shared.clone(), latest_job.clone());
+        let (shared_for_main, latest_job_number_for_main) = (shared.clone(), latest_job_number.clone());
         spawn_thread(
             "digistiph-player",
-            Box::new(move || run_main_jobs(&shared_for_main, job_receiver, &latest_for_main, &event_sender)),
+            Box::new(move || {
+                run_main_jobs(&shared_for_main, main_job_receiver, &latest_job_number_for_main, &event_sender)
+            }),
         );
-        (Player { shared, jobs, key_jobs, latest_job }, events)
+        (Player { shared, main_job_sender, key_job_sender, latest_job_number }, events)
     }
 
-    fn queue_job(&self, path: &Path, start_position: Option<f64>) {
-        let number = self.latest_job.fetch_add(1, Ordering::Relaxed) + 1;
+    fn queue_main_job(&self, path: &Path, start_position: Option<f64>) {
+        let number = self.latest_job_number.fetch_add(1, Ordering::Relaxed) + 1;
         let key_presses_seen = self.shared.key_press_count.load(Ordering::Relaxed);
-        let _ =
-            self.jobs.send(MainJob { number, path: path.to_path_buf(), start_position, key_presses_seen });
+        let _ = self.main_job_sender.send(MainJob {
+            number,
+            path: path.to_path_buf(),
+            start_position,
+            key_presses_seen,
+        });
     }
 
     /// Plays the file as the main sound, as soon as it has been read. `start_position` is where in it to begin, from
@@ -651,33 +657,33 @@ impl Player {
     pub fn play(&self, path: &Path, start_position: f64) {
         // (So that a key that was hit before this, and whose sound is still being read, isn't heard afterwards.)
         self.shared.stop_count.fetch_add(1, Ordering::Relaxed);
-        self.queue_job(path, Some(start_position));
+        self.queue_main_job(path, Some(start_position));
     }
 
     /// Reads the file without playing it, so that its shape can be shown.
     pub fn read_outline(&self, path: &Path) {
-        self.queue_job(path, None);
+        self.queue_main_job(path, None);
     }
 
     /// Reads the sounds of the open kit and the notes of the chosen group in advance, so that they are heard as soon
     /// as their keys are hit. Replaces those that were given before.
     pub fn preload(&self, kit_paths: Vec<PathBuf>, group_paths: Vec<PathBuf>) {
-        let _ = self.key_jobs.send(KeyJob::Preload(kit_paths, group_paths));
+        let _ = self.key_job_sender.send(KeyJob::Preload(kit_paths, group_paths));
     }
 
     /// A key has been hit: plays its sound together with those of the other keys. Gives true if it plays at once, and
     /// false if the file has to be read first.
     pub fn press_key(&self, path: &Path, key_press: KeyPress) -> bool {
         self.shared.key_press_count.fetch_add(1, Ordering::Relaxed);
-        lock(&self.shared.keys_down).insert(key_press.id);
-        let cached = lock(&self.shared.cache).take_cached(path);
+        lock(&self.shared.keys_down).insert(key_press.key_id);
+        let cached = lock(&self.shared.cache).find_and_mark_used(path);
         if let Some(sound) = cached.filter(|_| self.shared.output_rate.load(Ordering::Relaxed) > 0) {
             self.shared.with_mixer(|mixer| mixer.play_key(sound, key_press));
             return true;
         }
         self.shared.waiting_key_count.fetch_add(1, Ordering::Relaxed);
         let stops_seen = self.shared.stop_count.load(Ordering::Relaxed);
-        let _ = self.key_jobs.send(KeyJob::Play { path: path.to_path_buf(), key_press, stops_seen });
+        let _ = self.key_job_sender.send(KeyJob::Play { path: path.to_path_buf(), key_press, stops_seen });
         false
     }
 
@@ -690,7 +696,7 @@ impl Player {
 
     pub fn stop(&self) {
         // (These two numbers also stop sounds that are still being read.)
-        self.latest_job.fetch_add(1, Ordering::Relaxed);
+        self.latest_job_number.fetch_add(1, Ordering::Relaxed);
         self.shared.stop_count.fetch_add(1, Ordering::Relaxed);
         self.shared.with_mixer(Mixer::stop_all);
     }
@@ -705,7 +711,7 @@ impl Player {
         self.shared.with_mixer(|mixer| {
             mixer
                 .latest_voice_of(path)
-                .map(|voice| voice.position / voice.sound.audio.frame_count().max(1) as f64)
+                .map(|voice| voice.frame_position / voice.sound.audio.frame_count().max(1) as f64)
         })
     }
 
@@ -720,7 +726,7 @@ impl Player {
         })
     }
 
-    pub fn set_repeats(&self, is_on: bool) {
+    pub fn set_repeating(&self, is_on: bool) {
         self.shared.with_mixer(|mixer| mixer.is_repeating = is_on);
     }
 
@@ -775,9 +781,9 @@ mod tests {
         let mut mixer = mixer_playing(6, true);
         mixer.fill_output(&mut out, 48000.0);
         assert_eq!(out, [1.0; 20]);
-        assert_eq!(mixer.main_voice.as_ref().unwrap().position, 4.0);
+        assert_eq!(mixer.main_voice.as_ref().unwrap().frame_position, 4.0);
         mixer.play_main(sound_of(vec![0.5; 40]), 0.5);
-        assert_eq!(mixer.main_voice.as_ref().unwrap().position, 10.0);
+        assert_eq!(mixer.main_voice.as_ref().unwrap().frame_position, 10.0);
         // An empty sound with Repeat on mustn't run for ever.
         mixer_playing(0, true).fill_output(&mut out, 48000.0);
         assert_eq!(out, [0.0; 20]);
@@ -813,11 +819,11 @@ mod tests {
         mixer.is_muted = false;
         mixer.fill_output(&mut out, 48000.0);
         assert!(out[0] < 0.02 && out[958] == 1.0 && is_smooth(&out));
-        assert_eq!(mixer.main_voice.as_ref().unwrap().position, 960.0);
+        assert_eq!(mixer.main_voice.as_ref().unwrap().frame_position, 960.0);
     }
 
     #[test]
-    fn the_next_takes_over() {
+    fn the_next_main_sound_takes_over() {
         let mut mixer = mixer_playing(48000, false);
         mixer.play_main(sound_of(vec![0.25; 9600]), 0.0);
         let mut out = vec![0.0; 2000];
@@ -845,7 +851,7 @@ mod tests {
     }
 
     fn key_press(id: u32, speed: f64) -> KeyPress {
-        KeyPress { id, speed, level: 0.5 }
+        KeyPress { key_id: id, speed, level: 0.5 }
     }
 
     /// How many times the left channel goes from below 0 to above it. In one second of sound, that is the pitch in
@@ -921,7 +927,7 @@ mod tests {
         for number in 0..100 {
             mixer.play_key(short.clone(), key_press(100 + number, 1.0));
         }
-        assert_eq!(mixer.key_voices.len(), MAX_KEYS);
+        assert_eq!(mixer.key_voices.len(), MAX_KEY_VOICES);
     }
 
     /// A sound that repeats has no click where its end meets its beginning, not even at another pitch.
@@ -953,7 +959,7 @@ mod tests {
         }
         assert_eq!(cached_names(&cache), ["b", "c"]);
         // The sound that was used longest ago is removed first, not the one that was read longest ago.
-        cache.take_cached(Path::new("b"));
+        cache.find_and_mark_used(Path::new("b"));
         cache.insert(big_sound("d", 2));
         assert_eq!(cached_names(&cache), ["b", "d"]);
         // A kit has room of its own, which even a very long sound outside the kit doesn't take.
@@ -1033,7 +1039,7 @@ mod tests {
         assert!(mixer.latest_voice_of(Path::new("short")).is_some());
         mixer.fill_output(&mut [0.0; 40], 48000.0);
         assert!(mixer.latest_voice_of(Path::new("short")).is_none());
-        assert_eq!(mixer.latest_voice_of(Path::new("long")).unwrap().position, 20.0);
+        assert_eq!(mixer.latest_voice_of(Path::new("long")).unwrap().frame_position, 20.0);
         assert_eq!(mixer.ended_voices.len(), 1);
     }
 }

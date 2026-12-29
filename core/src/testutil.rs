@@ -36,7 +36,7 @@ pub fn sound_at_path(id: i64, path: &str) -> crate::library::Sound {
         id,
         name: crate::fsx::stem_of(&path),
         path,
-        folder: "".into(),
+        folder_text: "".into(),
         seconds: None,
         rate: None,
         channels: None,
@@ -45,9 +45,9 @@ pub fn sound_at_path(id: i64, path: &str) -> crate::library::Sound {
         genre: "".into(),
         kind: "".into(),
         is_favourite: false,
-        added: 0,
-        machines: vec![],
-        tags: vec![],
+        arrival_secs: 0,
+        machine_ids: vec![],
+        tag_ids: vec![],
         searched_text: String::new(),
     }
 }
@@ -58,8 +58,8 @@ pub fn sound_at_path(id: i64, path: &str) -> crate::library::Sound {
 pub fn run_with_file_size_limit(max_bytes: u64, test_name: &str, test: impl FnOnce()) {
     const LIMITED_TEST_VAR: &str = "DIGISTIPH_TEST_LITTLE_SPACE";
     if std::env::var_os(LIMITED_TEST_VAR).is_none() {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        let output = child.args(["--exact", test_name]).env(LIMITED_TEST_VAR, "1").output().unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let output = command.args(["--exact", test_name]).env(LIMITED_TEST_VAR, "1").output().unwrap();
         let test_output = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && test_output.contains("1 passed"), "{test_output}");
         return;

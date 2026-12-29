@@ -244,7 +244,7 @@ impl<'a> NameWords<'a> {
     }
 
     /// The instrument of the first code in the name, such as "BD".
-    fn instrument_code(&self) -> Option<&'static str> {
+    fn instrument_by_code(&self) -> Option<&'static str> {
         let instrument_of = |word: &&str| {
             INSTRUMENT_CODES.iter().find(|(_, codes)| codes.contains(word)).map(|(instrument, _)| *instrument)
         };
@@ -287,13 +287,13 @@ impl Genres {
     }
 }
 
-pub fn read_name(name: &str, genres: &Genres) -> NameClues {
+pub fn clues_in_name(name: &str, genres: &Genres) -> NameClues {
     let name = NameWords::new(name);
     let genre_table: Vec<(&str, &[String])> =
         genres.0.iter().map(|(genre, phrases)| (genre.as_str(), &phrases[..])).collect();
     NameClues {
         word_instrument: name.best_match(INSTRUMENT_WORDS),
-        code_instrument: name.instrument_code(),
+        code_instrument: name.instrument_by_code(),
         genre: name.best_match(&genre_table).map(str::to_owned),
         is_loop: name.has_tempo() || name.has_any(LOOP_WORDS),
         is_one_shot: name.has_any(ONE_SHOT_WORDS),
@@ -320,12 +320,12 @@ pub fn guess<'a>(
 
     // (A long kick with noise in it is a kick.)
     let is_drum = DRUMS.contains(&instrument);
-    let is_long = !is_drum && seconds.is_some_and(|secs| secs >= MIN_TEXTURE_SECS);
+    let can_be_texture = !is_drum && seconds.is_some_and(|secs| secs >= MIN_TEXTURE_SECS);
     let max_one_shot_secs = if is_drum { MAX_DRUM_ONE_SHOT_SECS } else { MAX_ONE_SHOT_SECS };
     let named_kind = all_clues.clone().find_map(|clues| match clues {
         clues if clues.is_loop => Some("loop"),
         clues if clues.is_one_shot => Some("one-shot"),
-        clues if is_long && clues.is_texture => Some("texture"),
+        clues if can_be_texture && clues.is_texture => Some("texture"),
         _ => None,
     });
     let kind = named_kind.unwrap_or(if seconds.is_some_and(|secs| secs < max_one_shot_secs) {
@@ -348,8 +348,8 @@ pub struct Spelling {
 }
 
 impl Spelling {
-    pub fn new(word: &str) -> Spelling {
-        let joined = split_words(word).concat().to_lowercase();
+    pub fn new(spelling: &str) -> Spelling {
+        let joined = split_words(spelling).concat().to_lowercase();
         let may_be_note_number = joined.chars().all(|character| character.is_ascii_digit())
             && joined.parse::<u32>().is_ok_and(|number| number <= 127);
         Spelling { joined, may_be_note_number }
@@ -385,14 +385,14 @@ mod tests {
         assert!(split_words(" -_ ").is_empty() && split_words("").is_empty());
     }
 
-    fn guess(name: &str, folders: &[&str], seconds: Option<f64>, own: &[String]) -> Guess {
-        let genres = Genres::new(own);
-        let folders: Vec<NameClues> = folders.iter().map(|name| read_name(name, &genres)).collect();
-        super::guess(&read_name(name, &genres), folders.iter(), seconds)
+    fn guess(name: &str, folders: &[&str], seconds: Option<f64>, own_genres: &[String]) -> Guess {
+        let genres = Genres::new(own_genres);
+        let folders: Vec<NameClues> = folders.iter().map(|name| clues_in_name(name, &genres)).collect();
+        super::guess(&clues_in_name(name, &genres), folders.iter(), seconds)
     }
 
-    fn names_machine(name: &str, word: &str, is_file: bool) -> bool {
-        !find_spellings(name, is_file, &[Spelling::new(word)]).is_empty()
+    fn names_machine(name: &str, spelling: &str, is_file: bool) -> bool {
+        !find_spellings(name, is_file, &[Spelling::new(spelling)]).is_empty()
     }
 
     fn instrument(name: &str, folders: &[&str]) -> String {

@@ -106,7 +106,7 @@ pub fn machines(conn: &Connection) -> rusqlite::Result<Vec<NamedId>> {
 }
 
 /// The spellings by which a machine is found in the names of files and folders.
-pub fn machine_words(conn: &Connection, machine_id: i64) -> rusqlite::Result<Vec<String>> {
+pub fn machine_spellings(conn: &Connection, machine_id: i64) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT word FROM machine_words WHERE machine = ?1 ORDER BY word")?
         .query_map([machine_id], |row| row.get(0))?
         .collect()
@@ -172,7 +172,7 @@ pub fn delete_machine(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 }
 
 /// Says that the sounds are from the machine, or that they aren't.
-pub fn set_machine(
+pub fn set_from_machine(
     conn: &Connection,
     sound_ids: &[i64],
     machine_id: i64,

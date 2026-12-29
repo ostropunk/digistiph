@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use crate::audio::{self, ChannelMode};
 use crate::fsx;
 use crate::library::CollectionKind;
-use crate::samplers::{Fault, ProjectBuilder, Sampler, WavFormat};
+use crate::samplers::{AnyError, ProjectBuilder, Sampler, WavFormat};
 
 /// Where an export goes: a new folder, that has been made already.
 pub struct Destination {
@@ -95,10 +95,10 @@ impl Destination {
         name: &str,
         kind: CollectionKind,
         sampler: Sampler,
-        library: &Path,
-    ) -> Result<Destination, Fault> {
+        library_path: &Path,
+    ) -> Result<Destination, AnyError> {
         let project =
-            sampler.project_template(kind).map(|template| template.load(library)).transpose()?.flatten();
+            sampler.project_template(kind).map(|template| template.load(library_path)).transpose()?.flatten();
         let parent = sampler.export_folder(parent, project.is_some());
         fsx::make_folder(&parent)?;
         let name = Some(sampler.safe_name(name)).filter(|name| !name.is_empty());
@@ -131,21 +131,21 @@ impl Destination {
 /// stopped, or whose file couldn't be written.
 pub fn export_sounds(
     sounds: &[(i64, PathBuf)],
-    place: Destination,
+    destination: Destination,
     channel_mode: ChannelMode,
     should_stop: &AtomicBool,
     progress: &mut dyn FnMut(usize, usize),
 ) -> ExportResult {
-    let Destination { sampler, folder, project } = place;
+    let Destination { sampler, folder, project } = destination;
     // (On four threads at most, for a long sound takes much memory.)
     let thread_count = std::thread::available_parallelism().map_or(2, |cores| cores.get().clamp(1, 4));
     let next_index = AtomicUsize::new(0);
     let (result_sender, result_receiver) = mpsc::channel();
     let write_sound = |(number, path): &(i64, PathBuf)| -> Result<WrittenSound, audio::Error> {
-        let file = format!("{}.wav", sampler.safe_name(&numbered_name(sounds, *number, path)));
+        let file_name = format!("{}.wav", sampler.safe_name(&numbered_name(sounds, *number, path)));
         let sound = convert_sound(path, channel_mode, sampler.wav_format())?;
-        fsx::write_new(&folder.join(&file), &sound.bytes)?;
-        Ok(WrittenSound { number: *number, file_name: file, frame_count: sound.frame_count })
+        fsx::write_new(&folder.join(&file_name), &sound.bytes)?;
+        Ok(WrittenSound { number: *number, file_name, frame_count: sound.frame_count })
     };
     let mut results = std::thread::scope(|scope| {
         for _ in 0..thread_count {
@@ -220,8 +220,9 @@ mod tests {
     }
 
     /// Puts an empty project beside the library, as when the user has given one.
-    fn save_template(library: &Path) {
-        let template_path = mpc_sampler().project_template(CollectionKind::Kit).unwrap().copy_path(library);
+    fn save_template(library_path: &Path) {
+        let template_path =
+            mpc_sampler().project_template(CollectionKind::Kit).unwrap().copy_path(library_path);
         std::fs::write(template_path, mpc_sample::tests::project_bytes(|_| ())).unwrap();
     }
 

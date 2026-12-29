@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::{Device, Fault, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, WavFormat};
+use super::{AnyError, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, SamplerModel, WavFormat};
 use crate::export::{self, WrittenSound};
 use crate::fsx;
 use crate::library::CollectionKind;
@@ -21,7 +21,7 @@ pub struct MpcSample;
 /// The folder on the memory card where the MPC Sample keeps all its files.
 const CARD_FOLDER: &str = "MPC-Sample";
 
-impl Device for MpcSample {
+impl SamplerModel for MpcSample {
     fn saved_name(&self) -> &'static str {
         "mpc-sample"
     }
@@ -72,11 +72,11 @@ impl Device for MpcSample {
         (kind == CollectionKind::Kit).then(|| ProjectTemplate {
             copy_name: "empty-mpc-sample.xpj",
             file_ending: "xpj",
-            title: t!("mpc_sample.pattern"),
-            missing_text: t!("mpc_sample.pattern_missing"),
-            chosen_text: t!("mpc_sample.pattern_there"),
-            choose_text: t!("mpc_sample.choose_pattern"),
-            parse: |bytes| -> Result<Box<dyn ProjectBuilder>, Fault> {
+            title: t!("mpc_sample.template"),
+            missing_text: t!("mpc_sample.template_missing"),
+            chosen_text: t!("mpc_sample.template_there"),
+            choose_text: t!("mpc_sample.choose_template"),
+            parse_project: |bytes| -> Result<Box<dyn ProjectBuilder>, AnyError> {
                 Ok(Box::new(EmptyProject::from_bytes(bytes)?))
             },
         })

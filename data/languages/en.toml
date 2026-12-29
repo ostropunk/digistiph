@@ -300,7 +300,7 @@ folder_most = "The folder has {count} sounds; the kit has the first 16"
 pack_empty = "Choose sounds and press Return to add them"
 
 [export]
-pattern_stays = "{error}. Digistiph still uses the project you chose earlier."
+template_stays = "{error}. Digistiph still uses the project you chose earlier."
 title = "Export “{name}”"
 body = { one = "{count} sound becomes a WAV file with {bits} bits and {rate}, as the {sampler} wants it, in a new folder.", other = "{count} sounds become WAV files with {bits} bits and {rate}, as the {sampler} wants them, in a new folder." }
 channels = "Channels"
@@ -337,10 +337,10 @@ not_checked = "the Digitakt stopped answering, so it isn't known whether all sou
 
 [mpc_sample]
 name = "MPC Sample"
-pattern = "Empty Project"
-pattern_missing = "Not chosen yet, so only the sounds are exported. To get a project that the MPC Sample can load, save an empty project on it once, and choose its .xpj file here."
-pattern_there = "The kit becomes a project that the MPC Sample can load"
-choose_pattern = "Choose an Empty Project from the MPC Sample"
+template = "Empty Project"
+template_missing = "Not chosen yet, so only the sounds are exported. To get a project that the MPC Sample can load, save an empty project on it once, and choose its .xpj file here."
+template_there = "The kit becomes a project that the MPC Sample can load"
+choose_template = "Choose an Empty Project from the MPC Sample"
 no_project = "This isn't a project from the MPC Sample"
 not_empty = "There are sounds in this project. Choose an empty one"
 

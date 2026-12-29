@@ -120,8 +120,8 @@ fn facet_values(sound: &Sound, facet: Facet) -> Vec<FacetValue> {
                 .zip(sound.channels)
                 .map_or(FacetValue::Unset, |(bits, channels)| FacetValue::Format(bits, channels)),
         ],
-        Facet::Machine => id_values(&sound.machines),
-        Facet::Tag => id_values(&sound.tags),
+        Facet::Machine => id_values(&sound.machine_ids),
+        Facet::Tag => id_values(&sound.tag_ids),
     }
 }
 
@@ -177,10 +177,10 @@ pub fn filter_sounds(sounds: &[Arc<Sound>], filter: &Filter) -> FilteredSounds {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut shown = FilteredSounds { sounds: vec![], counts: HashMap::new() };
     for sound in sounds {
-        let fits = (!filter.is_favourites_only || sound.is_favourite)
+        let is_candidate = (!filter.is_favourites_only || sound.is_favourite)
             && filter.folder.as_ref().is_none_or(|folder| is_below(&sound.path, folder))
             && words.iter().all(|word| sound.searched_text.contains(word));
-        if !fits {
+        if !is_candidate {
             continue;
         }
         let mut missed_facets = filter
@@ -254,13 +254,13 @@ pub fn folder_contents(
     let mut folders: Vec<(PathBuf, Vec<&Arc<Sound>>)> = vec![];
     let mut own_sounds = vec![];
     enum SoundPlace {
-        Here,
+        InFolder,
         InSubfolder(usize),
         Elsewhere,
     }
     let mut find_place = |parent: &Path| {
         let child = match folder {
-            Some(shown_folder) if shown_folder == parent => return SoundPlace::Here,
+            Some(shown_folder) if shown_folder == parent => return SoundPlace::InFolder,
             Some(shown_folder) => parent
                 .strip_prefix(shown_folder)
                 .ok()
@@ -280,7 +280,7 @@ pub fn folder_contents(
     for sound in sounds {
         let Some(parent) = sound.path.parent() else { continue };
         match folder_places.entry(parent.as_os_str()).or_insert_with(|| find_place(parent)) {
-            SoundPlace::Here => own_sounds.push(sound.clone()),
+            SoundPlace::InFolder => own_sounds.push(sound.clone()),
             SoundPlace::InSubfolder(folder_index) => sounds_in_subfolders.push((*folder_index, sound)),
             SoundPlace::Elsewhere => {}
         }
@@ -295,8 +295,8 @@ pub fn folder_contents(
         preview_paths: evenly_spaced(&sounds, 4).map(|sound| sound.path.clone()).collect(),
     };
     folders.sort_by_cached_key(|(path, _)| (name_sort_key(&crate::fsx::name_of(path)), path.clone()));
-    let folders = folders.into_iter().map(make_tile).collect();
-    (folders, own_sounds)
+    let tiles = folders.into_iter().map(make_tile).collect();
+    (tiles, own_sounds)
 }
 
 /// The folders on the way to `folder`: first the library's folder that it is in, and last `folder` itself. Empty if it
@@ -368,8 +368,8 @@ pub fn sort_sounds(sounds: &mut [Arc<Sound>], sort_by: SortBy, is_reversed: bool
             SortBy::Instrument => text_key(&sound.instrument),
             SortBy::Genre => text_key(&sound.genre),
             SortBy::Kind => text_key(&sound.kind),
-            SortBy::Folder => text_key(&sound.folder),
-            SortBy::Added => (false, String::new(), sound.added as f64),
+            SortBy::Folder => text_key(&sound.folder_text),
+            SortBy::Added => (false, String::new(), sound.arrival_secs as f64),
             SortBy::Length => (sound.seconds.is_none(), String::new(), sound.seconds.unwrap_or(0.0)),
         };
         (SortKey { is_unknown, text, number, name: name_sort_key(&sound.name) }, sound.clone())
@@ -440,13 +440,13 @@ mod tests {
 
     fn sound(id: i64, name: &str, instrument: &str, genre: &str, machines: &[i64]) -> Arc<Sound> {
         Arc::new(Sound {
-            folder: genre.into(),
+            folder_text: genre.into(),
             seconds: (id != 3).then_some(id as f64),
             instrument: instrument.into(),
             genre: genre.into(),
             is_favourite: id == 2,
-            added: id,
-            machines: machines.into(),
+            arrival_secs: id,
+            machine_ids: machines.into(),
             searched_text: format!("{name}\n{genre}").to_lowercase(),
             ..crate::testutil::sound_at_path(id, &format!("/s/{genre}/{name}.wav"))
         })

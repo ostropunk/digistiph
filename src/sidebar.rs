@@ -12,11 +12,11 @@ use digistiph_core::library::{Collection, CollectionKind};
 use digistiph_core::names;
 
 /// The facets in the sidebar. (Format is only among the filters.)
-const GROUPS: [Facet; 5] = [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag];
+const SIDEBAR_FACETS: [Facet; 5] = [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag];
 
 struct Section {
     expander: gtk::Expander,
-    rows: Rc<ChoiceList>,
+    choice_list: Rc<ChoiceList>,
 }
 
 pub struct Sidebar {
@@ -27,30 +27,31 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    pub fn new(on_pick: OnRowAction) -> Sidebar {
+    pub fn new(on_action: OnRowAction) -> Sidebar {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
         column.set_margin_top(6);
         column.set_margin_bottom(12);
         column.set_margin_start(6);
         column.set_margin_end(6);
         let make_section = |title: Option<&str>| {
-            let rows = ChoiceList::new(on_pick.clone());
+            let choice_list = ChoiceList::new(on_action.clone());
             let expander = gtk::Expander::builder().expanded(true).build();
             match title {
                 Some(title) => {
                     let label = gtk::Label::builder().label(title).css_classes(["heading"]).build();
                     expander.set_label_widget(Some(&label));
-                    rows.list.update_property(&[gtk::accessible::Property::Label(title)]);
-                    expander.set_child(Some(&rows.list));
+                    choice_list.list.update_property(&[gtk::accessible::Property::Label(title)]);
+                    expander.set_child(Some(&choice_list.list));
                     column.append(&expander);
                 }
-                None => column.append(&rows.list),
+                None => column.append(&choice_list.list),
             }
-            Section { expander, rows }
+            Section { expander, choice_list }
         };
         let top_section = make_section(None);
         let collection_section = make_section(Some(&t!("sidebar.collections")));
-        let facet_sections = GROUPS.map(|facet| (facet, make_section(Some(&names::facet(facet))))).into();
+        let facet_sections =
+            SIDEBAR_FACETS.map(|facet| (facet, make_section(Some(&names::facet(facet))))).into();
         let widget = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&column)
@@ -72,13 +73,13 @@ impl Sidebar {
                 "view-list-symbolic"
             }),
         };
-        self.collection_section.rows.show_rows(collections.iter().map(make_row).collect());
+        self.collection_section.choice_list.show_rows(collections.iter().map(make_row).collect());
         self.collection_section.expander.set_visible(!collections.is_empty());
     }
 
     pub fn show_contents(&self, contents: &FilterContents) {
         let filter = contents.filter;
-        self.top_section.rows.show_rows(vec![
+        self.top_section.choice_list.show_rows(vec![
             ChoiceRow {
                 action: RowAction::ShowAll,
                 name: t!("sidebar.all"),
@@ -95,7 +96,7 @@ impl Sidebar {
             },
         ]);
         for (facet, section) in &self.facet_sections {
-            let mut rows = contents.rows_of(*facet, RowAction::Only);
+            let mut rows = contents.rows_of(*facet, RowAction::ChooseOnly);
             section.expander.set_visible(!rows.is_empty() || *facet == Facet::Machine);
             if *facet == Facet::Machine {
                 rows.push(ChoiceRow {
@@ -106,7 +107,7 @@ impl Sidebar {
                     icon: Some("list-add-symbolic"),
                 });
             }
-            section.rows.show_rows(rows);
+            section.choice_list.show_rows(rows);
         }
     }
 }

@@ -7,7 +7,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 /// An action that calls `on_activate` with `this`. It does nothing once `this` is gone.
-pub fn action<T: 'static>(
+pub fn make_action<T: 'static>(
     name: &str,
     this: &Rc<T>,
     on_activate: impl Fn(&Rc<T>) + 'static,
@@ -23,7 +23,7 @@ pub fn action<T: 'static>(
 }
 
 /// The same, for an action with a parameter, such as the id of a kit.
-pub fn action_with_parameter<T: 'static, A: glib::variant::FromVariant + 'static>(
+pub fn make_action_with_parameter<T: 'static, A: glib::variant::FromVariant + 'static>(
     name: &str,
     this: &Rc<T>,
     on_activate: impl Fn(&Rc<T>, A) + 'static,
@@ -39,7 +39,7 @@ pub fn action_with_parameter<T: 'static, A: glib::variant::FromVariant + 'static
 }
 
 /// An action that is on or off. `is_on`: what it is at first. `on_change` is called with the new value at each change.
-pub fn switch_action(name: &str, is_on: bool, on_change: impl Fn(bool) + 'static) -> gio::SimpleAction {
+pub fn make_switch_action(name: &str, is_on: bool, on_change: impl Fn(bool) + 'static) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful(name, None, &is_on.to_variant());
     // (No handler for `activate` is needed: GTK then switches a true or false state by itself.)
     action.connect_change_state(move |action, value| {
@@ -51,7 +51,7 @@ pub fn switch_action(name: &str, is_on: bool, on_change: impl Fn(bool) + 'static
 }
 
 /// Says what a widget is for: its tooltip, and what a screen reader says.
-pub fn set_label(widget: &impl IsA<gtk::Widget>, text: &str) {
+pub fn set_tooltip_and_label(widget: &impl IsA<gtk::Widget>, text: &str) {
     let widget = widget.as_ref();
     widget.set_tooltip_text(Some(text));
     widget.update_property(&[gtk::accessible::Property::Label(text)]);
@@ -110,7 +110,7 @@ pub fn mark_chosen(widget: &impl IsA<gtk::Widget>, is_chosen: bool) {
 /// A button with an icon that runs `action`; `label` is its tooltip and what a screen reader says.
 pub fn icon_button(icon: &str, label: &str, action: &str) -> gtk::Button {
     let button = gtk::Button::builder().icon_name(icon).action_name(action).focus_on_click(false).build();
-    set_label(&button, label);
+    set_tooltip_and_label(&button, label);
     button
 }
 
@@ -118,12 +118,12 @@ pub fn icon_button(icon: &str, label: &str, action: &str) -> gtk::Button {
 pub fn row_button(icon: &str, label: &str) -> gtk::Button {
     let button =
         gtk::Button::builder().icon_name(icon).valign(gtk::Align::Center).css_classes(["flat"]).build();
-    set_label(&button, label);
+    set_tooltip_and_label(&button, label);
     button
 }
 
 /// Puts `button` at the end of `row`. A click anywhere on the row presses it.
-pub fn add_pressed_button(row: &adw::ActionRow, button: &gtk::Button) {
+pub fn add_button_pressed_by_row(row: &adw::ActionRow, button: &gtk::Button) {
     row.add_suffix(button);
     row.set_activatable_widget(Some(button));
     // libadwaita names the button after the row; its own name says what it does.
@@ -153,7 +153,7 @@ pub fn announce(widget: &impl IsA<gtk::Widget>, text: &str) {
 /// A button that opens a menu.
 pub fn menu_button(icon: &str, label: &str, menu: &gio::Menu) -> gtk::MenuButton {
     let button = gtk::MenuButton::builder().icon_name(icon).menu_model(menu).build();
-    set_label(&button, label);
+    set_tooltip_and_label(&button, label);
     button
 }
 
@@ -204,7 +204,7 @@ mod wrapped_label_layout {
 
     #[glib::object_subclass]
     impl ObjectSubclass for WrappedLabelLayout {
-        const NAME: &'static str = "DigistiphHighAsItsLines";
+        const NAME: &'static str = "DigistiphWrappedLabelLayout";
         type Type = super::WrappedLabelLayout;
         type ParentType = gtk::LayoutManager;
     }
@@ -223,9 +223,9 @@ mod wrapped_label_layout {
             other_size: i32,
         ) -> (i32, i32, i32, i32) {
             let Some(label) = button.first_child() else { return (0, 0, -1, -1) };
-            let is_width_unknown =
+            let should_use_last_width =
                 orientation == gtk::Orientation::Vertical && other_size < 0 && self.last_width.get() > 0;
-            label.measure(orientation, if is_width_unknown { self.last_width.get() } else { other_size })
+            label.measure(orientation, if should_use_last_width { self.last_width.get() } else { other_size })
         }
 
         fn allocate(&self, button: &gtk::Widget, width: i32, height: i32, baseline: i32) {
@@ -254,7 +254,7 @@ pub fn dialog_header(title: &str) -> adw::HeaderBar {
 pub async fn ask_yes_no(
     question: &adw::AlertDialog,
     parent: &impl IsA<gtk::Widget>,
-    button: &str,
+    button_label: &str,
     is_removal: bool,
 ) -> bool {
     let (appearance, return_response) = if is_removal {
@@ -262,7 +262,7 @@ pub async fn ask_yes_no(
     } else {
         (adw::ResponseAppearance::Suggested, "yes")
     };
-    question.add_responses(&[("cancel", &t!("common.cancel")), ("yes", button)]);
+    question.add_responses(&[("cancel", &t!("common.cancel")), ("yes", button_label)]);
     question.set_response_appearance("yes", appearance);
     question.set_default_response(Some(return_response));
     question.set_close_response("cancel");
@@ -275,7 +275,7 @@ pub async fn confirm_removal(
     parent: &impl IsA<gtk::Widget>,
     heading: &str,
     body: &str,
-    button: &str,
+    button_label: &str,
 ) -> bool {
-    ask_yes_no(&adw::AlertDialog::new(Some(heading), Some(body)), parent, button, true).await
+    ask_yes_no(&adw::AlertDialog::new(Some(heading), Some(body)), parent, button_label, true).await
 }

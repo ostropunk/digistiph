@@ -20,14 +20,14 @@ pub fn prepare_environment() {
     };
     let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if !["LANG", "LC_ALL", "LANGUAGE"].into_iter().any(is_set)
-        && let Some((language, numbers)) =
+        && let Some((language_locale, number_locale)) =
             pick_locales(&user_locale().unwrap_or_default(), &installed_locales())
     {
-        set_variable("LANG", language.into());
-        set_variable("LC_NUMERIC", numbers.into());
+        set_variable("LANG", language_locale.into());
+        set_variable("LC_NUMERIC", number_locale.into());
     }
     let mut path =
-        std::env::var_os("PATH").filter(|p| !p.is_empty()).unwrap_or_else(|| "/usr/bin:/bin".into());
+        std::env::var_os("PATH").filter(|path| !path.is_empty()).unwrap_or_else(|| "/usr/bin:/bin".into());
     path.push(":");
     path.push(PROGRAM_FOLDERS);
     set_variable("PATH", path);
@@ -100,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_locale_that_there_is() {
+    fn only_installed_locales_are_picked() {
         let known = ["de_DE.UTF-8", "en_GB.UTF-8", "en_US.UTF-8", "sv_SE", "sv_SE.UTF-8", "zh_CN.UTF-8"];
         let known = known.map(str::to_owned);
         let picked =

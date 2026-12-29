@@ -78,7 +78,7 @@ pub struct ScanReport {
     /// Sounds whose guessed instrument, genre, type or machines became others, without a change in the file.
     pub guessed_again: usize,
     /// Zip files that were added, changed or removed.
-    pub zips: usize,
+    pub changed_zips: usize,
 }
 
 impl ScanReport {
@@ -91,7 +91,7 @@ impl ScanReport {
 pub(super) struct FileState {
     size: i64,
     mtime: i64,
-    added: i64,
+    arrival_secs: i64,
 }
 
 /// The sounds and zip files that a scan has found in the folders, by their paths.
@@ -132,7 +132,7 @@ pub(super) fn find_files(root: &Path, left_out: &HashSet<PathBuf>, found_files: 
                 let file_state = FileState {
                     size: metadata.size() as i64,
                     mtime: modified_secs(&metadata),
-                    added: super::arrival_secs(&metadata),
+                    arrival_secs: super::arrival_secs(&metadata),
                 };
                 files_of_type.insert(path_key.to_owned(), file_state);
             }
@@ -165,7 +165,7 @@ fn file_stem(path: &Path) -> &str {
 struct FolderClues {
     name_clues: classify::NameClues,
     /// The ids of the machines whose spelling is in the folder's name.
-    machines: Vec<i64>,
+    machine_ids: Vec<i64>,
 }
 
 /// Guesses what sounds are from their names, with the genres and machines that are in this library.
@@ -174,9 +174,9 @@ struct Guesser {
     own_genres: Vec<String>,
     genres: classify::Genres,
     /// The spellings by which machines are found, each with the id of its machine.
-    machine_words: Vec<(i64, String)>,
+    machine_spellings: Vec<(i64, String)>,
     /// The same spellings in the same order, ready to be looked for.
-    spellings: Vec<classify::Spelling>,
+    parsed_spellings: Vec<classify::Spelling>,
     /// What the names of folders say, kept because many sounds are in the same folders.
     known_folders: RefCell<HashMap<String, Rc<FolderClues>>>,
 }
@@ -184,7 +184,7 @@ struct Guesser {
 impl Guesser {
     fn new(conn: &Connection) -> rusqlite::Result<Guesser> {
         let own_genres = super::own_genres(conn)?;
-        let machine_words: Vec<(i64, String)> = conn
+        let machine_spellings: Vec<(i64, String)> = conn
             .prepare("SELECT machine, word FROM machine_words ORDER BY machine, word")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
@@ -192,16 +192,19 @@ impl Guesser {
             roots: roots(conn)?,
             genres: classify::Genres::new(&own_genres),
             own_genres,
-            spellings: machine_words.iter().map(|(_, word)| classify::Spelling::new(word)).collect(),
-            machine_words,
+            parsed_spellings: machine_spellings
+                .iter()
+                .map(|(_, word)| classify::Spelling::new(word))
+                .collect(),
+            machine_spellings,
             known_folders: RefCell::default(),
         })
     }
 
     fn machines_named_in(&self, name: &str, is_file: bool) -> Vec<i64> {
-        classify::find_spellings(name, is_file, &self.spellings)
+        classify::find_spellings(name, is_file, &self.parsed_spellings)
             .into_iter()
-            .map(|spelling_index| self.machine_words[spelling_index].0)
+            .map(|spelling_index| self.machine_spellings[spelling_index].0)
             .collect()
     }
 
@@ -209,8 +212,9 @@ impl Guesser {
         if let Some(known_folder) = self.known_folders.borrow().get(name) {
             return known_folder.clone();
         }
-        let name_clues = classify::read_name(name, &self.genres);
-        let folder_clues = Rc::new(FolderClues { name_clues, machines: self.machines_named_in(name, false) });
+        let name_clues = classify::clues_in_name(name, &self.genres);
+        let folder_clues =
+            Rc::new(FolderClues { name_clues, machine_ids: self.machines_named_in(name, false) });
         self.known_folders.borrow_mut().insert(name.to_owned(), folder_clues.clone());
         folder_clues
     }
@@ -219,9 +223,9 @@ impl Guesser {
     fn guess(&self, path: &Path, seconds: Option<f64>) -> (classify::Guess, HashSet<i64>) {
         let folder_clues: Vec<Rc<FolderClues>> =
             folder_names(path, &self.roots).into_iter().map(|name| self.folder_clues(name)).collect();
-        let file_clues = classify::read_name(file_stem(path), &self.genres);
+        let file_clues = classify::clues_in_name(file_stem(path), &self.genres);
         let mut machines: HashSet<i64> = self.machines_named_in(file_stem(path), true).into_iter().collect();
-        machines.extend(folder_clues.iter().flat_map(|folder| &folder.machines));
+        machines.extend(folder_clues.iter().flat_map(|folder| &folder.machine_ids));
         (
             classify::guess(&file_clues, folder_clues.iter().map(|folder| &folder.name_clues), seconds),
             machines,
@@ -252,10 +256,10 @@ pub struct MachinePlace {
     /// The name of the topmost folder that has the machine's name in it. If no folder has, and only the files do: the
     /// folder that the sounds are in.
     pub name: String,
-    pub sounds: Vec<i64>,
+    pub sound_ids: Vec<i64>,
     /// Sounds here that the user has already said aren't from the machine. They stay so even if the user says yes to
     /// the folder.
-    pub excluded_sounds: Vec<i64>,
+    pub excluded_sound_ids: Vec<i64>,
     /// Whether the sounds are taken to be from the machine: false if the user has said no to all of them.
     pub has_machine_sounds: bool,
 }
@@ -270,18 +274,18 @@ pub fn find_machine_places(
 ) -> Vec<MachinePlace> {
     let parsed_spellings: Vec<_> =
         spellings.iter().map(|spelling| classify::Spelling::new(spelling)).collect();
-    let mut is_named_by_folder = HashMap::<&str, bool>::new();
+    let mut is_machine_folder = HashMap::<&str, bool>::new();
     let mut places = BTreeMap::<&str, Vec<i64>>::new();
     for sound in sounds {
-        let highest = folder_names(&sound.path, roots).into_iter().rev().find(|&name| {
-            *is_named_by_folder
+        let topmost_folder = folder_names(&sound.path, roots).into_iter().rev().find(|&name| {
+            *is_machine_folder
                 .entry(name)
                 .or_insert_with(|| !classify::find_spellings(name, false, &parsed_spellings).is_empty())
         });
-        if highest.is_some()
+        if topmost_folder.is_some()
             || !classify::find_spellings(file_stem(&sound.path), true, &parsed_spellings).is_empty()
         {
-            places.entry(highest.unwrap_or(&sound.folder)).or_default().push(sound.id);
+            places.entry(topmost_folder.unwrap_or(&sound.folder_text)).or_default().push(sound.id);
         }
     }
     let make_place = |(name, sound_ids): (&str, Vec<i64>)| {
@@ -292,8 +296,8 @@ pub fn find_machine_places(
         let (excluded, included) = if is_on { (excluded, included) } else { (included, excluded) };
         MachinePlace {
             name: name.to_owned(),
-            sounds: included,
-            excluded_sounds: excluded,
+            sound_ids: included,
+            excluded_sound_ids: excluded,
             has_machine_sounds: is_on,
         }
     };
@@ -307,7 +311,7 @@ struct KnownSound {
     is_missing: bool,
 }
 
-struct ReadSound {
+struct ScannedSound {
     path: String,
     file_state: FileState,
     fingerprint: String,
@@ -315,14 +319,14 @@ struct ReadSound {
 }
 
 /// Reads the length and format of the files, and their fingerprints, on several threads.
-fn read_sounds(files: Vec<(String, FileState)>, on_file_read: &(dyn Fn() + Sync)) -> Vec<ReadSound> {
+fn read_sounds(files: Vec<(String, FileState)>, on_file_read: &(dyn Fn() + Sync)) -> Vec<ScannedSound> {
     let read_sound = |_, (path_key, file_state): &(String, FileState)| {
         let path = Path::new(path_key);
         // (No fingerprint: the file is gone again, or can't be read. The next scan tries again.)
         let fingerprint = fingerprint(path, file_state.size);
         let sound = fingerprint.map(|fingerprint| {
             let info = audio::read_info(path).unwrap_or_default();
-            ReadSound { path: path_key.clone(), file_state: *file_state, fingerprint, info }
+            ScannedSound { path: path_key.clone(), file_state: *file_state, fingerprint, info }
         });
         on_file_read();
         sound
@@ -341,13 +345,13 @@ pub fn scan(
     let guesser = Guesser::new(conn)?;
     let left_out: HashSet<PathBuf> = left_out_folders(conn)?.into_iter().collect();
     let unavailable_roots: Vec<&PathBuf> = guesser.roots.iter().filter(|root| is_unavailable(root)).collect();
-    let is_in_unavailable =
+    let is_in_unavailable_root =
         |path: &str| unavailable_roots.iter().any(|root| Path::new(path).starts_with(root));
-    let mut files = FoundFiles::default();
+    let mut found_files = FoundFiles::default();
     for root in guesser.roots.iter().filter(|root| !unavailable_roots.contains(root)) {
-        find_files(root, &left_out, &mut files);
+        find_files(root, &left_out, &mut found_files);
     }
-    let FoundFiles { sounds: mut sound_files, zips: zip_files } = files;
+    let FoundFiles { sounds: mut sound_files, zips: zip_files } = found_files;
 
     let mut known_sounds: HashMap<String, KnownSound> = conn
         .prepare("SELECT path, id, size, mtime, missing_since IS NOT NULL FROM sounds")?
@@ -382,7 +386,9 @@ pub fn scan(
     let is_found = |path: &str| sound_files.contains_key(path);
     let mut gone_sounds: Vec<(i64, String)> = known_sounds
         .iter()
-        .filter(|(path, known_sound)| !known_sound.is_missing && !is_found(path) && !is_in_unavailable(path))
+        .filter(|(path, known_sound)| {
+            !known_sound.is_missing && !is_found(path) && !is_in_unavailable_root(path)
+        })
         .map(|(path, known_sound)| (known_sound.id, path.clone()))
         .collect();
     gone_sounds.sort();
@@ -418,15 +424,15 @@ pub fn scan(
         transaction.commit()?;
     }
     update_guesses(conn, &guesser, report)?;
-    update_zips(conn, zip_files, &is_in_unavailable, report)?;
-    forget_long_missing(conn)
+    update_zips(conn, zip_files, &is_in_unavailable_root, report)?;
+    forget_long_missing_sounds(conn)
 }
 
 /// Updates the library's list of zip files. Looks only into those that are new or have changed.
 pub(super) fn update_zips(
     conn: &Connection,
     zip_files: HashMap<String, FileState>,
-    is_in_unavailable: &dyn Fn(&str) -> bool,
+    is_in_unavailable_root: &dyn Fn(&str) -> bool,
     report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
     struct KnownZip {
@@ -441,10 +447,10 @@ pub(super) fn update_zips(
             Ok((row.get(0)?, KnownZip { size_and_mtime, state: row.get(3)?, is_missing: row.get(4)? }))
         })?
         .collect::<Result<_, _>>()?;
-    let gone = known_zips.iter().filter(|(path, known_zip)| {
-        !known_zip.is_missing && !zip_files.contains_key(*path) && !is_in_unavailable(path)
+    let gone_zips = known_zips.iter().filter(|(path, known_zip)| {
+        !known_zip.is_missing && !zip_files.contains_key(*path) && !is_in_unavailable_root(path)
     });
-    let gone: Vec<&String> = gone.map(|(path, _)| path).collect();
+    let gone_paths: Vec<&String> = gone_zips.map(|(path, _)| path).collect();
     let find_unchanged = |path: &String, file: &FileState| {
         known_zips.get(path).filter(|known_zip| known_zip.size_and_mtime == (file.size, file.mtime))
     };
@@ -468,7 +474,7 @@ pub(super) fn update_zips(
     };
     let zip_contents = threads::process_in_parallel(&new_zips, 8, || false, read_contents);
     let transaction = begin_transaction(conn)?;
-    for path in &gone {
+    for path in &gone_paths {
         transaction.execute(
             "UPDATE zips SET missing_since = ?2 WHERE path = ?1",
             params![path, super::now_secs()],
@@ -477,10 +483,10 @@ pub(super) fn update_zips(
     for path in &returned {
         transaction.execute("UPDATE zips SET missing_since = NULL WHERE path = ?1", [path])?;
     }
-    report.zips += gone.len() + returned.len();
+    report.changed_zips += gone_paths.len() + returned.len();
     for ((path, file), contents) in new_zips.into_iter().zip(zip_contents) {
         let Some(contents) = contents.flatten() else {
-            report.zips += transaction.execute("DELETE FROM zips WHERE path = ?1", [path])?;
+            report.changed_zips += transaction.execute("DELETE FROM zips WHERE path = ?1", [path])?;
             continue;
         };
         let state = if known_zips.contains_key(path) {
@@ -488,7 +494,7 @@ pub(super) fn update_zips(
         } else {
             states_of_moved.get(&(file.size, file.mtime)).unwrap_or(&"new")
         };
-        report.zips += transaction.execute(
+        report.changed_zips += transaction.execute(
             "INSERT OR REPLACE INTO zips (path, size, mtime, folder, first, original, first_size, sounds, bytes,
              state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
@@ -496,11 +502,11 @@ pub(super) fn update_zips(
                 file.size,
                 file.mtime,
                 contents.pack_name,
-                path_text(&contents.first_sound),
-                path_text(&contents.first_in_zip),
+                path_text(&contents.first_path_in_pack),
+                path_text(&contents.first_path_in_zip),
                 contents.first_size as i64,
                 contents.sound_count as i64,
-                contents.bytes as i64,
+                contents.unpacked_bytes as i64,
                 state
             ],
         )?;
@@ -518,7 +524,7 @@ pub struct WaitingZip {
     pub path: PathBuf,
     /// The name of the pack, and of the folder it is to get beside the zip file.
     pub name: String,
-    pub sounds: usize,
+    pub sound_count: usize,
     pub unpacked_bytes: u64,
     /// The user hasn't been asked about it.
     pub is_new: bool,
@@ -543,11 +549,11 @@ pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<WaitingZip>> {
             let path_at = |column: usize| row.get::<_, String>(column).map(PathBuf::from);
             let contents = zips::PackContents {
                 pack_name: row.get(1)?,
-                first_sound: path_at(2)?,
-                first_in_zip: path_at(3)?,
+                first_path_in_pack: path_at(2)?,
+                first_path_in_zip: path_at(3)?,
                 first_size: row.get::<_, i64>(4)? as u64,
                 sound_count: row.get::<_, i64>(5)? as usize,
-                bytes: row.get::<_, i64>(6)? as u64,
+                unpacked_bytes: row.get::<_, i64>(6)? as u64,
             };
             Ok((path_at(0)?, contents, row.get(7)?))
         })?
@@ -561,8 +567,8 @@ pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<WaitingZip>> {
             Some(WaitingZip {
                 path,
                 name,
-                sounds: contents.sound_count,
-                unpacked_bytes: contents.bytes,
+                sound_count: contents.sound_count,
+                unpacked_bytes: contents.unpacked_bytes,
                 is_new,
             })
         })
@@ -575,7 +581,7 @@ pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<WaitingZip>> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZipState {
     Later,
-    Done,
+    Unpacked,
     Unwanted,
 }
 
@@ -586,7 +592,7 @@ pub fn save_zip_states(conn: &Connection, zip_states: &[(PathBuf, ZipState)]) ->
     for (zip, state) in zip_states {
         let state_text = match state {
             ZipState::Later => "later",
-            ZipState::Done => "done",
+            ZipState::Unpacked => "done",
             ZipState::Unwanted => "no",
         };
         transaction
@@ -601,10 +607,10 @@ fn write_sound(
     transaction: &Connection,
     guesser: &Guesser,
     known_sounds: &HashMap<String, KnownSound>,
-    read_sound: ReadSound,
+    scanned_sound: ScannedSound,
     report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
-    let ReadSound { path: path_key, file_state, fingerprint, info } = read_sound;
+    let ScannedSound { path: path_key, file_state, fingerprint, info } = scanned_sound;
     let path = Path::new(&path_key);
     // (Its place in the library may have gone, in this scan, to a file with a new path that held the same.)
     let is_still_there = |known_sound: &&KnownSound| -> rusqlite::Result<bool> {
@@ -659,7 +665,7 @@ fn write_sound(
             )?
             .execute(params![
                 path_key, file_state.size, file_state.mtime, fingerprint, info.seconds, info.rate, info.channels, info.bits,
-                guess.instrument, guess.genre, guess.kind, file_state.added
+                guess.instrument, guess.genre, guess.kind, file_state.arrival_secs
             ])?;
             transaction.last_insert_rowid()
         }
@@ -674,7 +680,7 @@ fn update_guesses(conn: &Connection, guesser: &Guesser, report: &mut ScanReport)
         "{} {:?} {:?} {:?}",
         classify::GUESS_VERSION,
         guesser.own_genres,
-        guesser.machine_words,
+        guesser.machine_spellings,
         guesser.roots
     );
     let previous_basis: Option<String> =
@@ -737,7 +743,7 @@ fn update_guesses(conn: &Connection, guesser: &Guesser, report: &mut ScanReport)
 
 /// Deletes sounds from the library whose files have been gone for 30 days, unless the user has done
 /// something with them.
-fn forget_long_missing(conn: &Connection) -> rusqlite::Result<()> {
+fn forget_long_missing_sounds(conn: &Connection) -> rusqlite::Result<()> {
     let sql = format!("DELETE FROM sounds WHERE missing_since < ?1 AND NOT {}", super::marks::HAS_MARKS);
     conn.execute(&sql, [now_secs() - KEEP_MISSING_SOUNDS_SECS])?;
     Ok(())

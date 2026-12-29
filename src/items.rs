@@ -33,7 +33,9 @@ impl ShownItem {
         match (self, other) {
             (ShownItem::Sound(a), ShownItem::Sound(b))
             | (ShownItem::GroupMember(a), ShownItem::GroupMember(b)) => Arc::ptr_eq(a, b),
-            (ShownItem::Group(a, open), ShownItem::Group(b, was_open)) => open == was_open && a == b,
+            (ShownItem::Group(a, is_open), ShownItem::Group(b, is_other_open)) => {
+                is_open == is_other_open && a == b
+            }
             (ShownItem::Tile(a), ShownItem::Tile(b)) => a == b,
             _ => false,
         }
@@ -58,7 +60,7 @@ impl ShownItem {
     }
 
     pub fn group(&self) -> Option<&Rc<Group>> {
-        if let ShownItem::Group(group_position, _) = self { Some(group_position) } else { None }
+        if let ShownItem::Group(group, _) = self { Some(group) } else { None }
     }
 
     pub fn is_favourite(&self) -> bool {
@@ -69,7 +71,7 @@ impl ShownItem {
 impl From<SoundRow> for ShownItem {
     fn from(row: SoundRow) -> ShownItem {
         match row {
-            SoundRow::Sound(s) => ShownItem::Sound(s),
+            SoundRow::Sound(sound) => ShownItem::Sound(sound),
             SoundRow::Group(group) => ShownItem::Group(Rc::new(group), false),
         }
     }
@@ -201,9 +203,9 @@ impl ItemView {
     /// Shows these items in place of the old ones. Sounds that were chosen stay chosen if they are still there, alone or in a
     /// group. `from_beginning`: the user went to another folder or changed the filter, so the view scrolls to the first chosen
     /// item, or else to the top.
-    pub fn show_items(&self, items: Vec<ShownItem>, from_beginning: bool) {
+    pub fn show_items(&self, items: Vec<ShownItem>, is_new_filter: bool) {
         // GTK is only told about the rows that differ. Those before and after them stay as they are.
-        let (kept_count, removed_count, added_count) = {
+        let (first_changed, removed_count, added_count) = {
             let old_items = self.model.imp().items.borrow();
             let is_same = |(a, b): &(&ShownItem, &ShownItem)| a.shows_same_as(b);
             let same_at_start = old_items.iter().zip(&items).take_while(is_same).count();
@@ -227,7 +229,7 @@ impl ItemView {
         let chosen_positions = self.positions_of_choice_in(&items);
         let (old_count, new_count) = (self.model.n_items(), items.len() as u32);
         self.model.imp().items.replace(items);
-        self.model.items_changed(kept_count, removed_count, added_count);
+        self.model.items_changed(first_changed, removed_count, added_count);
         let chosen_set = gtk::Bitset::new_empty();
         for position in &chosen_positions {
             chosen_set.add(*position);
@@ -235,13 +237,13 @@ impl ItemView {
         self.selection.set_selection(&chosen_set, &gtk::Bitset::new_range(0, new_count));
         self.is_restoring_choice.set(false);
         // (If the row with the focus is gone, another row gets the focus.)
-        let lost_focus = has_focus && ui::focus_within(&self.view).is_none_or(|focus| focus == self.view);
-        if new_count > 0 && old_count > 0 && (from_beginning || lost_focus) {
+        let has_lost_focus = has_focus && ui::focus_within(&self.view).is_none_or(|focus| focus == self.view);
+        if new_count > 0 && old_count > 0 && (is_new_filter || has_lost_focus) {
             // (In the same folder and filter, the focus was where the rows changed.)
-            let position = if from_beginning {
+            let position = if is_new_filter {
                 chosen_positions.first().copied().unwrap_or(0)
             } else {
-                kept_count.min(new_count - 1)
+                first_changed.min(new_count - 1)
             };
             let flags = if has_focus { gtk::ListScrollFlags::FOCUS } else { gtk::ListScrollFlags::NONE };
             (self.scroll_to)(position, flags);
@@ -322,7 +324,7 @@ impl ItemView {
     }
 
     /// The chosen sounds. Of a chosen group, only the sound that stands for it.
-    pub fn chosen_sounds(&self) -> Vec<Arc<Sound>> {
+    pub fn chosen_main_sounds(&self) -> Vec<Arc<Sound>> {
         without_duplicates(self.chosen_items().iter().filter_map(|item| item.main_sound().cloned()))
     }
 
@@ -463,7 +465,7 @@ pub fn add_drag_and_menu(
     drag.connect_prepare(move |_, _, _| {
         let (item_view, list_item) = (weak.upgrade()?, weak_item.upgrade()?);
         let own_sound = shown_item(&list_item)?.main_sound()?.clone();
-        let sounds = if list_item.is_selected() { item_view.chosen_sounds() } else { vec![own_sound] };
+        let sounds = if list_item.is_selected() { item_view.chosen_main_sounds() } else { vec![own_sound] };
         let files: Vec<gio::File> = sounds.iter().map(|sound| gio::File::for_path(&sound.path)).collect();
         let ids = sounds.iter().map(|sound| sound.id).collect();
         Some(gdk::ContentProvider::new_union(&[
@@ -528,7 +530,7 @@ mod tests {
             ShownItem::GroupMember(second_member.clone()),
             ShownItem::Sound(ungrouped_sound.clone()),
         ];
-        let to_ids = |all: &[i64]| all.iter().copied().collect::<HashSet<_>>();
+        let to_ids = |ids: &[i64]| ids.iter().copied().collect::<HashSet<_>>();
         let (no_groups, group_id): (_, GroupId) = (HashSet::new(), "g".into());
         assert_eq!(positions_of(&closed, &to_ids(&[2, 3]), &no_groups), [0, 1]);
         assert_eq!(positions_of(&open, &to_ids(&[2, 3]), &no_groups), [2, 3]);

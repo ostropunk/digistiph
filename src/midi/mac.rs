@@ -34,27 +34,27 @@ pub struct System {
 /// word of each message shows how many words the message has.
 fn channel_messages(mut words: &[u32]) -> Vec<[u8; 3]> {
     let mut messages = vec![];
-    while let [first, ..] = words {
-        let kind = first >> 28;
+    while let [first_word, ..] = words {
+        let kind = first_word >> 28;
         // (Kind 2 is an ordinary MIDI message for one channel, such as a key or a controller.)
         if kind == 2 {
-            let [_, bytes @ ..] = first.to_be_bytes();
+            let [_, bytes @ ..] = first_word.to_be_bytes();
             messages.push(bytes);
         }
-        let length = match kind {
+        let word_count = match kind {
             0..=2 | 6 | 7 => 1,
             3 | 4 | 8..=10 => 2,
             11 | 12 => 3,
             _ => 4,
         };
-        words = words.get(length..).unwrap_or_default();
+        words = words.get(word_count..).unwrap_or_default();
     }
     messages
 }
 
 impl System {
     pub fn open() -> Result<System, Error> {
-        let failed = |status| format!("CoreMIDI says {status}");
+        let error_text = |status| format!("CoreMIDI says {status}");
         let (event_sender, events) = async_channel::unbounded();
         let change_sender = event_sender.clone();
         // (CoreMIDI sends this one last, after those about each thing that has changed.)
@@ -63,14 +63,14 @@ impl System {
                 let _ = change_sender.try_send(CoreMidiEvent::DevicesChanged);
             }
         };
-        let client = Client::new_with_notifications("Digistiph", on_change).map_err(failed)?;
+        let client = Client::new_with_notifications("Digistiph", on_change).map_err(error_text)?;
         let on_events = move |event_list: &EventList, _: &mut ()| {
             for bytes in event_list.iter().flat_map(|packet| channel_messages(packet.data())) {
                 let _ = event_sender.try_send(CoreMidiEvent::Message(bytes));
             }
         };
         let input_port =
-            client.input_port_with_protocol("Digistiph", Protocol::Midi10, on_events).map_err(failed)?;
+            client.input_port_with_protocol("Digistiph", Protocol::Midi10, on_events).map_err(error_text)?;
         Ok(System { input_port: RefCell::new(input_port), _client: client, events })
     }
 

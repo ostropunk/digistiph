@@ -17,11 +17,11 @@ pub enum RowAction {
     ToggleFavourites,
     OpenCollection(i64),
     /// Chooses this value and no other in the facet. If it is the only one already, takes it off.
-    Only(Facet, FacetValue),
+    ChooseOnly(Facet, FacetValue),
     /// Chooses this value too, or takes it off if it is chosen.
     Toggle(Facet, FacetValue),
     /// Takes off all that is chosen in the facet.
-    AnyOf(Facet),
+    ClearFacet(Facet),
     NewMachine,
     EditMachine(i64),
 }
@@ -53,9 +53,10 @@ impl FilterContents<'_> {
     pub fn rows_of(&self, facet: Facet, action_for: fn(Facet, FacetValue) -> RowAction) -> Vec<ChoiceRow> {
         let no_counts = Default::default();
         let counts = self.counts.get(&facet).unwrap_or(&no_counts);
-        let named = if facet == Facet::Machine { self.machines } else { self.tags };
-        let name_of = |id: i64| named.iter().find(|item| item.id == id).map(|item| item.name.clone());
-        browse::facet_rows(facet, counts, self.filter.chosen_values.get(&facet), named)
+        let machines_or_tags = if facet == Facet::Machine { self.machines } else { self.tags };
+        let name_of =
+            |id: i64| machines_or_tags.iter().find(|item| item.id == id).map(|item| item.name.clone());
+        browse::facet_rows(facet, counts, self.filter.chosen_values.get(&facet), machines_or_tags)
             .into_iter()
             .map(|value| ChoiceRow {
                 name: names::facet_value(facet, &value, name_of),
@@ -137,7 +138,7 @@ impl ChoiceList {
             gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         line.append(&name);
         line.append(&gtk::Label::builder().css_classes(["dim-label", "numeric", "caption"]).build());
-        if let RowAction::Only(Facet::Machine, FacetValue::Id(id)) = row.action {
+        if let RowAction::ChooseOnly(Facet::Machine, FacetValue::Id(id)) = row.action {
             let edit_button = ui::row_button("document-edit-symbolic", "");
             let on_action = self.on_action.clone();
             edit_button.connect_clicked(move |_| on_action(RowAction::EditMachine(id)));
@@ -163,7 +164,7 @@ fn update_row(widget: &gtk::ListBoxRow, row: &ChoiceRow) {
         count.set_text(&number);
         // (Only a machine has a button after the count.)
         if let Some(edit_button) = count.next_sibling() {
-            ui::set_label(&edit_button, &t!("sidebar.edit_machine", name = row.name));
+            ui::set_tooltip_and_label(&edit_button, &t!("sidebar.edit_machine", name = row.name));
         }
     }
     ui::mark_chosen(widget, row.is_on);

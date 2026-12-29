@@ -342,7 +342,7 @@ fn path_without_format(path: &Path) -> String {
 fn name_without_format(name: &str) -> String {
     let format_place = name
         .match_indices("bit")
-        .find_map(|(bit_start, _)| Some((bit_start, find_bits_start(name, bit_start)?)));
+        .find_map(|(bit_start, _)| Some((bit_start, find_format_start(name, bit_start)?)));
     let Some((bit_start, format_start)) = format_place else { return name.to_owned() };
     let is_before_format = |character: char| is_separator(character) || character == '(' || character == '[';
     let is_after_format = |character: char| is_separator(character) || character == ')' || character == ']';
@@ -365,7 +365,7 @@ fn name_without_format(name: &str) -> String {
 }
 
 /// `bit_start` is where "bit" is in the name. Gives where the number before it begins, if that is 16, 24 or 32.
-fn find_bits_start(name: &str, bit_start: usize) -> Option<usize> {
+fn find_format_start(name: &str, bit_start: usize) -> Option<usize> {
     let next_byte = name.as_bytes().get(bit_start + 3).filter(|byte| **byte != b's');
     let text_before = name[..bit_start].trim_end_matches(is_separator);
     let start = text_before.len().checked_sub(2)?;

@@ -24,7 +24,7 @@ pub enum ScannerEvent {
     /// A scan is done. `is_quiet`: nothing had changed in the folders for a moment before it. If not, files are still
     /// coming, and there will be another scan. `has_changes`: the library is no longer as it was.
     Scanned {
-        is_quiet: bool,
+        is_settled: bool,
         has_changes: bool,
     },
     /// How many new or changed files have been read, and how many there are to read.
@@ -99,7 +99,7 @@ const FOLDER_CHECK_INTERVAL: Duration = Duration::from_secs(if cfg!(test) { 1 } 
 const BACKUP_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// Whether the path has a file or folder in it that begins with a dot.
-fn is_in_hidden(path: &std::path::Path) -> bool {
+fn has_hidden_part(path: &std::path::Path) -> bool {
     path.components().any(
         |component| matches!(component, Component::Normal(name) if name.to_string_lossy().starts_with('.')),
     )
@@ -135,7 +135,7 @@ impl Scanner {
                     }
                 }
                 let mut next_backup = Instant::now();
-                let mut has_told_no_backup = false;
+                let mut has_told_backup_failure = false;
                 // A change in a library folder asks for a scan of them all.
                 let scan_sender = watcher_sender.clone();
                 let watched_roots = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
@@ -145,13 +145,14 @@ impl Scanner {
                         let Ok(change) = result else { return };
                         // (Changes in hidden folders don't count. But if the user has chosen a library folder that is
                         // hidden itself, those in it do.)
-                        let is_ours = |path: &PathBuf| {
+                        let is_in_library = |path: &PathBuf| {
                             let roots = crate::fsx::lock(&roots_to_check);
                             roots.iter().any(|root| {
-                                path.strip_prefix(root).is_ok_and(|path_in_root| !is_in_hidden(path_in_root))
+                                path.strip_prefix(root)
+                                    .is_ok_and(|path_in_root| !has_hidden_part(path_in_root))
                             })
                         };
-                        if !change.kind.is_access() && change.paths.iter().any(is_ours) {
+                        if !change.kind.is_access() && change.paths.iter().any(is_in_library) {
                             let _ = scan_sender.send(ScannerCommand::Scan);
                         }
                     })
@@ -211,18 +212,18 @@ impl Scanner {
                                 if let Some(backup) = new_backup {
                                     glib::g_debug!("digistiph", "backup {}", backup.path.display());
                                 }
-                                has_told_no_backup = false;
+                                has_told_backup_failure = false;
                             }
                             Err(e) if e.is_damage() => {
                                 is_damaged = true;
                                 tell_damage(e.to_string());
                             }
                             Err(e) => {
-                                if !has_told_no_backup {
+                                if !has_told_backup_failure {
                                     let _ =
                                         event_sender.send_blocking(ScannerEvent::BackupFailed(e.to_string()));
                                 }
-                                has_told_no_backup = true;
+                                has_told_backup_failure = true;
                             }
                         }
                     }
@@ -270,12 +271,12 @@ impl Scanner {
                             failures.bring_retry_forward();
                         }
                         Some(
-                            c @ (ScannerCommand::AddRoot(_)
+                            folder_command @ (ScannerCommand::AddRoot(_)
                             | ScannerCommand::RemoveRoot(_)
                             | ScannerCommand::LeaveOut(_)
                             | ScannerCommand::TakeBackIn(_)),
                         ) => {
-                            let result = match &c {
+                            let result = match &folder_command {
                                 ScannerCommand::AddRoot(folder) => {
                                     // (Make a backup as soon as the new folder has been scanned.)
                                     next_backup = Instant::now();
@@ -298,17 +299,17 @@ impl Scanner {
                         }
                         None => {
                             waiting_since = None;
-                            let is_quiet = last_command.is_none_or(|time| time.elapsed() >= SCAN_DELAY);
+                            let is_settled = last_command.is_none_or(|time| time.elapsed() >= SCAN_DELAY);
                             // (If files are still coming, another scan has to follow, even if these were the last.)
-                            has_scan_pending = !is_quiet;
+                            has_scan_pending = !is_settled;
                             unavailable_roots = update_watches(&conn, &unavailable_roots);
                             let _ = event_sender.send_blocking(ScannerEvent::ScanRunning(true));
                             let scan_start = std::time::Instant::now();
                             let mut report = library::ScanReport::default();
-                            let progress = |read_count, total| {
+                            let send_progress = |read_count, total| {
                                 let _ = event_sender.send_blocking(ScannerEvent::Progress(read_count, total));
                             };
-                            let result = library::scan(&conn, &progress, &mut report);
+                            let result = library::scan(&conn, &send_progress, &mut report);
                             glib::g_debug!(
                                 "digistiph",
                                 "scan in {} ms: {report:?}",
@@ -320,7 +321,7 @@ impl Scanner {
                                 report.has_changes() || unavailable_roots != unavailable_at_last_scan;
                             unavailable_at_last_scan = unavailable_roots.clone();
                             let _ =
-                                event_sender.send_blocking(ScannerEvent::Scanned { is_quiet, has_changes });
+                                event_sender.send_blocking(ScannerEvent::Scanned { is_settled, has_changes });
                             match result {
                                 Ok(()) => failures = ScanFailures::default(),
                                 Err(e) if library::backup::is_damage(&e) => {
@@ -369,12 +370,12 @@ mod tests {
         conn.execute_batch("ALTER TABLE sounds RENAME TO hidden_sounds").unwrap();
         let (_scanner, events) = Scanner::start(library_path);
         let next_scan = || loop {
-            if let ScannerEvent::Scanned { is_quiet, .. } = events.recv_blocking().unwrap() {
+            if let ScannerEvent::Scanned { is_settled: is_quiet, .. } = events.recv_blocking().unwrap() {
                 return is_quiet;
             }
         };
         // (Failures are counted: the waits after them are 0.3, 0.6 and 1.2 seconds.)
-        (0..3).for_each(|_| drop(next_scan()));
+        (0..3).for_each(|_| _ = next_scan());
         conn.execute_batch("ALTER TABLE hidden_sounds RENAME TO sounds").unwrap();
         assert!(next_scan());
     }

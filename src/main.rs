@@ -15,6 +15,8 @@ mod list;
 #[cfg(target_os = "macos")]
 mod mac_app;
 mod midi;
+#[cfg(test)]
+mod name_tests;
 mod panel;
 mod playbar;
 mod rows;

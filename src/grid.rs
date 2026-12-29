@@ -14,7 +14,7 @@ use digistiph_core::groups::Group;
 use digistiph_core::library::{CollectionKind, Sound};
 use digistiph_core::{format, names};
 
-type TileMenu = Rc<dyn Fn(&Tile, &gtk::Widget, f64, f64)>;
+type TileMenuCallback = Rc<dyn Fn(&Tile, &gtk::Widget, f64, f64)>;
 
 pub struct Grid {
     pub item_view: Rc<ItemView>,
@@ -22,7 +22,7 @@ pub struct Grid {
     pub pictures: Rc<TilePictures>,
     /// All cells that GTK has made, to find the one that has the focus.
     cells: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
-    on_tile_menu: RefCell<Option<TileMenu>>,
+    on_tile_menu: RefCell<Option<TileMenuCallback>>,
 }
 
 /// The parts of a cell.
@@ -30,17 +30,17 @@ struct CellParts {
     picture: Picture,
     name: gtk::Label,
     star: gtk::Image,
-    about: gtk::Label,
+    caption: gtk::Label,
 }
 
-fn cell_parts(list_item: &gtk::ListItem) -> Option<CellParts> {
+fn find_cell_parts(list_item: &gtk::ListItem) -> Option<CellParts> {
     let cell = list_item.child()?;
     let picture = cell.first_child().and_downcast::<Picture>()?;
     let name = picture.next_sibling().and_downcast::<gtk::Label>()?;
     let line = name.next_sibling()?;
     let star = line.first_child().and_downcast::<gtk::Image>()?;
-    let about = star.next_sibling().and_downcast::<gtk::Label>()?;
-    Some(CellParts { picture, name, star, about })
+    let caption = star.next_sibling().and_downcast::<gtk::Label>()?;
+    Some(CellParts { picture, name, star, caption })
 }
 
 /// What stands below a sound's name: its instrument and its length, or what the group is.
@@ -112,7 +112,7 @@ impl Grid {
     }
 
     /// Asks for the menu of the tile with the focus. False: there is none.
-    pub fn ask_for_menu_at_focus(&self) -> bool {
+    pub fn ask_for_tile_menu_at_focus(&self) -> bool {
         let Some((tile, widget)) = self.focused_tile() else { return false };
         self.ask_for_tile_menu(&tile, &widget, 40.0, f64::from(widget.height()) / 2.0);
         true
@@ -139,13 +139,13 @@ impl Grid {
                 .build();
             let star = gtk::Image::builder().icon_name("starred-symbolic").pixel_size(12).build();
             star.update_property(&[gtk::accessible::Property::Label(&t!("column.favourite"))]);
-            let about = gtk::Label::builder()
+            let caption_label = gtk::Label::builder()
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["dim-label", "caption"])
                 .build();
             let line = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).build();
             line.append(&star);
-            line.append(&about);
+            line.append(&caption_label);
             cell.append(&Picture::new());
             cell.append(&name);
             cell.append(&line);
@@ -183,11 +183,11 @@ impl Grid {
                 return;
             };
             let (Some(cell_parts), Some(item)) =
-                (cell_parts(list_item), list_item.item().and_then(|object| item_of(&object)))
+                (find_cell_parts(list_item), list_item.item().and_then(|object| item_of(&object)))
             else {
                 return;
             };
-            let (name, about) = match &item {
+            let (name, caption) = match &item {
                 ShownItem::Sound(sound) | ShownItem::GroupMember(sound) => {
                     (sound.name.clone(), sound_caption(sound, None))
                 }
@@ -199,13 +199,13 @@ impl Grid {
             list_item.set_selectable(item.main_sound().is_some());
             cell_parts.name.set_text(&name);
             let path_text = match item.main_sound() {
-                Some(sound) if !sound.folder.is_empty() => format!("{} / {name}", sound.folder),
+                Some(sound) if !sound.folder_text.is_empty() => format!("{} / {name}", sound.folder_text),
                 _ => name.clone(),
             };
             cell_parts.name.set_tooltip_text(Some(&path_text));
-            cell_parts.about.set_text(&about);
+            cell_parts.caption.set_text(&caption);
             cell_parts.star.set_visible(item.is_favourite());
-            list_item.set_accessible_label(&format!("{name}, {about}"));
+            list_item.set_accessible_label(&format!("{name}, {caption}"));
             let (look, sound_paths) = match &item {
                 ShownItem::Sound(sound) | ShownItem::GroupMember(sound) => {
                     (TileLook::Sound, vec![sound.path.clone()])
@@ -223,7 +223,7 @@ impl Grid {
             let (Some(grid), Some(list_item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
                 return;
             };
-            if let Some(cell_parts) = cell_parts(list_item) {
+            if let Some(cell_parts) = find_cell_parts(list_item) {
                 grid.pictures.stop_loading(&cell_parts.picture);
             }
         });

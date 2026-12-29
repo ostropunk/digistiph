@@ -15,7 +15,7 @@ pub struct Sound {
     /// The file's name without the ending.
     pub name: String,
     /// The names of the folders that the file is in, from the library's folder on: "Packs / 909 Test Pack / Kits".
-    pub folder: Arc<str>,
+    pub folder_text: Arc<str>,
     /// This and the three below are None where the file doesn't say, or can't be read.
     pub seconds: Option<f64>,
     pub rate: Option<u32>,
@@ -28,10 +28,10 @@ pub struct Sound {
     pub kind: Arc<str>,
     pub is_favourite: bool,
     /// When the file came to this computer, in seconds since 1970.
-    pub added: i64,
+    pub arrival_secs: i64,
     /// The ids of the machines that it is from, and below those of its tags.
-    pub machines: Vec<i64>,
-    pub tags: Vec<i64>,
+    pub machine_ids: Vec<i64>,
+    pub tag_ids: Vec<i64>,
     /// `name` and `folder` in small letters. This is the text that a search looks in.
     pub searched_text: String,
 }
@@ -90,11 +90,11 @@ pub fn sounds(conn: &Connection) -> rusqlite::Result<Vec<Arc<Sound>>> {
         let path = PathBuf::from(row.get::<_, String>(1)?);
         let name = crate::fsx::stem_of(&path);
         let folder = shared_texts.get_or_add(&folder_text(&path, &roots));
-        let search = format!("{name}\n{folder}").to_lowercase();
+        let searched_text = format!("{name}\n{folder}").to_lowercase();
         sounds.push(Arc::new(Sound {
             id,
             name,
-            folder,
+            folder_text: folder,
             seconds: row.get(2)?,
             rate: row.get(3)?,
             channels: row.get(4)?,
@@ -103,10 +103,10 @@ pub fn sounds(conn: &Connection) -> rusqlite::Result<Vec<Arc<Sound>>> {
             genre: shared_texts.get_or_add(row.get_ref(7)?.as_str()?),
             kind: shared_texts.get_or_add(row.get_ref(8)?.as_str()?),
             is_favourite: row.get(9)?,
-            added: row.get(10)?,
-            machines: machines.remove(&id).unwrap_or_default(),
-            tags: tags.remove(&id).unwrap_or_default(),
-            searched_text: search,
+            arrival_secs: row.get(10)?,
+            machine_ids: machines.remove(&id).unwrap_or_default(),
+            tag_ids: tags.remove(&id).unwrap_or_default(),
+            searched_text,
             path,
         }));
     }

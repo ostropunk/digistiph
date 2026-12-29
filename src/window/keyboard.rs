@@ -43,7 +43,7 @@ impl Window {
         self.window.connect_is_active_notify(move |window| {
             let Some(w) = weak.upgrade() else { return };
             if let Some(midi) = w.midi.get() {
-                midi.set_listening(window.is_active());
+                midi.set_window_active(window.is_active());
             }
             // (Digistiph isn't told when a key is let go in another window, so all keys count as let go.)
             if !window.is_active() {
@@ -70,14 +70,17 @@ impl Window {
             let is_typing =
                 gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|widget| widget.is::<gtk::Text>());
             let modifiers = state & gtk::accelerator_get_default_mod_mask();
-            if !modifiers.is_empty() || is_typing || !w.panel.is_kit() || w.window.visible_dialog().is_some()
+            if !modifiers.is_empty()
+                || is_typing
+                || !w.panel.is_kit_open()
+                || w.window.visible_dialog().is_some()
             {
                 return Proceed;
             }
             let Some(slot) = keys::slot_of_key(key) else { return Proceed };
             // (A key that is held down gives this event again and again; only the first one counts.)
             if w.held_slot_keys.borrow_mut().insert(keycode) {
-                w.play_slot(slot, KeyPress { id: FIRST_SLOT_KEY_ID + keycode, speed: 1.0, level: 1.0 });
+                w.play_slot(slot, KeyPress { key_id: FIRST_SLOT_KEY_ID + keycode, speed: 1.0, level: 1.0 });
             }
             Stop
         });
@@ -102,8 +105,8 @@ impl Window {
             midi::Event::KeyDown(note, velocity) => {
                 // (At least a tenth of full level, so that a light touch can be heard too.)
                 let level = 0.1 + 0.9 * (f32::from(velocity) / 127.0).powi(2);
-                let key = KeyPress { id: note.into(), speed: 1.0, level };
-                if self.midi_plays_kit.get() && self.panel.is_kit() {
+                let key = KeyPress { key_id: note.into(), speed: 1.0, level };
+                if self.midi_plays_kit.get() && self.panel.is_kit_open() {
                     if let Some(slot) = keys::slot_of_note(note) {
                         self.play_slot(slot, key);
                     }
@@ -112,8 +115,8 @@ impl Window {
                     let group = self.played_group.borrow().clone();
                     let group = group.filter(|group| group.sounds.iter().any(|sound| sound.path == path));
                     let nearest = group.as_ref().and_then(|group| group.nearest_note(note));
-                    let (path, sound_note) =
-                        nearest.map_or((&path, MIDDLE_C), |(note, sound)| (&sound.path, *note));
+                    let (path, sound_note) = nearest
+                        .map_or((&path, MIDDLE_C), |(nearest_note, sound)| (&sound.path, *nearest_note));
                     self.play_bar
                         .press_key(path, KeyPress { speed: keys::speed_of_note(note, sound_note), ..key });
                 }
@@ -121,8 +124,8 @@ impl Window {
             midi::Event::KeyUp(note) => self.play_bar.release_keys(|id| id == u32::from(note)),
             midi::Event::AllKeysUp => self.play_bar.release_keys(|id| id < FIRST_SLOT_KEY_ID),
             midi::Event::DevicesChanged => {
-                let has_any = self.midi.get().is_some_and(|midi| !midi.devices().is_empty());
-                self.play_bar.midi_button.set_visible(has_any);
+                let has_devices = self.midi.get().is_some_and(|midi| !midi.devices().is_empty());
+                self.play_bar.midi_button.set_visible(has_devices);
                 self.load_key_sounds();
             }
         }
@@ -146,9 +149,9 @@ impl Window {
     /// Reads into memory what the keys play: the sounds of the open kit, and, if a MIDI keyboard is to play them, the
     /// notes of the chosen group. The notes nearest middle C come first, up to `MAX_NOTES_SECS`.
     pub(super) fn load_key_sounds(&self) {
-        let is_kit = self.panel.is_kit();
+        let is_kit = self.panel.is_kit_open();
         let items = self.panel.collection_items.borrow();
-        let kit_paths: Vec<PathBuf> = items.iter().filter(|_| is_kit).map(|i| i.path.clone()).collect();
+        let kit_paths: Vec<PathBuf> = items.iter().filter(|_| is_kit).map(|item| item.path.clone()).collect();
         let is_any_device_on =
             self.midi.get().is_some_and(|midi| midi.devices().iter().any(|(_, is_on)| *is_on));
         let plays_notes = is_any_device_on && !(is_kit && self.midi_plays_kit.get());

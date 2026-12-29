@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use crate::audio::ChannelMode;
 use crate::{export, fsx};
 
-use super::{Device, Fault, SamplerConnection, SendResult, WavFormat};
+use super::{AnyError, SamplerConnection, SamplerModel, SendResult, WavFormat};
 
 pub struct Digitakt2;
 
-impl Device for Digitakt2 {
+impl SamplerModel for Digitakt2 {
     fn saved_name(&self) -> &'static str {
         "digitakt-2"
     }
@@ -174,7 +174,7 @@ impl Elektroid {
             }
         };
         let taken_names = self.names_in_folder(&format!("/{parent_name}"))?;
-        let wanted_name = Some(digitakt_name(name, MAX_NAME_CHARS))
+        let wanted_name = Some(name_for_digitakt(name, MAX_NAME_CHARS))
             .filter(|name| !name.is_empty())
             .unwrap_or(PARENT_FOLDER.into());
         let mut free_name = wanted_name.clone();
@@ -182,7 +182,7 @@ impl Elektroid {
         while taken_names.iter().any(|taken| is_same_name(taken, &free_name)) {
             number += 1;
             let suffix = format!(" {number}");
-            free_name = digitakt_name(&wanted_name, MAX_NAME_CHARS - suffix.len()) + &suffix;
+            free_name = name_for_digitakt(&wanted_name, MAX_NAME_CHARS - suffix.len()) + &suffix;
         }
         let folder = format!("/{parent_name}/{free_name}");
         self.make_folder(&folder)?;
@@ -209,7 +209,7 @@ impl Elektroid {
 }
 
 impl SamplerConnection for Elektroid {
-    fn check_connected(&self) -> Result<(), Fault> {
+    fn check_connected(&self) -> Result<(), AnyError> {
         Ok(self.device_number().map(drop)?)
     }
 
@@ -225,15 +225,15 @@ impl SamplerConnection for Elektroid {
         work_folder: &Path,
         should_stop: &AtomicBool,
         progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<SendResult, Fault> {
+    ) -> Result<SendResult, AnyError> {
         let work_folder = fsx::Unfinished::in_folder(work_folder)?;
         let folder = self.make_new_folder(name)?;
-        let mut sent =
+        let mut send_result =
             SendResult { folder: folder.trim_start_matches('/').to_owned(), ..SendResult::default() };
         let mut sent_sounds: Vec<(String, String)> = vec![];
         for (index, (number, path)) in sounds.iter().enumerate() {
             progress(index, sounds.len());
-            let name = digitakt_name(&export::numbered_name(sounds, *number, path), MAX_NAME_CHARS);
+            let name = name_for_digitakt(&export::numbered_name(sounds, *number, path), MAX_NAME_CHARS);
             let file = work_folder.path().join(format!("{name}.wav"));
             let result = if should_stop.load(Ordering::Relaxed) {
                 Err(Error::Stopped)
@@ -244,37 +244,37 @@ impl SamplerConnection for Elektroid {
             match result {
                 Ok(()) => sent_sounds.push((name, fsx::name_of(path))),
                 Err(Error::Stopped) => {
-                    sent.was_stopped = true;
+                    send_result.was_stopped = true;
                     break;
                 }
                 Err(e) => {
                     let is_about_the_sound = matches!(e, Error::Audio(_));
-                    sent.failed.push((fsx::name_of(path), e.to_string()));
+                    send_result.failed.push((fsx::name_of(path), e.to_string()));
                     // (If the Digitakt doesn't answer any more, there is no use in trying to send the rest.)
                     if !is_about_the_sound && let Err(e) = self.names_in_folder(&folder) {
                         let not_tried =
                             sounds[index + 1..].iter().map(|(_, path)| (fsx::name_of(path), e.to_string()));
-                        sent.failed.extend(not_tried);
+                        send_result.failed.extend(not_tried);
                         break;
                     }
                 }
             }
         }
-        sent.sound_count = sent_sounds.len();
+        send_result.sound_count = sent_sounds.len();
         // Asks the Digitakt which sounds it has. Those that it doesn't list count as failed.
         if !sent_sounds.is_empty() {
             match self.names_in_folder(&folder) {
                 Ok(shown_names) => {
                     sent_sounds.retain(|(name, _)| !shown_names.contains(name));
-                    sent.sound_count -= sent_sounds.len();
-                    sent.failed.extend(
+                    send_result.sound_count -= sent_sounds.len();
+                    send_result.failed.extend(
                         sent_sounds.into_iter().map(|(_, file_name)| (file_name, t!("digitakt_2.not_shown"))),
                     );
                 }
-                Err(_) => sent.failed.push((sent.folder.clone(), t!("digitakt_2.not_checked"))),
+                Err(_) => send_result.failed.push((send_result.folder.clone(), t!("digitakt_2.not_checked"))),
             }
         }
-        Ok(sent)
+        Ok(send_result)
     }
 }
 
@@ -311,7 +311,7 @@ fn stop_process(child: &mut Child) {
 /// The name as the Digitakt can have it: at most `max_chars` characters, all from the character set Windows-1252,
 /// with "-" for any others. (If any other character were left in the name, Elektroid would change the whole path, and
 /// the sound would go to another folder.)
-fn digitakt_name(name: &str, max_chars: usize) -> String {
+fn name_for_digitakt(name: &str, max_chars: usize) -> String {
     const EXTRA_CHARS: &str = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
     let is_known = |character: char| {
         (' '..='~').contains(&character)
@@ -397,7 +397,7 @@ esac
         temp_dir: &TempDir,
         sounds: &[(i64, PathBuf)],
         name: &str,
-    ) -> Result<SendResult, Fault> {
+    ) -> Result<SendResult, AnyError> {
         let work_folder = temp_dir.path().join("work");
         let sent = elektroid.send_sounds(
             sounds,
@@ -474,11 +474,11 @@ esac
 
     #[test]
     fn names_for_the_digitakt() {
-        assert_eq!(digitakt_name("01 Café – ½ på", 32), "01 Café – ½ på");
+        assert_eq!(name_for_digitakt("01 Café – ½ på", 32), "01 Café – ½ på");
         // Here the accent is a character of its own. The result is the same.
-        assert_eq!(digitakt_name("Cafe\u{301}", 32), "Café");
-        assert_eq!(digitakt_name("01 日本 a/b:c", 32), "01 -- a-b-c");
-        assert_eq!(digitakt_name("One two", 4), "One");
+        assert_eq!(name_for_digitakt("Cafe\u{301}", 32), "Café");
+        assert_eq!(name_for_digitakt("01 日本 a/b:c", 32), "01 -- a-b-c");
+        assert_eq!(name_for_digitakt("One two", 4), "One");
     }
 
     #[test]

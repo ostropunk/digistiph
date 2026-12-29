@@ -138,7 +138,7 @@ impl SoundList {
         let machines_of = move |sound: &Sound| {
             let all_names = machine_names.borrow();
             let mut sound_machines: Vec<&str> = sound
-                .machines
+                .machine_ids
                 .iter()
                 .filter_map(|machine_id| all_names.get(machine_id).map(String::as_str))
                 .collect();
@@ -155,11 +155,11 @@ impl SoundList {
         self.add_column(&t!("group.kind"), Some(SortBy::Kind), 90, false, |sound| names::kind(&sound.kind));
         self.add_column(&t!("column.length"), Some(SortBy::Length), 70, false, length_of);
         self.add_column(&t!("column.folder"), Some(SortBy::Folder), 170, true, |sound| {
-            sound.folder.to_string()
+            sound.folder_text.to_string()
         });
         self.add_column(&t!("column.format"), None, 180, false, names::sound_format);
         self.add_column(&t!("column.added"), Some(SortBy::Added), 115, false, |sound| {
-            format::day(sound.added)
+            format::date(sound.arrival_secs)
         });
     }
 

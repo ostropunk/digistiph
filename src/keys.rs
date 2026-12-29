@@ -23,18 +23,22 @@ pub struct Shortcut {
 }
 
 const fn bound(
-    section: &'static str,
-    what: &'static str,
+    section_key: &'static str,
+    text_key: &'static str,
     action: &'static str,
-    keys: &'static [&'static str],
-    shown: &'static str,
+    bound_keys: &'static [&'static str],
+    shown_keys: &'static str,
 ) -> Shortcut {
-    Shortcut { section_key: section, text_key: what, action, bound_keys: keys, shown_keys: shown }
+    Shortcut { section_key, text_key, action, bound_keys, shown_keys }
 }
 
 /// A key that is handled elsewhere in the code, and is here only for the shortcuts window.
-const fn listed_only(section: &'static str, what: &'static str, shown: &'static str) -> Shortcut {
-    Shortcut { section_key: section, text_key: what, action: "", bound_keys: &[], shown_keys: shown }
+const fn listed_only(
+    section_key: &'static str,
+    text_key: &'static str,
+    shown_keys: &'static str,
+) -> Shortcut {
+    Shortcut { section_key, text_key, action: "", bound_keys: &[], shown_keys }
 }
 
 const LISTENING: &str = "keys.section.listening";
@@ -129,7 +133,7 @@ pub fn bind_window_keys(app: &adw::Application) {
 
 /// The shortcuts window: the table, section by section.
 pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
-    load_keycap_font();
+    set_keycap_font();
     let dialog = adw::ShortcutsDialog::new();
     dialog.add_css_class("digistiph-keys");
     let mut sections: Vec<&str> = vec![];
@@ -153,10 +157,10 @@ pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
 
 /// Draws the keys in the shortcuts window with a font where ← → and ␣ have full size. If the user's own font is
 /// monospace, it may draw them tiny. Adwaita Sans comes with libadwaita. The user's own stylesheet still wins.
-fn load_keycap_font() {
-    thread_local!(static IS_LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+fn set_keycap_font() {
+    thread_local!(static IS_SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
     let Some(display) = gtk::gdk::Display::default() else { return };
-    if IS_LOADED.replace(true) {
+    if IS_SET.replace(true) {
         return;
     }
     let provider = gtk::CssProvider::new();
@@ -184,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcut_uses_the_main_key() {
+    fn a_shortcut_uses_the_main_modifier() {
         let is_mac = cfg!(target_os = "macos");
         assert_eq!(
             with_main_modifier("<Ctrl><Shift>f"),

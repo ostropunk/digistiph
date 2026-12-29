@@ -27,8 +27,8 @@ pub fn duration(seconds: f64) -> String {
 }
 
 /// The date, in the computer's time zone, of a time in seconds since 1970: "2026-12-25".
-pub fn day(secs: i64) -> String {
-    let date = glib::DateTime::from_unix_local(secs).and_then(|time| time.format("%Y-%m-%d"));
+pub fn date(unix_secs: i64) -> String {
+    let date = glib::DateTime::from_unix_local(unix_secs).and_then(|time| time.format("%Y-%m-%d"));
     date.map(Into::into).unwrap_or_default()
 }
 

@@ -71,7 +71,7 @@ fn sounds_are_found_and_sorted() {
     assert_eq!(library.sound_names(), ["21-Synth", "BD 909 01", "broken"]);
     let drum = library.sound_named("BD 909 01");
     assert_eq!(
-        (&*drum.instrument, &*drum.kind, &*drum.folder),
+        (&*drum.instrument, &*drum.kind, &*drum.folder_text),
         ("kick", "one-shot", "Packs / 909 Test Pack / Kits")
     );
     assert_eq!(
@@ -99,7 +99,7 @@ fn corrections_stay() {
     let assert_is_kept = |name: &str| {
         let sound = library.sound_named(name);
         assert_eq!((sound.id, &*sound.instrument, &*sound.genre, &*sound.kind), (id, "snare", "Skweee", ""));
-        assert!(sound.is_favourite && sound.tags.len() == 1);
+        assert!(sound.is_favourite && sound.tag_ids.len() == 1);
     };
     assert_is_kept("One");
     library.scan();
@@ -282,16 +282,19 @@ fn machines_by_the_users_words() {
     // One place is a folder with the machine's name. The other is a folder where only files have the name.
     let [folder_place, files_place] = &places_for(&["909"])[..] else { panic!("{:?}", places_for(&["909"])) };
     assert_eq!(
-        (&*folder_place.name, &folder_place.sounds, folder_place.has_machine_sounds),
+        (&*folder_place.name, &folder_place.sound_ids, folder_place.has_machine_sounds),
         ("909 Test Pack", &vec![library.sound_named("Kick").id], true)
     );
     assert_eq!((&*files_place.name, files_place.has_machine_sounds), ("Packs / Mixed", true));
     assert_eq!(
-        (&files_place.sounds, &files_place.excluded_sounds),
+        (&files_place.sound_ids, &files_place.excluded_sound_ids),
         (&vec![library.sound_named("TR-909 Hat").id], &vec![library.sound_named("909 days").id])
     );
     assert_eq!(places_for(&[]), []);
-    assert!(sounds(&library.conn).unwrap().iter().all(|sound| sound.machines.is_empty()), "none is built in");
+    assert!(
+        sounds(&library.conn).unwrap().iter().all(|sound| sound.machine_ids.is_empty()),
+        "none is built in"
+    );
     let (sounds_from_it, sounds_not_from_it) = (
         [library.sound_named("Kick").id, library.sound_named("TR-909 Hat").id],
         [library.sound_named("909 days").id],
@@ -302,12 +305,12 @@ fn machines_by_the_users_words() {
         .unwrap();
     library.write_sound("New/909 Clap.wav", 90.0);
     library.scan();
-    let is_from_machine = |name: &str| library.sound_named(name).machines.contains(&id);
+    let is_from_machine = |name: &str| library.sound_named(name).machine_ids.contains(&id);
     assert!(is_from_machine("Kick") && is_from_machine("TR-909 Hat") && is_from_machine("909 Clap"));
     // A sound that the user said isn't from the machine isn't found again.
     assert!(!is_from_machine("909 days") && !is_from_machine("kick_1909"));
-    set_machine(&library.conn, &[library.sound_named("Kick").id], id, false).unwrap();
-    set_machine(&library.conn, &[library.sound_named("kick_1909").id], id, true).unwrap();
+    set_from_machine(&library.conn, &[library.sound_named("Kick").id], id, false).unwrap();
+    set_from_machine(&library.conn, &[library.sound_named("kick_1909").id], id, true).unwrap();
     library.touch_all();
     library.scan();
     assert!(!is_from_machine("Kick") && is_from_machine("kick_1909"));
@@ -318,10 +321,10 @@ fn machines_by_the_users_words() {
     assert!(!is_from_machine("909 Clap"), "found by a word it no longer has");
     assert!(is_from_machine("kick_1909"));
     delete_machine(&library.conn, id).unwrap();
-    assert!(library.sound_named("kick_1909").machines.is_empty());
+    assert!(library.sound_named("kick_1909").machine_ids.is_empty());
 }
 
-fn filled_positions(conn: &Connection, kit: i64) -> Vec<(i64, i64)> {
+fn positions_and_sound_ids(conn: &Connection, kit: i64) -> Vec<(i64, i64)> {
     collection_items(conn, kit).unwrap().iter().map(|item| (item.position, item.sound_id)).collect()
 }
 
@@ -342,17 +345,17 @@ fn kits_have_16_slots_and_packs_an_order() {
     set_slot(conn, kit, 17, ids[0]).unwrap();
     // (Slot 3 is taken. The next one goes into 6.)
     assert_eq!(add_items(conn, kit, &ids[1..4], 2).unwrap(), (3, Some(6)));
-    assert_eq!(filled_positions(conn, kit), [(2, ids[1]), (3, ids[0]), (4, ids[2]), (5, ids[3])]);
+    assert_eq!(positions_and_sound_ids(conn, kit), [(2, ids[1]), (3, ids[0]), (4, ids[2]), (5, ids[3])]);
     // More than there is room for; from slot 15 on, and then from the start.
     assert_eq!(add_items(conn, kit, &ids, 15).unwrap(), (12, None));
-    assert_eq!(filled_positions(conn, kit).len(), 16);
-    assert_eq!(filled_positions(conn, kit)[0], (1, ids[2]));
+    assert_eq!(positions_and_sound_ids(conn, kit).len(), 16);
+    assert_eq!(positions_and_sound_ids(conn, kit)[0], (1, ids[2]));
     assert_eq!(add_items(conn, kit, &ids, 1).unwrap(), (0, None));
     remove_item(conn, kit, 2).unwrap();
-    assert_eq!(filled_positions(conn, kit)[1], (3, ids[0]));
+    assert_eq!(positions_and_sound_ids(conn, kit)[1], (3, ids[0]));
     swap_items(conn, kit, 3, 2).unwrap();
     swap_items(conn, kit, 2, 17).unwrap();
-    assert_eq!(filled_positions(conn, kit)[1], (2, ids[0]));
+    assert_eq!(positions_and_sound_ids(conn, kit)[1], (2, ids[0]));
 
     // Which sampler the kit is for can be changed, and the change undone.
     let mpc_sample = Sampler::from_saved_name("mpc-sample").unwrap();
@@ -368,10 +371,10 @@ fn kits_have_16_slots_and_packs_an_order() {
     assert_eq!(add_items(conn, pack, &ids[..3], 0).unwrap().0, 3);
     assert_eq!(add_items(conn, pack, &ids[2..5], 0).unwrap(), (2, None), "not twice");
     remove_item(conn, pack, 1).unwrap();
-    assert_eq!(filled_positions(conn, pack), [(1, ids[1]), (2, ids[2]), (3, ids[3]), (4, ids[4])]);
+    assert_eq!(positions_and_sound_ids(conn, pack), [(1, ids[1]), (2, ids[2]), (3, ids[3]), (4, ids[4])]);
     swap_items(conn, pack, 1, 4).unwrap();
     swap_items(conn, pack, 4, 5).unwrap();
-    assert_eq!(filled_positions(conn, pack), [(1, ids[4]), (2, ids[2]), (3, ids[3]), (4, ids[1])]);
+    assert_eq!(positions_and_sound_ids(conn, pack), [(1, ids[4]), (2, ids[2]), (3, ids[3]), (4, ids[1])]);
     assert!(rename_collection(conn, pack, "PACK").unwrap() && !rename_collection(conn, pack, "Kit").unwrap());
 }
 
@@ -397,14 +400,17 @@ fn zips_in_the_folders() {
     std::fs::write(path_of("half.zip"), b"PK, and the rest is on its way").unwrap();
     let waiting_names =
         || waiting_zips(&library.conn).unwrap().iter().map(|zip| zip.name.clone()).collect::<Vec<_>>();
-    assert_eq!(library.scan().zips, 3);
+    assert_eq!(library.scan().changed_zips, 3);
     assert_eq!(waiting_names(), ["Pack One", "two"]);
     let first_zip = waiting_zips(&library.conn).unwrap()[0].clone();
-    assert_eq!((first_zip.sounds, first_zip.parent_folder(), first_zip.is_new), (2, &*path_of("New"), true));
+    assert_eq!(
+        (first_zip.sound_count, first_zip.parent_folder(), first_zip.is_new),
+        (2, &*path_of("New"), true)
+    );
     assert_eq!(library.scan(), ScanReport::default());
     // The rest has come.
     write_zip(&path_of("half.zip"), &["Tom.wav"]);
-    assert_eq!(library.scan().zips, 1);
+    assert_eq!(library.scan().changed_zips, 1);
     assert_eq!(waiting_names(), ["half", "Pack One", "two"]);
     // Unpacked, by us or by another program: no longer waiting, also once the folder is gone.
     crate::zips::unpack(
@@ -423,11 +429,11 @@ fn zips_in_the_folders() {
         |zip_states: &[(PathBuf, ZipState)]| save_zip_states(&library.conn, zip_states).unwrap();
     save_states(&[(path_of("half.zip"), ZipState::Later)]);
     assert!(waiting_zips(&library.conn).unwrap().iter().all(|zip| !zip.is_new && zip.name == "half"));
-    save_states(&[(first_zip.path, ZipState::Done), (path_of("half.zip"), ZipState::Unwanted)]);
+    save_states(&[(first_zip.path, ZipState::Unpacked), (path_of("half.zip"), ZipState::Unwanted)]);
     // That stays so when it is moved, or its folder is away for a while.
     std::fs::create_dir(path_of("Moved")).unwrap();
     std::fs::rename(path_of("half.zip"), path_of("Moved/half.zip")).unwrap();
-    assert_eq!(library.scan().zips, 2);
+    assert_eq!(library.scan().changed_zips, 2);
     assert!(waiting_names().is_empty());
     std::fs::rename(path_of("Moved"), library.temp_dir.path().join("away")).unwrap();
     library.scan();
@@ -444,7 +450,7 @@ fn zips_in_the_folders() {
     // Another file with the name is another pack, and one that is gone is forgotten.
     write_zip(&path_of("half.zip"), &["Tom.wav", "Tom 2.wav"]);
     std::fs::remove_file(path_of("text.zip")).unwrap();
-    assert_eq!(library.scan().zips, 2);
+    assert_eq!(library.scan().changed_zips, 2);
     assert_eq!(waiting_names(), ["half"]);
     // Zip files on a disk that isn't plugged in aren't offered.
     std::fs::rename(library.root(), library.temp_dir.path().join("unplugged")).unwrap();
@@ -502,7 +508,7 @@ fn every_change_can_be_taken_back() {
                 save_machine(conn, Some(machine), "808", &["8".into()], &ids[4..], &[]).map(drop)
             }),
         ),
-        ("not from it", Box::new(|conn| set_machine(conn, ids, machine, false))),
+        ("not from it", Box::new(|conn| set_from_machine(conn, ids, machine, false))),
         ("machine gone", Box::new(|conn| delete_machine(conn, machine))),
         (
             "kit",
@@ -623,10 +629,10 @@ fn real_zips() {
     scan::find_files(&zips_folder, &Default::default(), &mut files);
     let (start, mut report) = (Instant::now(), ScanReport::default());
     scan::update_zips(&library.conn, files.zips, &|_| false, &mut report).unwrap();
-    println!("{} zip files in {} ms", report.zips, start.elapsed().as_millis());
+    println!("{} zip files in {} ms", report.changed_zips, start.elapsed().as_millis());
     let waiting = waiting_zips(&library.conn).unwrap();
     let (sounds, bytes) = waiting.iter().fold((0, 0), |(sound_count, byte_count), zip| {
-        (sound_count + zip.sounds, byte_count + zip.unpacked_bytes)
+        (sound_count + zip.sound_count, byte_count + zip.unpacked_bytes)
     });
     println!("{} packs, {sounds} sounds, {}", waiting.len(), crate::format::file_size(bytes));
 }

@@ -22,14 +22,14 @@ pub struct System {
 
 /// A key or a controller, as the bytes that came through the cable.
 fn message_of(event: &Event) -> Option<[u8; 3]> {
-    let note = |status: u8| {
+    let note_message = |status: u8| {
         event
             .get_data::<EvNote>()
             .map(|key_data| [status | key_data.channel, key_data.note, key_data.velocity])
     };
     match event.get_type() {
-        EventType::Noteon => note(0x90),
-        EventType::Noteoff => note(0x80),
+        EventType::Noteon => note_message(0x90),
+        EventType::Noteoff => note_message(0x80),
         EventType::Controller => {
             let controller = event.get_data::<EvCtrl>()?;
             Some([
@@ -76,16 +76,18 @@ impl System {
     }
 
     fn read_events(&self, on_event: &impl Fn(SystemEvent)) {
-        let mut has_changed = false;
+        let mut have_devices_changed = false;
         let mut input = self.seq.input();
         // (An error means that there are no more events for now, or that some were lost.)
         while let Ok(event) = input.event_input() {
             match event.get_type() {
-                EventType::ClientStart | EventType::PortStart | EventType::PortChange => has_changed = true,
+                EventType::ClientStart | EventType::PortStart | EventType::PortChange => {
+                    have_devices_changed = true
+                }
                 // (The connection to it is gone too. This is told at once: the device can be back before the list of
                 // devices is read again, and would then still seem to be connected.)
                 kind @ (EventType::ClientExit | EventType::PortExit) => {
-                    has_changed = true;
+                    have_devices_changed = true;
                     if let Some(gone_address) = event.get_data::<Addr>() {
                         on_event(SystemEvent::PortsGone(Box::new(move |port| {
                             port.client == gone_address.client
@@ -101,17 +103,17 @@ impl System {
             }
         }
         drop(input);
-        if has_changed {
+        if have_devices_changed {
             on_event(SystemEvent::DevicesChanged);
         }
     }
 
     pub fn devices(&self) -> Vec<Device> {
-        let sends_notes = PortCap::READ | PortCap::SUBS_READ;
+        let needed_capabilities = PortCap::READ | PortCap::SUBS_READ;
         let note_ports_of = |client: i32| -> Vec<Addr> {
             PortIter::new(&self.seq, client)
                 .filter(|port| {
-                    port.get_capability().contains(sends_notes)
+                    port.get_capability().contains(needed_capabilities)
                         && port.get_type().contains(PortType::HARDWARE)
                 })
                 .map(|port| port.addr())

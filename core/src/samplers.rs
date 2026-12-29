@@ -16,10 +16,10 @@ use crate::fsx;
 use crate::library::CollectionKind;
 
 /// All samplers that Digistiph knows. The first is used for a kit or pack that doesn't say which one it is for.
-const DEVICES: &[&dyn Device] = &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample];
+const SAMPLER_MODELS: &[&dyn SamplerModel] = &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample];
 
 /// Any error, to be shown to the user as text.
-pub type Fault = Box<dyn std::error::Error + Send + Sync>;
+pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
 
 /// The format of the WAV files that a sampler takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub struct WavFormat {
 
 /// What one sampler is like. Every sampler needs `saved_name`, `name` and `wav_format`. The rest is only for a
 /// sampler that takes more than a plain folder of WAV files.
-pub trait Device: Sync {
+pub trait SamplerModel: Sync {
     /// What the library and the settings call it. This must never change, or saved kits would lose their sampler.
     fn saved_name(&self) -> &'static str;
 
@@ -85,7 +85,7 @@ pub struct ProjectTemplate {
     /// The text that is shown once the user has given one: what an export becomes with it.
     pub chosen_text: String,
     pub choose_text: String,
-    pub parse: fn(&[u8]) -> Result<Box<dyn ProjectBuilder>, Fault>,
+    pub parse_project: fn(&[u8]) -> Result<Box<dyn ProjectBuilder>, AnyError>,
 }
 
 /// No more than this is read of a project file, packed or unpacked.
@@ -103,21 +103,21 @@ fn read_project_file(path: &Path) -> std::io::Result<Vec<u8>> {
 
 impl ProjectTemplate {
     /// The path of the copy that Digistiph keeps, beside the library.
-    pub fn copy_path(&self, library: &Path) -> PathBuf {
-        library.with_file_name(self.copy_name)
+    pub fn copy_path(&self, library_path: &Path) -> PathBuf {
+        library_path.with_file_name(self.copy_name)
     }
 
     /// Saves a copy of the user's file. Gives an error, and saves nothing, if no projects can be made from it.
-    pub fn save_copy(&self, user_file: &Path, library: &Path) -> Result<(), Fault> {
+    pub fn save_copy(&self, user_file: &Path, library_path: &Path) -> Result<(), AnyError> {
         let bytes = read_project_file(user_file)?;
-        (self.parse)(&bytes)?;
-        Ok(fsx::write_atomic(&self.copy_path(library), &bytes)?)
+        (self.parse_project)(&bytes)?;
+        Ok(fsx::write_atomic(&self.copy_path(library_path), &bytes)?)
     }
 
     /// Reads the copy that Digistiph keeps. None if the user hasn't given a file.
-    pub fn load(&self, library: &Path) -> Result<Option<Box<dyn ProjectBuilder>>, Fault> {
-        let copy = self.copy_path(library);
-        if copy.is_file() { (self.parse)(&read_project_file(&copy)?).map(Some) } else { Ok(None) }
+    pub fn load(&self, library_path: &Path) -> Result<Option<Box<dyn ProjectBuilder>>, AnyError> {
+        let copy = self.copy_path(library_path);
+        if copy.is_file() { (self.parse_project)(&read_project_file(&copy)?).map(Some) } else { Ok(None) }
     }
 }
 
@@ -134,7 +134,7 @@ pub trait ProjectBuilder: Send {
 /// Sends sounds to a sampler that is connected to the computer.
 pub trait SamplerConnection {
     /// Gives an error if the sampler isn't connected, or doesn't answer.
-    fn check_connected(&self) -> Result<(), Fault>;
+    fn check_connected(&self) -> Result<(), AnyError>;
 
     /// The text that asks the user before sending: what happens when this many sounds are sent.
     fn confirmation_text(&self, sound_count: usize) -> String;
@@ -150,7 +150,7 @@ pub trait SamplerConnection {
         work_folder: &Path,
         should_stop: &AtomicBool,
         progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<SendResult, Fault>;
+    ) -> Result<SendResult, AnyError>;
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -165,11 +165,11 @@ pub struct SendResult {
 
 /// One of the samplers in `DEVICES`. It has all the methods of `Device`.
 #[derive(Clone, Copy)]
-pub struct Sampler(&'static dyn Device);
+pub struct Sampler(&'static dyn SamplerModel);
 
 impl Sampler {
     pub fn all() -> impl Iterator<Item = Sampler> {
-        DEVICES.iter().map(|device| Sampler(*device))
+        SAMPLER_MODELS.iter().map(|device| Sampler(*device))
     }
 
     pub fn from_saved_name(saved_name: &str) -> Option<Sampler> {
@@ -178,7 +178,7 @@ impl Sampler {
 }
 
 impl Deref for Sampler {
-    type Target = dyn Device;
+    type Target = dyn SamplerModel;
 
     fn deref(&self) -> &Self::Target {
         self.0
@@ -187,7 +187,7 @@ impl Deref for Sampler {
 
 impl Default for Sampler {
     fn default() -> Self {
-        Sampler(DEVICES[0])
+        Sampler(SAMPLER_MODELS[0])
     }
 }
 
@@ -210,8 +210,9 @@ mod tests {
 
     #[test]
     fn each_has_what_it_needs() {
-        let keys: std::collections::HashSet<_> = Sampler::all().map(|sampler| sampler.saved_name()).collect();
-        assert_eq!(keys.len(), DEVICES.len(), "two have the same saved name");
+        let saved_names: std::collections::HashSet<_> =
+            Sampler::all().map(|sampler| sampler.saved_name()).collect();
+        assert_eq!(saved_names.len(), SAMPLER_MODELS.len(), "two have the same saved name");
         // Libraries from before there were several samplers are for the Digitakt II, so it has to stay the first.
         assert_eq!(Sampler::default().saved_name(), "digitakt-2");
         for sampler in Sampler::all() {
@@ -225,8 +226,8 @@ mod tests {
     }
 
     #[test]
-    fn the_users_own_pattern_is_kept() {
-        let temp_dir = TempDir::new("pattern");
+    fn the_users_project_template_is_kept() {
+        let temp_dir = TempDir::new("template");
         let (user_file, library) = (temp_dir.path().join("Empty.xpj"), temp_dir.path().join("library.db"));
         let template = mpc_sample::MpcSample.project_template(CollectionKind::Kit).unwrap();
         assert!(template.load(&library).unwrap().is_none());

@@ -11,7 +11,7 @@ fn english() -> Texts {
 }
 
 /// The source files of the core and the window, but this one: their paths and text.
-fn source() -> Vec<(String, String)> {
+pub fn source() -> Vec<(String, String)> {
     let mut out = vec![];
     let mut dirs = ["src", "core/src"].map(|dir| Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).to_vec();
     while let Some(d) = dirs.pop() {
@@ -24,6 +24,7 @@ fn source() -> Vec<(String, String)> {
             if p.extension().is_none_or(|x| x != "rs")
                 || p.ends_with("lang.rs")
                 || p.ends_with("lang_tests.rs")
+                || p.ends_with("name_tests.rs")
             {
                 continue;
             }

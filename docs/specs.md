@@ -23,7 +23,7 @@ that draws the window, so that the commands work without a screen.
   The view with tiles is called the grid in the code. The list and the grid share `items`
   (the rows, which of them are chosen, dragging), the sidebar and the filters share `rows`, and all share `ui`.
 
-`cargo test` tests both. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`,
+The names in the code follow [names.md](names.md). `cargo test` tests both packages. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`,
 which only the window's tests turn on.
 
 ### Linux and Mac

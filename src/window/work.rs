@@ -14,7 +14,7 @@ use super::{This, Window};
 use crate::dialogs::{self, FolderAction};
 use crate::ui;
 use digistiph_core::library::ZipState;
-use digistiph_core::samplers::{Fault, Sampler, SendResult};
+use digistiph_core::samplers::{AnyError, Sampler, SendResult};
 use digistiph_core::scanner::ScannerCommand;
 use digistiph_core::{export, fsx, library, settings, zips};
 
@@ -26,18 +26,18 @@ type Progress = (String, f64);
 struct Disks {
     /// The number of the disk that each zip file's pack goes to.
     disk_by_zip: HashMap<PathBuf, u64>,
-    free_bytes: HashMap<u64, u64>,
+    free_bytes_by_disk: HashMap<u64, u64>,
 }
 
 impl Disks {
-    fn holding(zips: &[library::WaitingZip]) -> Disks {
+    fn for_zips(zips: &[library::WaitingZip]) -> Disks {
         use std::os::unix::fs::MetadataExt;
         let mut disks = Disks::default();
         for zip in zips {
             let Ok(disk) = zip.parent_folder().metadata().map(|metadata| metadata.dev()) else { continue };
             disks.disk_by_zip.insert(zip.path.clone(), disk);
-            if let std::collections::hash_map::Entry::Vacant(entry) = disks.free_bytes.entry(disk)
-                && let Some(free_bytes) = zips::free_room(zip.parent_folder())
+            if let std::collections::hash_map::Entry::Vacant(entry) = disks.free_bytes_by_disk.entry(disk)
+                && let Some(free_bytes) = zips::free_disk_bytes(zip.parent_folder())
             {
                 entry.insert(free_bytes);
             }
@@ -48,14 +48,14 @@ impl Disks {
     fn tightest_room(&self, zips: &[&library::WaitingZip]) -> Option<zips::Room> {
         zips::tightest_room(
             zips.iter().filter_map(|zip| Some((*self.disk_by_zip.get(&zip.path)?, zip.unpacked_bytes))),
-            &self.free_bytes,
+            &self.free_bytes_by_disk,
         )
     }
 }
 
 /// The folder to suggest for an export for this sampler: the one that was chosen last, or else the sampler's memory
 /// card if it is in the computer, or else the user's music folder.
-async fn export_folder(sampler: Sampler) -> PathBuf {
+async fn suggested_export_folder(sampler: Sampler) -> PathBuf {
     let all_mounts = gio::VolumeMonitor::get().mounts();
     let mount_folders: Vec<PathBuf> = all_mounts.iter().filter_map(|mount| mount.root().path()).collect();
     let find_folder = move || {
@@ -80,10 +80,10 @@ impl Window {
         self.is_working.set(true);
         let stop_flag = Arc::new(AtomicBool::new(false));
         self.stop_flag.replace(stop_flag.clone());
-        self.work_text.set_text("");
-        self.work_progress.set_fraction(0.0);
-        self.work_progress.set_visible(true);
-        self.work_stop.set_visible(true);
+        self.work_label.set_text("");
+        self.work_progress_bar.set_fraction(0.0);
+        self.work_progress_bar.set_visible(true);
+        self.work_stop_button.set_visible(true);
         self.work_bar.set_reveal_child(true);
         // (If progress comes faster than it can be shown, some of it is skipped.)
         let (progress_sender, progress_receiver) = async_channel::bounded::<Progress>(4);
@@ -91,8 +91,8 @@ impl Window {
             work(&stop_flag, &|progress| drop(progress_sender.try_send(progress)))
         });
         while let Ok((text, fraction)) = progress_receiver.recv().await {
-            self.work_text.set_text(&text);
-            self.work_progress.set_fraction(fraction);
+            self.work_label.set_text(&text);
+            self.work_progress_bar.set_fraction(fraction);
         }
         let result = task.await;
         self.is_working.set(false);
@@ -132,9 +132,9 @@ impl Window {
             &roots,
             &left_out,
             settings::packs_folder().as_deref(),
-            move |act| {
+            move |action| {
                 let Some(w) = weak.upgrade() else { return };
-                match act {
+                match action {
                     FolderAction::Add => w.add_folder(),
                     FolderAction::Remove(path) => w.remove_folder(path),
                     FolderAction::TakeBack(path) => w.scanner.send(ScannerCommand::TakeBackIn(path)),
@@ -186,14 +186,14 @@ impl Window {
         }
         let w = self.clone();
         glib::spawn_future_local(async move {
-            w.choose_zips().await;
+            w.choose_and_unpack_zips().await;
             w.is_handling_zips.set(false);
             w.announce_zips();
         });
     }
 
     /// Lets the user choose zip files, and unpacks them. None: the user cancelled.
-    async fn choose_zips(self: &This) -> Option<()> {
+    async fn choose_and_unpack_zips(self: &This) -> Option<()> {
         let dialog = dialogs::file_chooser(&t!("zip.choose"), &t!("zip.files"), "zip");
         if let Some(downloads) = glib::user_special_dir(glib::UserDirectory::Downloads) {
             dialog.set_initial_folder(Some(&gio::File::for_path(downloads)));
@@ -223,7 +223,7 @@ impl Window {
         self.zip_banner.set_title(&tn!("zip.waiting", count));
         self.zip_banner.set_revealed(count > 0 && !is_busy);
         // (While files keep coming, or the user is in the middle of something, it can wait.)
-        if has_new && !is_busy && self.is_library_quiet.get() && self.window.visible_dialog().is_none() {
+        if has_new && !is_busy && self.are_folders_settled.get() && self.window.visible_dialog().is_none() {
             self.ask_about_zips();
         }
     }
@@ -239,31 +239,32 @@ impl Window {
         glib::spawn_future_local(async move {
             // (A disk may be asleep, or on the network.)
             let zips_to_check = zips.clone();
-            let disks = gio::spawn_blocking(move || Disks::holding(&zips_to_check)).await.unwrap_or_default();
-            let wanted =
+            let disks =
+                gio::spawn_blocking(move || Disks::for_zips(&zips_to_check)).await.unwrap_or_default();
+            let wanted_zips =
                 dialogs::ask_unpack(&w.window, &zips, move |chosen_zips| disks.tightest_room(chosen_zips))
                     .await;
-            let state_of = |zip: &library::WaitingZip| match &wanted {
+            let state_of = |zip: &library::WaitingZip| match &wanted_zips {
                 None => ZipState::Later,
                 // (It counts as put off until it has been unpacked.)
-                Some(wanted) if wanted.contains(&zip.path) => ZipState::Later,
+                Some(wanted_zips) if wanted_zips.contains(&zip.path) => ZipState::Later,
                 Some(_) => ZipState::Unwanted,
             };
-            w.settle_zips(zips.iter().map(|zip| (zip.path.clone(), state_of(zip))).collect()).await;
+            w.save_zip_states(zips.iter().map(|zip| (zip.path.clone(), state_of(zip))).collect()).await;
             let unpack_jobs: Vec<(PathBuf, PathBuf)> = zips
                 .iter()
-                .filter(|zip| wanted.as_ref().is_some_and(|paths| paths.contains(&zip.path)))
+                .filter(|zip| wanted_zips.as_ref().is_some_and(|paths| paths.contains(&zip.path)))
                 .map(|zip| (zip.path.clone(), zip.parent_folder().to_path_buf()))
                 .collect();
             if !unpack_jobs.is_empty() {
                 w.unpack_zips(unpack_jobs).await;
             }
             w.is_handling_zips.set(false);
-            w.reload();
+            w.reload_library();
         });
     }
 
-    async fn settle_zips(self: &This, states: Vec<(PathBuf, ZipState)>) {
+    async fn save_zip_states(self: &This, states: Vec<(PathBuf, ZipState)>) {
         if let Err(e) = self.writer.run(move |conn| library::save_zip_states(conn, &states)).await {
             self.show_message(&t!("error.library", error = e));
         }
@@ -273,26 +274,29 @@ impl Window {
     /// there are packs in those folders now, also if they were unpacked earlier.
     async fn unpack_zips(self: &This, unpack_jobs: Vec<(PathBuf, PathBuf)>) -> bool {
         self.zip_banner.set_revealed(false);
-        let work = move |stop: &AtomicBool, report_progress: &(dyn Fn(Progress) + Sync)| {
+        let work = move |should_stop: &AtomicBool, report_progress: &(dyn Fn(Progress) + Sync)| {
             let progress = |zip: &Path, fraction: f64| {
                 report_progress((t!("zip.unpacking", name = fsx::name_of(zip)), fraction))
             };
-            zips::unpack_all(&unpack_jobs, stop, &progress)
+            zips::unpack_all(&unpack_jobs, should_stop, &progress)
         };
-        let Some(unpacked) = self.run_in_background(work).await else {
+        let Some(unpack_result) = self.run_in_background(work).await else {
             // (If the user closed the window, some packs may have been unpacked.)
             return self.is_closing.get();
         };
-        let count = unpacked.unpacked.len();
+        let count = unpack_result.unpacked.len();
         if count > 0 {
-            self.settle_zips(unpacked.unpacked.into_iter().map(|zip| (zip, ZipState::Done)).collect()).await;
+            self.save_zip_states(
+                unpack_result.unpacked.into_iter().map(|zip| (zip, ZipState::Unpacked)).collect(),
+            )
+            .await;
             self.scanner.send(ScannerCommand::Scan);
             self.show_message(&tn!("zip.done", count));
         }
         let failed: Vec<(String, String)> =
-            unpacked.failed.iter().map(|(zip, e)| (fsx::name_of(zip), e.to_string())).collect();
+            unpack_result.failed.iter().map(|(zip, e)| (fsx::name_of(zip), e.to_string())).collect();
         self.report_failures(&t!("zip.done_heading"), &failed);
-        count > 0 || unpacked.failed.iter().any(|(_, e)| matches!(e, zips::Error::AlreadyUnpacked(..)))
+        count > 0 || unpack_result.failed.iter().any(|(_, e)| matches!(e, zips::Error::AlreadyUnpacked(..)))
     }
 
     pub(super) fn export_open_collection(self: &This) {
@@ -300,65 +304,65 @@ impl Window {
         if self.report_if_busy() {
             return;
         }
-        let sounds = self.open_sounds();
+        let sounds = self.sounds_in_open_collection();
         if sounds.is_empty() {
             return self.show_message(&t!("export.nothing"));
         }
         let w = self.clone();
         glib::spawn_future_local(async move {
             let sampler = collection.sampler;
-            let folder = export_folder(sampler).await;
+            let suggested_folder = suggested_export_folder(sampler).await;
             // (The user may have asked for the export twice while the folder was being looked for.)
             if w.window.visible_dialog().is_some() {
                 return;
             }
-            let options = dialogs::ExportQuestion {
+            let question = dialogs::ExportQuestion {
                 name: &collection.name,
                 sound_count: sounds.len(),
                 sampler,
-                start_folder: folder.clone(),
-                channels: settings::export_channels(),
-                pattern: sampler.project_template(collection.kind),
-                library: &w.db_path,
+                start_folder: suggested_folder.clone(),
+                channels: settings::export_channel_mode(),
+                template: sampler.project_template(collection.kind),
+                library_path: &w.db_path,
             };
-            let Some((target_folder, channels)) = dialogs::ask_export(&w.window, options).await else {
+            let Some((target_folder, channels)) = dialogs::ask_export(&w.window, question).await else {
                 return;
             };
             // (The suggested folder isn't saved as the user's choice: next time the sampler's card may be in the
             // computer, and is then suggested.)
-            if target_folder != folder {
+            if target_folder != suggested_folder {
                 settings::set_export_folder(sampler, &target_folder);
             }
-            settings::set_export_channels(channels);
-            let (name, library) = (collection.name.clone(), w.db_path.clone());
-            let make_place = move || {
-                export::Destination::create(&target_folder, &name, collection.kind, sampler, &library)
+            settings::set_export_channel_mode(channels);
+            let (name, db_path) = (collection.name.clone(), w.db_path.clone());
+            let create_destination = move || {
+                export::Destination::create(&target_folder, &name, collection.kind, sampler, &db_path)
             };
-            let place = match gio::spawn_blocking(make_place).await {
-                Ok(Ok(place)) => place,
+            let destination = match gio::spawn_blocking(create_destination).await {
+                Ok(Ok(destination)) => destination,
                 Ok(Err(e)) => return w.show_message(&t!("error.file", name = collection.name, error = e)),
                 Err(_) => return,
             };
-            let folder = place.folder.clone();
+            let folder = destination.folder.clone();
             // An export inside a library folder is left out of the library, for its sounds are there already. That is
             // done before any file is written, so that the scanner doesn't find them.
             let roots = library::roots(&w.conn).unwrap_or_default();
-            let left_out = export::path_in_library(&folder, &roots);
-            if let Some(folder) = &left_out {
+            let left_out_folder = export::path_in_library(&folder, &roots);
+            if let Some(folder) = &left_out_folder {
                 w.scanner.send(ScannerCommand::LeaveOut(folder.clone()));
             }
-            let work = move |stop: &AtomicBool, report_progress: &(dyn Fn(Progress) + Sync)| {
+            let work = move |should_stop: &AtomicBool, report_progress: &(dyn Fn(Progress) + Sync)| {
                 let text = t!("export.working", name = collection.name);
                 let mut progress = |done_count: usize, total_count: usize| {
                     report_progress((text.clone(), done_count as f64 / total_count.max(1) as f64))
                 };
-                export::export_sounds(&sounds, place, channels, stop, &mut progress)
+                export::export_sounds(&sounds, destination, channels, should_stop, &mut progress)
             };
             let exported = w.run_in_background(work).await;
             if exported.as_ref().is_none_or(|exported| exported.sound_count == 0) {
                 // (Only if it is empty: it can have sounds, if the window was closed meanwhile.)
                 let _ = std::fs::remove_dir(&folder);
-                if let Some(folder) = left_out.filter(|_| !folder.exists()) {
+                if let Some(folder) = left_out_folder.filter(|_| !folder.exists()) {
                     w.scanner.send(ScannerCommand::TakeBackIn(folder));
                 }
             }
@@ -368,7 +372,7 @@ impl Window {
     }
 
     /// The sounds of the open kit or pack, each with its number.
-    fn open_sounds(&self) -> Vec<(i64, PathBuf)> {
+    fn sounds_in_open_collection(&self) -> Vec<(i64, PathBuf)> {
         self.panel.collection_items.borrow().iter().map(|item| (item.position, item.path.clone())).collect()
     }
 
@@ -376,7 +380,7 @@ impl Window {
     pub(super) fn send_open_collection(self: &This) {
         let Some(collection) = self.panel.open_collection.borrow().clone() else { return };
         let Some(link) = collection.sampler.connection() else { return };
-        let sounds = self.open_sounds();
+        let sounds = self.sounds_in_open_collection();
         if self.report_if_busy() || sounds.is_empty() {
             return;
         }
@@ -384,7 +388,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let sampler = collection.sampler;
             // (The program that sends may need the sampler's MIDI port for itself, so Digistiph lets go of it.)
-            let _pause = w.midi.get().map(|midi| midi.pause());
+            let _pause = w.midi.get().map(|midi| midi.pause_listening());
             let check = move || sampler.connection().map_or(Ok(()), |link| link.check_connected());
             if let Ok(Err(e)) = gio::spawn_blocking(check).await {
                 return w.show_message(&e.to_string());
@@ -393,7 +397,7 @@ impl Window {
             if w.window.visible_dialog().is_some() {
                 return;
             }
-            let channels = settings::export_channels();
+            let channels = settings::export_channel_mode();
             let Some(channels) = dialogs::ask_send(
                 &w.window,
                 &collection.name,
@@ -406,18 +410,18 @@ impl Window {
             else {
                 return;
             };
-            settings::set_export_channels(channels);
+            settings::set_export_channel_mode(channels);
             let name = collection.name.clone();
-            let work = move |stop: &AtomicBool,
+            let work = move |should_stop: &AtomicBool,
                              report_progress: &(dyn Fn(Progress) + Sync)|
-                  -> Option<Result<SendResult, Fault>> {
+                  -> Option<Result<SendResult, AnyError>> {
                 let text = t!("send.working", name = name, sampler = sampler.name());
                 let mut progress = |done_count: usize, total_count: usize| {
                     report_progress((text.clone(), done_count as f64 / total_count.max(1) as f64))
                 };
                 let cache_folder = glib::user_cache_dir().join("digistiph");
                 let link = sampler.connection()?;
-                Some(link.send_sounds(&sounds, &name, channels, &cache_folder, stop, &mut progress))
+                Some(link.send_sounds(&sounds, &name, channels, &cache_folder, should_stop, &mut progress))
             };
             match w.run_in_background(work).await.flatten() {
                 Some(Ok(sent)) => w.report_sent(&sent, sampler),
@@ -477,7 +481,7 @@ impl Window {
         gtk::FileLauncher::new(Some(&gio::File::for_path(folder))).launch(
             Some(&self.window),
             gio::Cancellable::NONE,
-            self.tell_if_not_opened(),
+            self.open_failure_handler(),
         );
     }
 }

@@ -71,7 +71,7 @@ pub async fn ask_name(
 pub struct Correction {
     /// The new instrument, type or genre, if the user changed it. `None`: go back to what Digistiph guesses. Empty:
     /// unsorted.
-    pub group_values: Vec<(Category, Option<String>)>,
+    pub category_values: Vec<(Category, Option<String>)>,
     pub machines: Vec<(i64, bool)>,
     pub tags: Vec<(String, bool)>,
 }
@@ -150,8 +150,8 @@ pub fn ask_correction(
     });
     let genre_row =
         add_choice_row(t!("group.genre"), genres.to_vec(), str::to_owned, &|sound| sound.genre.clone());
-    let new_genre = adw::EntryRow::builder().title(t!("correct.new_genre")).build();
-    sorting_section.add(&new_genre);
+    let new_genre_entry = adw::EntryRow::builder().title(t!("correct.new_genre")).build();
+    sorting_section.add(&new_genre_entry);
     page.add(&sorting_section);
 
     let mut machine_rows = vec![];
@@ -159,18 +159,18 @@ pub fn ask_correction(
         let machine_section = adw::PreferencesGroup::builder().title(t!("correct.machines")).build();
         for machine in machines {
             let (row, was_touched) =
-                switch_row(&machine.name, sounds, |sound| sound.machines.contains(&machine.id));
+                switch_row(&machine.name, sounds, |sound| sound.machine_ids.contains(&machine.id));
             machine_section.add(&row);
             machine_rows.push((machine.id, row, was_touched));
         }
         page.add(&machine_section);
     }
     let tag_section = adw::PreferencesGroup::builder().title(t!("correct.tags")).build();
-    let new_tag = adw::EntryRow::builder().title(t!("correct.new_tag")).build();
-    tag_section.add(&new_tag);
+    let new_tag_entry = adw::EntryRow::builder().title(t!("correct.new_tag")).build();
+    tag_section.add(&new_tag_entry);
     let mut tag_rows = vec![];
     for tag in tags {
-        let (row, was_touched) = switch_row(&tag.name, sounds, |sound| sound.tags.contains(&tag.id));
+        let (row, was_touched) = switch_row(&tag.name, sounds, |sound| sound.tag_ids.contains(&tag.id));
         tag_section.add(&row);
         tag_rows.push((tag.name.clone(), row, was_touched));
     }
@@ -178,21 +178,21 @@ pub fn ask_correction(
 
     let on_save = Cell::new(Some(on_save));
     let weak_dialog = dialog.downgrade();
-    let (genre_entry, tag_entry) = (new_genre.clone(), new_tag.clone());
+    let (genre_entry, tag_entry) = (new_genre_entry.clone(), new_tag_entry.clone());
     save_button.connect_clicked(move |_| {
         let mut correction = Correction::default();
-        for (group, (row, values)) in [
+        for (category, (row, values)) in [
             (Category::Instrument, &instrument_row),
             (Category::Kind, &kind_row),
             (Category::Genre, &genre_row),
         ] {
             let chosen_value = values.get(row.selected() as usize).cloned().flatten();
-            correction.group_values.extend(chosen_value.map(|value| (group, value)));
+            correction.category_values.extend(chosen_value.map(|value| (category, value)));
         }
         let typed_genre = genre_entry.text().trim().to_owned();
         if !typed_genre.is_empty() {
-            correction.group_values.retain(|(group, _)| *group != Category::Genre);
-            correction.group_values.push((Category::Genre, Some(typed_genre)));
+            correction.category_values.retain(|(category, _)| *category != Category::Genre);
+            correction.category_values.push((Category::Genre, Some(typed_genre)));
         }
         correction.machines = machine_rows
             .iter()
@@ -215,11 +215,11 @@ pub fn ask_correction(
             on_save(correction);
         }
     });
-    for entry in [&new_genre, &new_tag] {
+    for entry in [&new_genre_entry, &new_tag_entry] {
         // (A weak reference, because the button's handler already holds the entries: otherwise none of them would be freed.)
-        let save = save_button.downgrade();
+        let weak_button = save_button.downgrade();
         entry.connect_entry_activated(move |_| {
-            if let Some(save) = save.upgrade() {
+            if let Some(save) = weak_button.upgrade() {
                 save.emit_clicked();
             }
         });
@@ -232,7 +232,7 @@ pub fn ask_correction(
 #[derive(Clone, Debug)]
 pub struct MachineAnswer {
     pub name: String,
-    pub words: Vec<String>,
+    pub spellings: Vec<String>,
     pub included: Vec<i64>,
     pub excluded: Vec<i64>,
 }
@@ -241,14 +241,14 @@ pub struct MachineAnswer {
 pub struct CurrentMachine {
     pub id: i64,
     pub name: String,
-    pub words: Vec<String>,
+    pub spellings: Vec<String>,
     /// The sounds that the user said aren't from it.
     pub excluded: HashSet<i64>,
 }
 
 /// The name and the other spellings, which the user has written with commas between. Each is there once.
-fn split_words(name: &str, other_words: &str) -> Vec<String> {
-    let all_words = std::iter::once(name).chain(other_words.split(','));
+fn parse_spellings(name: &str, other_spellings: &str) -> Vec<String> {
+    let all_words = std::iter::once(name).chain(other_spellings.split(','));
     let mut unique_words: Vec<String> = vec![];
     for word in all_words.map(str::trim).filter(|word| !word.is_empty()) {
         if !unique_words.iter().any(|unique_word| unique_word.eq_ignore_ascii_case(word)) {
@@ -285,7 +285,7 @@ pub fn ask_machine(
     if let Some(machine) = &current_machine {
         name_entry.set_text(&machine.name);
         let other_words: Vec<&str> =
-            machine.words.iter().filter(|word| **word != machine.name).map(String::as_str).collect();
+            machine.spellings.iter().filter(|word| **word != machine.name).map(String::as_str).collect();
         words_entry.set_text(&other_words.join(", "));
         let delete_section = adw::PreferencesGroup::new();
         let delete_row = adw::ButtonRow::builder().title(t!("common.delete")).build();
@@ -322,7 +322,7 @@ pub fn ask_machine(
             };
             let typed_name = name_entry.text().trim().to_owned();
             let (is_name_free, words) =
-                (!is_name_taken(&typed_name), split_words(&typed_name, &words_entry.text()));
+                (!is_name_taken(&typed_name), parse_spellings(&typed_name, &words_entry.text()));
             latest_search.set(latest_search.get() + 1);
             let (this_search, latest_search, search_input) =
                 (latest_search.get(), latest_search.clone(), search_input.clone());
@@ -341,8 +341,10 @@ pub fn ask_machine(
                 for row in found_places.borrow_mut().drain(..).filter_map(|(_, row)| row) {
                     places_section.remove(&row);
                 }
-                let count: usize =
-                    new_places.iter().map(|place| place.sounds.len() + place.excluded_sounds.len()).sum();
+                let count: usize = new_places
+                    .iter()
+                    .map(|place| place.sound_ids.len() + place.excluded_sound_ids.len())
+                    .sum();
                 places_section.set_title(&if is_name_free {
                     tn!("machine.found", count)
                 } else {
@@ -395,12 +397,12 @@ pub fn ask_machine(
         let (mut included, mut excluded) = (vec![], vec![]);
         for (place, row) in found_places.borrow().iter() {
             let is_on = row.as_ref().map_or(place.has_machine_sounds, |row| row.is_active());
-            if is_on { &mut included } else { &mut excluded }.extend(&place.sounds);
-            excluded.extend(&place.excluded_sounds);
+            if is_on { &mut included } else { &mut excluded }.extend(&place.sound_ids);
+            excluded.extend(&place.excluded_sound_ids);
         }
         let name = name_entry_to_read.text().trim().to_owned();
         let answer = MachineAnswer {
-            words: split_words(&name, &words_entry_to_read.text()),
+            spellings: parse_spellings(&name, &words_entry_to_read.text()),
             name,
             included,
             excluded,
@@ -428,7 +430,7 @@ fn is_place_on(place: &MachinePlace, answers: &PlaceAnswers) -> bool {
 fn place_row(place: &MachinePlace, answers: &Rc<PlaceAnswers>) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(glib::markup_escape_text(&place.name))
-        .subtitle(tn!("count.sounds", place.sounds.len() + place.excluded_sounds.len()))
+        .subtitle(tn!("count.sounds", place.sound_ids.len() + place.excluded_sound_ids.len()))
         .active(is_place_on(place, answers))
         .build();
     let (answers, place_name) = (answers.clone(), place.name.clone());
@@ -527,7 +529,7 @@ pub fn show_folders(
     let button = ui::row_button("folder-open-symbolic", &label);
     let on_click = closing_with(FolderAction::ChangePackFolder);
     button.connect_clicked(move |_| on_click());
-    ui::add_pressed_button(&row, &button);
+    ui::add_button_pressed_by_row(&row, &button);
     pack_section.add(&row);
     page.add(&pack_section);
     dialog.present(Some(parent));
@@ -577,8 +579,8 @@ pub struct ExportQuestion<'a> {
     pub channels: ChannelMode,
     /// The file from the user's own sampler that a project is made from, if the sampler needs one. Digistiph keeps a copy
     /// beside the library.
-    pub pattern: Option<ProjectTemplate>,
-    pub library: &'a Path,
+    pub template: Option<ProjectTemplate>,
+    pub library_path: &'a Path,
 }
 
 /// A dialog to choose files in. It only shows those with this ending. `type_name`: what the user sees such files called.
@@ -591,25 +593,25 @@ pub fn file_chooser(title: &str, type_name: &str, ending: &str) -> gtk::FileDial
 }
 
 /// A row where the user chooses the file that projects are made from. `dialog`: the one that the row is in.
-fn pattern_row(
+fn template_row(
     window: &adw::ApplicationWindow,
     dialog: &adw::AlertDialog,
-    pattern: ProjectTemplate,
-    library: &Path,
+    template: ProjectTemplate,
+    library_path: &Path,
 ) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(&pattern.title).build();
+    let row = adw::ActionRow::builder().title(&template.title).build();
     let set_status = |row: &adw::ActionRow, text: &str| row.set_subtitle(&glib::markup_escape_text(text));
-    let has_copy = pattern.copy_path(library).is_file();
-    set_status(&row, if has_copy { &pattern.chosen_text } else { &pattern.missing_text });
-    let button = ui::row_button("document-open-symbolic", &pattern.choose_text);
-    ui::add_pressed_button(&row, &button);
+    let has_copy = template.copy_path(library_path).is_file();
+    set_status(&row, if has_copy { &template.chosen_text } else { &template.missing_text });
+    let button = ui::row_button("document-open-symbolic", &template.choose_text);
+    ui::add_button_pressed_by_row(&row, &button);
     let (window, weak_dialog, weak_row) = (window.clone(), dialog.downgrade(), row.downgrade());
-    let (pattern, library) = (Arc::new(pattern), library.to_path_buf());
+    let (template, library_path) = (Arc::new(template), library_path.to_path_buf());
     button.connect_clicked(move |_| {
         let (window, weak_dialog, weak_row) = (window.clone(), weak_dialog.clone(), weak_row.clone());
-        let (pattern, library) = (pattern.clone(), library.clone());
+        let (template, library_path) = (template.clone(), library_path.clone());
         glib::spawn_future_local(async move {
-            let chooser = file_chooser(&pattern.choose_text, &pattern.title, pattern.file_ending);
+            let chooser = file_chooser(&template.choose_text, &template.title, template.file_ending);
             let Some(chosen_file) =
                 chooser.open_future(Some(&window)).await.ok().and_then(|file| file.path())
             else {
@@ -620,15 +622,16 @@ fn pattern_row(
                 weak_dialog.upgrade().inspect(|dialog| dialog.set_response_enabled("yes", is_on))
             };
             set_can_export(false);
-            let (pattern_copy, library_copy) = (pattern.clone(), library.clone());
+            let (template_to_save, library_path_to_use) = (template.clone(), library_path.clone());
             let result =
-                gio::spawn_blocking(move || pattern_copy.save_copy(&chosen_file, &library_copy)).await;
+                gio::spawn_blocking(move || template_to_save.save_copy(&chosen_file, &library_path_to_use))
+                    .await;
             set_can_export(true);
             let (Ok(result), Some(row)) = (result, weak_row.upgrade()) else { return };
             match result {
-                Ok(()) => set_status(&row, &pattern.chosen_text),
-                Err(e) if pattern.copy_path(&library).is_file() => {
-                    set_status(&row, &t!("export.pattern_stays", error = e));
+                Ok(()) => set_status(&row, &template.chosen_text),
+                Err(e) if template.copy_path(&library_path).is_file() => {
+                    set_status(&row, &t!("export.template_stays", error = e));
                 }
                 Err(e) => set_status(&row, &e.to_string()),
             }
@@ -648,8 +651,8 @@ pub async fn ask_export(
         sampler,
         start_folder: folder,
         channels,
-        pattern,
-        library,
+        template,
+        library_path: library,
     } = question;
     let folder = Rc::new(RefCell::new(folder));
     let (list, channels_row) = channels_list(channels);
@@ -659,7 +662,7 @@ pub async fn ask_export(
         .build();
     let label = t!("export.choose");
     let choose_button = ui::row_button("folder-open-symbolic", &label);
-    ui::add_pressed_button(&folder_row, &choose_button);
+    ui::add_button_pressed_by_row(&folder_row, &choose_button);
     list.append(&folder_row);
     let (owned_window, chosen_folder, weak_folder_row) =
         (window.clone(), folder.clone(), folder_row.downgrade());
@@ -691,8 +694,8 @@ pub async fn ask_export(
         .body(body)
         .extra_child(&list)
         .build();
-    if let Some(pattern) = pattern {
-        list.append(&pattern_row(window, &dialog, pattern, library));
+    if let Some(template) = template {
+        list.append(&template_row(window, &dialog, template, library));
     }
     if !ui::ask_yes_no(&dialog, window, &t!("export.button"), false).await {
         return None;
@@ -762,7 +765,7 @@ pub async fn ask_unpack(
                 let check = make_check();
                 let subtitle = format!(
                     "{} · {}",
-                    tn!("count.sounds", zip.sounds),
+                    tn!("count.sounds", zip.sound_count),
                     format::file_size(zip.unpacked_bytes)
                 );
                 add_row(&zip.name, &subtitle, &check);
@@ -917,21 +920,21 @@ mod tests {
     fn a_place_stays_as_the_user_said() {
         let place = |is_on| MachinePlace {
             name: "Pack".into(),
-            sounds: vec![],
-            excluded_sounds: vec![],
+            sound_ids: vec![],
+            excluded_sound_ids: vec![],
             has_machine_sounds: is_on,
         };
         let answers = PlaceAnswers::default();
         assert!(is_place_on(&place(true), &answers) && !is_place_on(&place(false), &answers));
-        for said in [true, false] {
-            answers.borrow_mut().insert("Pack".into(), said);
-            assert_eq!([true, false].map(|is_on| is_place_on(&place(is_on), &answers)), [said, said]);
+        for answer in [true, false] {
+            answers.borrow_mut().insert("Pack".into(), answer);
+            assert_eq!([true, false].map(|is_on| is_place_on(&place(is_on), &answers)), [answer, answer]);
         }
     }
 
     #[test]
     fn a_machines_words_are_split_and_each_kept_once() {
-        assert_eq!(split_words("TR-909", "909, tr-909 ,, TR909"), ["TR-909", "909", "TR909"]);
-        assert!(split_words(" ", ",").is_empty());
+        assert_eq!(parse_spellings("TR-909", "909, tr-909 ,, TR909"), ["TR-909", "909", "TR909"]);
+        assert!(parse_spellings(" ", ",").is_empty());
     }
 }

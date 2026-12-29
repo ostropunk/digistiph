@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use crate::audio::ChannelMode;
 use crate::library::{self, Collection, CollectionKind, backup};
-use crate::samplers::{Fault, Sampler};
+use crate::samplers::{AnyError, Sampler};
 use crate::{export, lang, settings};
 
 /// Carries out a command from the terminal. `arguments`: what was typed after the program's name.
@@ -20,19 +20,19 @@ pub fn run(arguments: &[&str]) -> ExitCode {
         ["kits"] => list_collections(&library_path),
         // (What begins with a dash is taken for an option. A folder with such a name can be given as `./--name`.)
         ["export", name, target] if !name.starts_with("--") && !target.starts_with('-') => {
-            export(&library_path, name, Path::new(target), None)
+            export_collection(&library_path, name, Path::new(target), None)
         }
-        ["export", name, target, "--for", key] | ["export", "--for", key, name, target]
+        ["export", name, target, "--for", sampler_name] | ["export", "--for", sampler_name, name, target]
             if !name.starts_with("--") && !target.starts_with('-') =>
         {
-            let Some(sampler) = Sampler::from_saved_name(key) else { return print_usage_error() };
-            export(&library_path, name, Path::new(target), Some(sampler))
+            let Some(sampler) = Sampler::from_saved_name(sampler_name) else { return print_usage_error() };
+            export_collection(&library_path, name, Path::new(target), Some(sampler))
         }
-        ["backups"] => output(backup::list_text(&library_path)),
+        ["backups"] => success_output(backup::list_text(&library_path)),
         ["restore", name] => backup::restore(&library_path, name)
-            .map_err(Fault::from)
-            .and_then(|restored| output(restored.text())),
-        ["--help" | "-h"] => output(usage()),
+            .map_err(AnyError::from)
+            .and_then(|restored| success_output(restored.text())),
+        ["--help" | "-h"] => success_output(usage()),
         _ => return print_usage_error(),
     };
     // (Writing fails if the program that reads the output has ended, as `head` does. That doesn't matter.)
@@ -57,15 +57,15 @@ struct CommandOutput {
     failure_lines: Vec<String>,
 }
 
-type CommandResult = Result<CommandOutput, Fault>;
+type CommandResult = Result<CommandOutput, AnyError>;
 
-fn output(text: String) -> CommandResult {
+fn success_output(text: String) -> CommandResult {
     Ok(CommandOutput { text, failure_lines: vec![] })
 }
 
 fn usage() -> String {
-    let keys: Vec<_> = Sampler::all().map(|sampler| sampler.saved_name()).collect();
-    t!("command.usage", samplers = keys.join(", "))
+    let sampler_names: Vec<_> = Sampler::all().map(|sampler| sampler.saved_name()).collect();
+    t!("command.usage", samplers = sampler_names.join(", "))
 }
 
 fn print_usage_error() -> ExitCode {
@@ -74,14 +74,14 @@ fn print_usage_error() -> ExitCode {
 }
 
 /// Opens the library. None: there isn't one, and a command doesn't make one.
-fn open_if_exists(library_path: &Path) -> Result<Option<Connection>, Fault> {
+fn open_if_exists(library_path: &Path) -> Result<Option<Connection>, AnyError> {
     if !library_path.exists() && backup::list(library_path).is_empty() {
         return Ok(None);
     }
     library::open(library_path).map(Some).map_err(library_fault)
 }
 
-fn library_fault(e: rusqlite::Error) -> Fault {
+fn library_fault(e: rusqlite::Error) -> AnyError {
     t!("error.library", error = e).into()
 }
 
@@ -108,22 +108,27 @@ fn list_collections(library_path: &Path) -> CommandResult {
         )
     };
     let lines: Vec<String> = collections.iter().map(collection_line).collect();
-    output(if lines.is_empty() { t!("command.no_kits") } else { lines.join("\n") })
+    success_output(if lines.is_empty() { t!("command.no_kits") } else { lines.join("\n") })
 }
 
 /// Exports a kit or pack to a new folder in `target`. `sampler`: which one to export for; None: the kit's own.
-fn export(library_path: &Path, name: &str, target: &Path, sampler: Option<Sampler>) -> CommandResult {
-    export_as(library_path, name, target, sampler, settings::export_channels())
-}
-
-fn export_as(
+fn export_collection(
     library_path: &Path,
     name: &str,
     target: &Path,
     sampler: Option<Sampler>,
-    channels: ChannelMode,
 ) -> CommandResult {
-    let no_such_collection = || -> Fault { t!("command.no_such", name = name).into() };
+    export_collection_with_mode(library_path, name, target, sampler, settings::export_channel_mode())
+}
+
+fn export_collection_with_mode(
+    library_path: &Path,
+    name: &str,
+    target: &Path,
+    sampler: Option<Sampler>,
+    channel_mode: ChannelMode,
+) -> CommandResult {
+    let no_such_collection = || -> AnyError { t!("command.no_such", name = name).into() };
     let conn = open_if_exists(library_path)?.ok_or_else(no_such_collection)?;
     let collections = library::collections(&conn).map_err(library_fault)?;
     let collection = find_collection(&collections, name).ok_or_else(no_such_collection)?;
@@ -134,22 +139,22 @@ fn export_as(
     }
     let sampler = sampler.unwrap_or(collection.sampler);
     let target = std::path::absolute(target)?;
-    let export_place =
+    let destination =
         export::Destination::create(&target, &collection.name, collection.kind, sampler, library_path)
             .map_err(|e| t!("error.file", name = target.display(), error = e))?;
-    let is_project = export_place.is_project();
+    let is_project = destination.is_project();
     // If the new folder is within the library's folders, leave it out before anything is written in it, so that its
     // sounds don't show twice.
     let leave_out = || {
-        let left_out = export::path_in_library(&export_place.folder, &library::roots(&conn)?);
+        let left_out = export::path_in_library(&destination.folder, &library::roots(&conn)?);
         left_out.iter().try_for_each(|folder| library::leave_out_folder(&conn, folder)).map(|()| left_out)
     };
     let left_out = leave_out().map_err(|e| {
-        let _ = std::fs::remove_dir(&export_place.folder);
+        let _ = std::fs::remove_dir(&destination.folder);
         library_fault(e)
     })?;
     let exported =
-        export::export_sounds(&sounds, export_place, channels, &AtomicBool::new(false), &mut |_, _| ());
+        export::export_sounds(&sounds, destination, channel_mode, &AtomicBool::new(false), &mut |_, _| ());
     if let Some(folder) = left_out.filter(|folder| exported.sound_count == 0 && !folder.exists()) {
         library::take_folder_back_in(&conn, &folder).map_err(library_fault)?;
     }
@@ -195,7 +200,7 @@ mod tests {
 
         let export = |name: &str, target: &Path, sampler: Option<&str>| {
             let sampler = sampler.and_then(Sampler::from_saved_name);
-            export_as(&library_path, name, target, sampler, ChannelMode::AsTheyAre)
+            export_collection_with_mode(&library_path, name, target, sampler, ChannelMode::AsTheyAre)
         };
         let target = temp_dir.path().join("Out");
         assert_eq!(export("My Kit", &target, None).unwrap().failure_lines.len(), 0);

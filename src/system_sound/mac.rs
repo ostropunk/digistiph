@@ -71,7 +71,7 @@ pub struct System {
 }
 
 impl System {
-    pub fn start(on_muted: impl Fn(bool) + 'static) -> Rc<System> {
+    pub fn start(on_mute_checked: impl Fn(bool) + 'static) -> Rc<System> {
         let (change_sender, change_receiver) = async_channel::bounded(1);
         // (Makes the loop below check once at the start.)
         let _ = change_sender.try_send(());
@@ -82,7 +82,7 @@ impl System {
         glib::spawn_future_local(async move {
             while change_receiver.recv().await.is_ok() {
                 let Some(system) = weak.upgrade() else { return };
-                on_muted(system.check_muted());
+                on_mute_checked(system.check_muted());
             }
         });
         system

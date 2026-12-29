@@ -43,7 +43,7 @@ pub struct UnpackedPack {
 }
 
 /// Names of samplers and programs. A folder with such a name holds the pack's sounds once more, for that one only.
-const OTHER_SAMPLERS: &[&str] = &[
+const SAMPLER_NAMES: &[&str] = &[
     "ableton",
     "ableton live",
     "battery",
@@ -81,7 +81,7 @@ fn is_sampler_folder(name: &str) -> bool {
             && words.iter().zip(&sampler_words).all(|(word, sampler_word)| word == sampler_word)
     };
     // (Only at the beginning of the name: "Sampled Kontakt Mics" is something else.)
-    OTHER_SAMPLERS.iter().any(|sampler| begins_with(sampler))
+    SAMPLER_NAMES.iter().any(|sampler| begins_with(sampler))
 }
 
 /// A file that is to be unpacked: its index in the zip file, its path below the pack's own folder, and its size in
@@ -154,7 +154,7 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
     let is_loop_copy = |path: &[String]| {
         is_apple_loop(path) && split_ending(path).is_some_and(|(name, _)| wav_stems.contains(name))
     };
-    let wanted = files
+    let wanted_files = files
         .iter()
         .filter(|(_, path, _)| !is_loop_copy(path))
         .filter(|(_, path, size)| match (has_wav_folder, has_other_sounds) {
@@ -167,7 +167,7 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
             WantedFile { index: *index, path_in_pack: path_in_pack.iter().collect(), size: *size }
         })
         .collect();
-    (top_folder, wanted)
+    (top_folder, wanted_files)
 }
 
 /// The names of the folders in a path, and last the file's. None if the path has anything else in it, as "../x" and
@@ -184,7 +184,7 @@ fn plain_names(path: &Path) -> Option<Vec<String>> {
 }
 
 /// How many bytes are free on the disk that `dir` is on. None if the system doesn't say.
-pub fn free_room(dir: &Path) -> Option<u64> {
+pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let free_attribute = gio::FILE_ATTRIBUTE_FILESYSTEM_FREE;
     let info = gio::File::for_path(dir).query_filesystem_info(free_attribute, gio::Cancellable::NONE).ok()?;
     info.has_attribute(free_attribute).then(|| info.attribute_uint64(free_attribute))
@@ -196,11 +196,11 @@ pub struct PackContents {
     /// The name of the pack: that of the folder that holds everything in the zip file, or else the zip file's own.
     pub pack_name: String,
     pub sound_count: usize,
-    pub bytes: u64,
+    pub unpacked_bytes: u64,
     /// The first sound's path below the pack's own folder. With `first_path_in_zip`, its path in the zip file, and
     /// `first_size`, its size in bytes, it shows whether the pack has been unpacked already.
-    pub first_sound: PathBuf,
-    pub first_in_zip: PathBuf,
+    pub first_path_in_pack: PathBuf,
+    pub first_path_in_zip: PathBuf,
     pub first_size: u64,
 }
 
@@ -217,7 +217,7 @@ impl PackContents {
             path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() == self.first_size)
         };
         // (Another program unpacks the files with the same paths as in the zip file.)
-        if is_first_sound(packs_folder.join(&self.first_in_zip)) {
+        if is_first_sound(packs_folder.join(&self.first_path_in_zip)) {
             return Err(Error::AlreadyUnpacked(self.pack_name.clone()));
         }
         let zip_name = name_of_zip(zip);
@@ -227,8 +227,8 @@ impl PackContents {
             [pack_name, fallback_name].into_iter().chain(numbered_names).filter(|name| !name.is_empty())
         {
             let folder = packs_folder.join(&name);
-            if is_first_sound(folder.join(&self.first_sound))
-                || is_first_sound(folder.join(&self.first_in_zip))
+            if is_first_sound(folder.join(&self.first_path_in_pack))
+                || is_first_sound(folder.join(&self.first_path_in_zip))
             {
                 return Err(Error::AlreadyUnpacked(name));
             }
@@ -244,7 +244,7 @@ impl PackContents {
 struct OpenedZip {
     archive: ZipArchive<BufReader<File>>,
     contents: PackContents,
-    wanted: Vec<WantedFile>,
+    wanted_files: Vec<WantedFile>,
     left_out_count: usize,
 }
 
@@ -290,18 +290,18 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
     let (sound_count, paths) =
         (sounds.len(), sounds.iter().map(|(index, names, _)| (*index, names.iter().collect())).collect());
     let paths: HashMap<usize, PathBuf> = paths;
-    let (top_folder, wanted) = choose_files(sounds);
-    let first_file = wanted.first().ok_or(Error::NoSounds)?;
+    let (top_folder, wanted_files) = choose_files(sounds);
+    let first_file = wanted_files.first().ok_or(Error::NoSounds)?;
     let contents = PackContents {
         pack_name: top_folder.unwrap_or_else(|| name_of_zip(zip)),
-        sound_count: wanted.len(),
-        bytes: wanted.iter().fold(0, |sum, file| sum.saturating_add(file.size)),
-        first_sound: first_file.path_in_pack.clone(),
-        first_in_zip: paths[&first_file.index].clone(),
+        sound_count: wanted_files.len(),
+        unpacked_bytes: wanted_files.iter().fold(0, |sum, file| sum.saturating_add(file.size)),
+        first_path_in_pack: first_file.path_in_pack.clone(),
+        first_path_in_zip: paths[&first_file.index].clone(),
         first_size: first_file.size,
     };
-    let left_out = sound_count - wanted.len();
-    Ok(OpenedZip { archive, contents, wanted, left_out_count: left_out })
+    let left_out_count = sound_count - wanted_files.len();
+    Ok(OpenedZip { archive, contents, wanted_files, left_out_count })
 }
 
 /// Looks into a zip file without unpacking anything.
@@ -357,7 +357,7 @@ impl RoomReservations {
         let mut reserved_by_disk = lock(&self.0);
         let reserved = reserved_by_disk.entry(disk).or_default();
         let needed = reserved.saturating_add(bytes);
-        if free_room(dir).is_some_and(|free| !(Room { needed, free }).is_enough()) {
+        if free_disk_bytes(dir).is_some_and(|free| !(Room { needed, free }).is_enough()) {
             return Err(Error::NoRoom(bytes));
         }
         *reserved = needed;
@@ -382,16 +382,16 @@ pub fn unpack(
     should_stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<UnpackedPack, Error> {
-    let OpenedZip { mut archive, contents, wanted, left_out_count: left_out } = open_zip(zip)?;
-    let total_bytes = contents.bytes;
+    let OpenedZip { mut archive, contents, wanted_files, left_out_count } = open_zip(zip)?;
+    let total_bytes = contents.unpacked_bytes;
     contents.free_folder_name(zip, packs_folder)?;
     fsx::make_folder(packs_folder)?;
     let _reservation = reservations.reserve(packs_folder, total_bytes)?;
 
     let unfinished = fsx::Unfinished::in_folder(packs_folder)?;
-    let (mut done_bytes, mut sounds) = (0, 0);
+    let (mut done_bytes, mut sound_count) = (0, 0);
     let mut buffer = vec![0; 256 * 1024];
-    for wanted_file in &wanted {
+    for wanted_file in &wanted_files {
         let target = unfinished.path().join(&wanted_file.path_in_pack);
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir)?;
@@ -403,7 +403,7 @@ pub fn unpack(
             Err(e) => return Err(e.into()),
         };
         let entry = archive.by_index(wanted_file.index)?;
-        let modified = entry.last_modified().and_then(modified_time);
+        let modified = entry.last_modified().and_then(time_from_zip_date);
         let mut entry_reader = entry.take(wanted_file.size);
         loop {
             if should_stop.load(Ordering::Relaxed) {
@@ -424,7 +424,7 @@ pub fn unpack(
         if let Some(time) = modified {
             let _ = out_file.set_modified(time);
         }
-        sounds += 1;
+        sound_count += 1;
     }
     // (Another pack may have taken the name meanwhile: then another name is tried.)
     let folder = loop {
@@ -435,7 +435,7 @@ pub fn unpack(
             Err(e) => return Err(e.into()),
         }
     };
-    Ok(UnpackedPack { folder, sound_count: sounds, left_out_count: left_out })
+    Ok(UnpackedPack { folder, sound_count, left_out_count })
 }
 
 /// The zip files that were unpacked, and those that failed.
@@ -469,7 +469,8 @@ pub fn unpack_all(
                     (own_size * done_bytes as f64 / total_bytes.max(1) as f64) as u64,
                     Ordering::Relaxed,
                 );
-                let so_far: u64 = done_by_zip.iter().map(|done| done.load(Ordering::Relaxed)).sum();
+                let so_far: u64 =
+                    done_by_zip.iter().map(|done_bytes| done_bytes.load(Ordering::Relaxed)).sum();
                 progress(zip, (so_far as f64 / total_size).min(1.0));
             };
             report_progress(0, 1);
@@ -495,7 +496,7 @@ pub fn unpack_all(
 }
 
 /// When a file in a zip file was changed last. Zip files don't say in which time zone, so it is taken as UTC.
-fn modified_time(zip_date: zip::DateTime) -> Option<std::time::SystemTime> {
+fn time_from_zip_date(zip_date: zip::DateTime) -> Option<std::time::SystemTime> {
     let to_i32 = i32::from;
     let (hour, minute, second) =
         (to_i32(zip_date.hour().into()), to_i32(zip_date.minute().into()), f64::from(zip_date.second()));
@@ -586,7 +587,7 @@ mod tests {
     #[test]
     fn room_is_promised_once() {
         let temp_dir = TempDir::new("zips-room");
-        let Some(free) = free_room(temp_dir.path()) else { return };
+        let Some(free) = free_disk_bytes(temp_dir.path()) else { return };
         let (reservations, half_of_free) = (RoomReservations::default(), free / 2);
         let first_reservation = reservations.reserve(temp_dir.path(), half_of_free).unwrap();
         assert!(matches!(reservations.reserve(temp_dir.path(), half_of_free), Err(Error::NoRoom(_))));
@@ -615,7 +616,7 @@ mod tests {
         }
         std::fs::write(path_of("broken.zip"), b"x").unwrap();
         let contents = read_contents(&path_of("0.zip")).unwrap();
-        assert_eq!((contents.pack_name.as_str(), contents.sound_count, contents.bytes), ("0", 2, 3));
+        assert_eq!((contents.pack_name.as_str(), contents.sound_count, contents.unpacked_bytes), ("0", 2, 3));
         assert!(read_contents(&path_of("broken.zip")).is_err());
         let names = ["0.zip", "broken.zip", "1.zip", "2.zip", "3.zip", "4.zip"];
         let zips: Vec<_> = names.iter().map(|name| (path_of(name), temp_dir.path().join("Packs"))).collect();
@@ -762,7 +763,7 @@ mod tests {
     #[test]
     fn zip_dates_are_taken_as_utc() {
         let time_of = |year, month, day| {
-            modified_time(zip::DateTime::from_date_and_time(year, month, day, 1, 2, 4).unwrap()).unwrap()
+            time_from_zip_date(zip::DateTime::from_date_and_time(year, month, day, 1, 2, 4).unwrap()).unwrap()
         };
         let unix_secs =
             |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();

@@ -9,7 +9,7 @@ use gtk::glib;
 
 use crate::system_sound::SystemSound;
 use crate::ui;
-use digistiph_core::audio::{Outline, narrow_outline};
+use digistiph_core::audio::{Outline, resize_outline};
 use digistiph_core::player::{Event, KeyPress, Player};
 use digistiph_core::{format, fsx, settings};
 
@@ -43,21 +43,22 @@ pub struct PlayBar {
 
 impl PlayBar {
     pub fn new() -> Rc<PlayBar> {
-        let (player, events) = Player::start(settings::volume(), settings::is_muted(), settings::repeats());
+        let (player, events) =
+            Player::start(settings::volume(), settings::is_muted(), settings::is_repeating());
         let play_button = gtk::Button::builder()
             .icon_name("media-playback-start-symbolic")
             .sensitive(false)
             .focus_on_click(false)
             .css_classes(["circular"])
             .build();
-        ui::set_label(&play_button, &t!("player.play"));
+        ui::set_tooltip_and_label(&play_button, &t!("player.play"));
         let repeat_button = gtk::ToggleButton::builder()
             .icon_name("media-playlist-repeat-symbolic")
             .action_name("win.repeat")
             .focus_on_click(false)
             .css_classes(["flat"])
             .build();
-        ui::set_label(&repeat_button, &t!("player.repeat"));
+        ui::set_tooltip_and_label(&repeat_button, &t!("player.repeat"));
         let waveform = gtk::DrawingArea::builder()
             .hexpand(true)
             .height_request(68)
@@ -75,7 +76,7 @@ impl PlayBar {
         let volume_slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
         volume_slider.set_width_request(110);
         volume_slider.set_value(settings::volume());
-        ui::set_label(&volume_slider, &t!("player.volume"));
+        ui::set_tooltip_and_label(&volume_slider, &t!("player.volume"));
 
         let text_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         text_line.append(&name_label);
@@ -102,7 +103,7 @@ impl PlayBar {
             .visible(false)
             .css_classes(["flat"])
             .build();
-        ui::set_label(&midi_button, &t!("midi.title"));
+        ui::set_tooltip_and_label(&midi_button, &t!("midi.title"));
         widget.append(&midi_button);
         widget.append(&middle);
         let mute_button = gtk::Button::builder()
@@ -121,19 +122,20 @@ impl PlayBar {
             .max_width_chars(14)
             .css_classes(["caption"])
             .build();
-        let add_line = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
-        add_line.append(&gtk::Image::from_icon_name("list-add-symbolic"));
-        add_line.append(&gtk::Label::builder().label(t!("player.add")).css_classes(["title-4"]).build());
-        let add_content = gtk::Box::builder()
+        let add_button_line = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
+        add_button_line.append(&gtk::Image::from_icon_name("list-add-symbolic"));
+        add_button_line
+            .append(&gtk::Label::builder().label(t!("player.add")).css_classes(["title-4"]).build());
+        let add_button_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .valign(gtk::Align::Center)
             .margin_start(6)
             .margin_end(6)
             .build();
-        add_content.append(&add_line);
-        add_content.append(&add_target_label);
+        add_button_content.append(&add_button_line);
+        add_button_content.append(&add_target_label);
         let add_button = gtk::Button::builder()
-            .child(&add_content)
+            .child(&add_button_content)
             .action_name("win.add-heard")
             .width_request(130)
             .height_request(64)
@@ -201,7 +203,7 @@ impl PlayBar {
             let Some(bar) = weak.upgrade() else { return };
             let position = x / f64::from(bar.waveform.width().max(1));
             if !bar.current_path().is_some_and(|path| bar.player.seek(&path, position)) {
-                bar.play_current(position);
+                bar.play_current_sound(position);
             }
         });
         bar.waveform.add_controller(click);
@@ -286,7 +288,7 @@ impl PlayBar {
         } else {
             t!("player.mute")
         };
-        ui::set_label(&self.mute_button, &label);
+        ui::set_tooltip_and_label(&self.mute_button, &label);
         // (While nothing can be heard, the loudspeaker is marked and the slider is faint.)
         ui::mark_chosen(&self.mute_button, is_silent);
         self.volume_slider.set_opacity(if is_silent { 0.4 } else { 1.0 });
@@ -309,7 +311,7 @@ impl PlayBar {
             None => (t!("player.add_to_any"), t!("player.add_to_which")),
         };
         self.add_target_label.set_text(&short);
-        ui::set_label(&self.add_button, &long);
+        ui::set_tooltip_and_label(&self.add_button, &long);
     }
 
     fn report_error(&self, text: String) {
@@ -326,7 +328,7 @@ impl PlayBar {
             ("media-playback-start-symbolic", t!("player.play"))
         };
         self.play_button.set_icon_name(icon);
-        ui::set_label(&self.play_button, &label);
+        ui::set_tooltip_and_label(&self.play_button, &label);
         self.waveform.queue_draw();
     }
 
@@ -336,9 +338,9 @@ impl PlayBar {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.waveform.add_tick_callback(move |wave, _| {
+        self.waveform.add_tick_callback(move |waveform, _| {
             let Some(bar) = weak.upgrade() else { return glib::ControlFlow::Break };
-            wave.queue_draw();
+            waveform.queue_draw();
             if bar.is_playing.get()
                 && (bar.is_reading.get() || bar.player.is_key_waiting() || bar.position().is_some())
             {
@@ -350,7 +352,7 @@ impl PlayBar {
         });
     }
 
-    fn set_current(&self, path: &Path) {
+    fn set_current_sound(&self, path: &Path) {
         if self.current_path.borrow().as_deref() != Some(path) {
             self.outlines.borrow_mut().clear();
             self.time_label.set_text("");
@@ -366,7 +368,7 @@ impl PlayBar {
     }
 
     fn play_from(self: &Rc<Self>, path: &Path, position: f64) {
-        self.set_current(path);
+        self.set_current_sound(path);
         self.player.play(path, position);
         self.set_playing(true);
         self.redraw_while_playing();
@@ -374,7 +376,7 @@ impl PlayBar {
 
     /// Shows a sound without playing it.
     pub fn show_without_playing(&self, path: &Path) {
-        self.set_current(path);
+        self.set_current_sound(path);
         self.player.stop();
         self.player.read_outline(path);
         self.set_playing(false);
@@ -382,8 +384,8 @@ impl PlayBar {
 
     /// Reads the sounds that the keys play in advance, so that they are heard at once. `kit_paths`: the sounds of the
     /// open kit. `group_paths`: the notes of the chosen group.
-    pub fn load_key_sounds(&self, kit: Vec<PathBuf>, instrument: Vec<PathBuf>) {
-        self.player.preload(kit, instrument);
+    pub fn load_key_sounds(&self, kit_paths: Vec<PathBuf>, group_paths: Vec<PathBuf>) {
+        self.player.preload(kit_paths, group_paths);
     }
 
     /// Plays this sound for a key that was pressed, along with the sounds of other keys that are down.
@@ -392,7 +394,7 @@ impl PlayBar {
         let is_read = self.player.press_key(path, key);
         // (The outlines may be missing because the sound was stopped before it had been read. Then it is read again.)
         if !is_same || !is_read || self.outlines.borrow().is_empty() && !self.is_reading.get() {
-            self.set_current(path);
+            self.set_current_sound(path);
             self.player.read_outline(path);
         }
         self.set_playing(true);
@@ -404,10 +406,10 @@ impl PlayBar {
     }
 
     pub fn play_from_start(self: &Rc<Self>) {
-        self.play_current(0.0);
+        self.play_current_sound(0.0);
     }
 
-    fn play_current(self: &Rc<Self>, position: f64) {
+    fn play_current_sound(self: &Rc<Self>, position: f64) {
         let current_path = self.current_path.borrow().clone();
         if let Some(path) = current_path {
             self.play_from(&path, position);
@@ -424,8 +426,8 @@ impl PlayBar {
         }
     }
 
-    pub fn set_repeats(&self, is_on: bool) {
-        self.player.set_repeats(is_on);
+    pub fn set_repeating(&self, is_on: bool) {
+        self.player.set_repeating(is_on);
     }
 
     fn draw(&self, area: &gtk::DrawingArea, context: &gtk::cairo::Context, width: f64, height: f64) {
@@ -451,18 +453,19 @@ impl PlayBar {
             context.rectangle(0.0, middle - 0.5, width, 1.0);
             let _ = context.fill();
             let outline = outlines.get(lane_index).map_or(&[][..], |channel_outline| &channel_outline[..]);
-            let bars: Vec<(f64, f64, f64)> = narrow_outline(outline, width as usize)
+            let columns: Vec<(f64, f64, f64)> = resize_outline(outline, width as usize)
                 .enumerate()
-                .map(|(x, (lo, hi))| {
-                    (x as f64, f64::from(hi) * lane_height / 2.0, f64::from(-lo) * lane_height / 2.0)
+                .map(|(x, (lowest, highest))| {
+                    (x as f64, f64::from(highest) * lane_height / 2.0, f64::from(-lowest) * lane_height / 2.0)
                 })
                 .collect();
             // What has been played is drawn fully, the rest fainter.
-            let played_count = position
-                .map_or(bars.len(), |played_part| bars.partition_point(|(x, ..)| *x <= played_part * width));
-            for (part_bars, alpha) in [(&bars[..played_count], 0.85), (&bars[played_count..], 0.4)] {
+            let played_count = position.map_or(columns.len(), |played_part| {
+                columns.partition_point(|(x, ..)| *x <= played_part * width)
+            });
+            for (part_columns, alpha) in [(&columns[..played_count], 0.85), (&columns[played_count..], 0.4)] {
                 set_alpha(alpha);
-                for (x, up, down) in part_bars {
+                for (x, up, down) in part_columns {
                     context.rectangle(*x, middle - up, 1.0, (up + down).max(1.0));
                 }
                 let _ = context.fill();

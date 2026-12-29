@@ -301,7 +301,7 @@ folder_most = "Mappen har {count} ljud; kitet har de första 16"
 pack_empty = "Välj ljud och tryck på Retur för att lägga till dem"
 
 [export]
-pattern_stays = "{error}. Digistiph använder fortfarande projektet som du valde tidigare."
+template_stays = "{error}. Digistiph använder fortfarande projektet som du valde tidigare."
 title = "Exportera ”{name}”"
 body = { one = "{count} ljud blir en WAV-fil med {bits} bitar och {rate}, som {sampler} vill ha den, i en ny mapp.", other = "{count} ljud blir WAV-filer med {bits} bitar och {rate}, som {sampler} vill ha dem, i en ny mapp." }
 channels = "Kanaler"
@@ -338,10 +338,10 @@ not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud �
 
 [mpc_sample]
 name = "MPC Sample"
-pattern = "Tomt projekt"
-pattern_missing = "Inte valt än, så bara ljuden exporteras. För att få ett projekt som MPC Sample kan ladda, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
-pattern_there = "Kitet blir ett projekt som MPC Sample kan ladda"
-choose_pattern = "Välj ett tomt projekt från MPC Sample"
+template = "Tomt projekt"
+template_missing = "Inte valt än, så bara ljuden exporteras. För att få ett projekt som MPC Sample kan ladda, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
+template_there = "Kitet blir ett projekt som MPC Sample kan ladda"
+choose_template = "Välj ett tomt projekt från MPC Sample"
 no_project = "Det här är inget projekt från MPC Sample"
 not_empty = "Det finns ljud i det här projektet. Välj ett tomt"
 

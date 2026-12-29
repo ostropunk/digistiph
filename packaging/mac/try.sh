@@ -11,14 +11,14 @@ mkdir -p "$pictures" "$HOME/Samples" "$HOME/.config/digistiph"
 
 python3 - "$HOME/Samples" <<'PY'
 import math, os, struct, sys, wave, zlib
-def sound(path, pitch):
+def write_sound(path, pitch):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with wave.open(path, "wb") as w:
         w.setparams((1, 2, 48000, 0, "NONE", ""))
         w.writeframes(b"".join(struct.pack("<h", int(20000 * math.sin(i * pitch / 7639) * math.exp(-i / 6000))) for i in range(24000)))
 root = sys.argv[1]
-for i, name in enumerate(["Kick 01", "Snare", "Hat"]): sound(f"{root}/With Cover/{name}.wav", 60 * (i + 1))
-for i, note in enumerate(["C1", "C2", "C3"]): sound(f"{root}/Without Cover/Deep Bass {note}.wav", 40 * 2 ** i)
+for i, name in enumerate(["Kick 01", "Snare", "Hat"]): write_sound(f"{root}/With Cover/{name}.wav", 60 * (i + 1))
+for i, note in enumerate(["C1", "C2", "C3"]): write_sound(f"{root}/Without Cover/Deep Bass {note}.wav", 40 * 2 ** i)
 def part(kind, data): return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 rows = b"".join(b"\0" + bytes([y, y, 255 - y]) * 200 for y in range(200))
 with open(f"{root}/With Cover/Cover.png", "wb") as f:
@@ -27,7 +27,7 @@ PY
 
 # `take_picture NAME GRID`: starts the app, takes a picture called NAME.png, and ends the app. GRID is true for tiles
 # and false for a list.
-show() {
+take_picture() {
   printf 'grid = %s\nplay-at-once = false\n' "$2" > "$HOME/.config/digistiph/settings.toml"
   "$app" > "$pictures/$1.log" 2>&1 &
   local process=$!
@@ -40,11 +40,11 @@ show() {
 }
 
 "$app" kits
-show empty true
+take_picture empty true
 library=$(find "$HOME" -name library.db)
 sqlite3 "$library" "INSERT INTO roots VALUES('$HOME/Samples')"
-show tiles true
-show list false
+take_picture tiles true
+take_picture list false
 count=$(sqlite3 "$library" "SELECT count(*) FROM sounds")
 echo "$count sounds"
 [ "$count" = 6 ]

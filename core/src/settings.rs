@@ -42,9 +42,9 @@ fn read_flag(key: &str, default: bool) -> bool {
     read_settings().get(key).and_then(|value| value.as_bool()).unwrap_or(default)
 }
 
-fn set_flag(key: &str, on: bool) {
+fn set_flag(key: &str, is_on: bool) {
     save_change(|settings| {
-        settings.insert(key.into(), toml::Value::Boolean(on));
+        settings.insert(key.into(), toml::Value::Boolean(is_on));
     });
 }
 
@@ -52,6 +52,7 @@ fn read_text(key: &str) -> Option<String> {
     read_settings().get(key).and_then(|value| value.as_str()).map(str::to_string)
 }
 
+/// (Not `set_text`: the check for words in the code would take it for a label of a widget.)
 fn store_text(key: &str, value: &str) {
     save_change(|settings| {
         settings.insert(key.into(), toml::Value::String(value.into()));
@@ -68,8 +69,8 @@ pub fn plays_when_chosen() -> bool {
     read_flag("play-at-once", true)
 }
 
-pub fn set_plays_when_chosen(on: bool) {
-    set_flag("play-at-once", on)
+pub fn set_plays_when_chosen(is_on: bool) {
+    set_flag("play-at-once", is_on)
 }
 
 /// Whether the notes of an instrument, and the formats of a sound, show as one row.
@@ -77,17 +78,17 @@ pub fn shows_groups() -> bool {
     read_flag("groups", true)
 }
 
-pub fn set_shows_groups(on: bool) {
-    set_flag("groups", on)
+pub fn set_shows_groups(is_on: bool) {
+    set_flag("groups", is_on)
 }
 
 /// Whether a sound plays over and over.
-pub fn repeats() -> bool {
+pub fn is_repeating() -> bool {
     read_flag("repeat", false)
 }
 
-pub fn set_repeats(on: bool) {
-    set_flag("repeat", on)
+pub fn set_repeating(is_on: bool) {
+    set_flag("repeat", is_on)
 }
 
 /// Whether the window shows sounds as tiles in the grid, and not in the list.
@@ -95,8 +96,8 @@ pub fn shows_grid() -> bool {
     read_flag("grid", false)
 }
 
-pub fn set_shows_grid(on: bool) {
-    set_flag("grid", on)
+pub fn set_shows_grid(is_on: bool) {
+    set_flag("grid", is_on)
 }
 
 /// How loud sounds play, 0 to 1.
@@ -119,18 +120,18 @@ pub fn is_muted() -> bool {
     read_flag("muted", false)
 }
 
-pub fn set_muted(on: bool) {
-    set_flag("muted", on)
+pub fn set_muted(is_on: bool) {
+    set_flag("muted", is_on)
 }
 
 /// The names of the MIDI devices that aren't listened to.
-pub fn midi_left_out() -> Vec<String> {
+pub fn ignored_midi_devices() -> Vec<String> {
     let names =
         read_settings().get("midi-left-out").and_then(|value| value.as_array()).cloned().unwrap_or_default();
     names.iter().filter_map(|name| name.as_str().map(str::to_owned)).collect()
 }
 
-pub fn set_midi_left_out(names: &[String]) {
+pub fn set_ignored_midi_devices(names: &[String]) {
     save_change(|settings| {
         settings.insert("midi-left-out".into(), names.to_vec().into());
     });
@@ -141,8 +142,8 @@ pub fn midi_plays_kit() -> bool {
     read_flag("midi-plays-kit", false)
 }
 
-pub fn set_midi_plays_kit(on: bool) {
-    set_flag("midi-plays-kit", on)
+pub fn set_midi_plays_kit(is_on: bool) {
+    set_flag("midi-plays-kit", is_on)
 }
 
 /// The folder packs from zip files are unpacked into.
@@ -156,7 +157,7 @@ pub fn set_packs_folder(dir: &Path) {
 
 /// The sampler that the user chose last for a kit or pack. A new one is for the same.
 pub fn last_sampler() -> Sampler {
-    read_text("sampler").and_then(|key| Sampler::from_saved_name(&key)).unwrap_or_default()
+    read_text("sampler").and_then(|saved_name| Sampler::from_saved_name(&saved_name)).unwrap_or_default()
 }
 
 pub fn set_last_sampler(sampler: Sampler) {
@@ -182,14 +183,14 @@ pub fn set_export_folder(sampler: Sampler, dir: &Path) {
 }
 
 /// Whether exported sounds keep their channels, or become mono or stereo.
-pub fn export_channels() -> crate::audio::ChannelMode {
+pub fn export_channel_mode() -> crate::audio::ChannelMode {
     read_text("export-channels")
-        .and_then(|key| crate::audio::ChannelMode::from_saved_name(&key))
+        .and_then(|saved_name| crate::audio::ChannelMode::from_saved_name(&saved_name))
         .unwrap_or_default()
 }
 
-pub fn set_export_channels(channels: crate::audio::ChannelMode) {
-    store_text("export-channels", channels.saved_name())
+pub fn set_export_channel_mode(channel_mode: crate::audio::ChannelMode) {
+    store_text("export-channels", channel_mode.saved_name())
 }
 
 #[cfg(test)]

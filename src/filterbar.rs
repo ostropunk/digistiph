@@ -16,7 +16,7 @@ struct FacetButton {
     button: gtk::MenuButton,
     label: gtk::Label,
     popover: gtk::Popover,
-    rows: Rc<ChoiceList>,
+    choice_list: Rc<ChoiceList>,
     /// The rows to show the next time the popover opens. `None`: those that it has are up to date.
     pending_rows: Rc<RefCell<Option<Vec<ChoiceRow>>>>,
 }
@@ -28,7 +28,7 @@ pub struct FilterBar {
 
 impl FilterBar {
     /// `show_all_button`: the button that takes all filters off. It goes at the end of the line.
-    pub fn new(on_pick: OnRowAction, show_all_button: &gtk::Button) -> FilterBar {
+    pub fn new(on_action: OnRowAction, show_all_button: &gtk::Button) -> FilterBar {
         let widget = adw::WrapBox::builder()
             .child_spacing(6)
             .line_spacing(6)
@@ -38,14 +38,14 @@ impl FilterBar {
             .margin_bottom(2)
             .build();
         let make_button = |facet: Facet| {
-            let rows = ChoiceList::new(on_pick.clone());
-            rows.list.update_property(&[gtk::accessible::Property::Label(&names::facet(facet))]);
+            let choice_list = ChoiceList::new(on_action.clone());
+            choice_list.list.update_property(&[gtk::accessible::Property::Label(&names::facet(facet))]);
             let scroll = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .propagate_natural_height(true)
                 .max_content_height(420)
                 .width_request(230)
-                .child(&rows.list)
+                .child(&choice_list.list)
                 .build();
             let popover = gtk::Popover::builder().child(&scroll).build();
             let label =
@@ -56,13 +56,13 @@ impl FilterBar {
             let button = gtk::MenuButton::builder().child(&line).popover(&popover).build();
             widget.append(&button);
             let pending_rows = Rc::new(RefCell::new(None::<Vec<ChoiceRow>>));
-            let (shown_rows, rows_to_show) = (rows.clone(), pending_rows.clone());
+            let (list_to_fill, rows_to_show) = (choice_list.clone(), pending_rows.clone());
             popover.connect_show(move |_| {
                 if let Some(rows) = rows_to_show.take() {
-                    shown_rows.show_rows(rows);
+                    list_to_fill.show_rows(rows);
                 }
             });
-            FacetButton { facet, button, label, popover, rows, pending_rows }
+            FacetButton { facet, button, label, popover, choice_list, pending_rows }
         };
         let facet_buttons = Facet::ALL.map(make_button).into();
         widget.append(show_all_button);
@@ -85,7 +85,7 @@ impl FilterBar {
             // (With one row there is nothing to choose between.)
             facet_button.button.set_visible(!is_any || rows.len() > 1);
             let any_row = ChoiceRow {
-                action: RowAction::AnyOf(facet_button.facet),
+                action: RowAction::ClearFacet(facet_button.facet),
                 name: t!("filter.any"),
                 count: None,
                 is_on: is_any,
@@ -93,7 +93,7 @@ impl FilterBar {
             };
             rows.insert(0, any_row);
             if facet_button.popover.is_visible() {
-                facet_button.rows.show_rows(rows);
+                facet_button.choice_list.show_rows(rows);
             } else {
                 facet_button.pending_rows.replace(Some(rows));
             }

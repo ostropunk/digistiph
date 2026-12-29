@@ -19,7 +19,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
 pub struct System {
     /// The running `pactl subscribe`, which writes a line for every change. It is stopped when `System` is dropped.
     listener: RefCell<Option<gio::Subprocess>>,
-    on_muted: Box<dyn Fn(bool)>,
+    on_mute_checked: Box<dyn Fn(bool)>,
     /// Waits for a moment without changes before asking, for turning the volume gives many changes in a row.
     check_delay: ui::DelayedCall,
 }
@@ -57,10 +57,10 @@ fn is_about_output(line: &str) -> bool {
 }
 
 impl System {
-    pub fn start(on_muted: impl Fn(bool) + 'static) -> Rc<System> {
+    pub fn start(on_mute_checked: impl Fn(bool) + 'static) -> Rc<System> {
         let system = Rc::new(System {
             listener: RefCell::default(),
-            on_muted: Box::new(on_muted),
+            on_mute_checked: Box::new(on_mute_checked),
             check_delay: ui::DelayedCall::default(),
         });
         let weak = Rc::downgrade(&system);
@@ -68,7 +68,7 @@ impl System {
             let mut retry_delay = FIRST_RETRY_DELAY;
             // (Without `pactl` there is nothing to wait for.)
             while let Ok(listener) = start_pactl(&["subscribe"]) {
-                let Some(output) = listener.stdout_pipe() else { return };
+                let Some(stdout) = listener.stdout_pipe() else { return };
                 match weak.upgrade() {
                     Some(system) => {
                         system.listener.replace(Some(listener));
@@ -76,7 +76,7 @@ impl System {
                     }
                     None => return listener.force_exit(),
                 }
-                let lines = gio::DataInputStream::new(&output);
+                let lines = gio::DataInputStream::new(&stdout);
                 while let Ok(Some(line)) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await {
                     let Some(system) = weak.upgrade() else { return };
                     retry_delay = FIRST_RETRY_DELAY;
@@ -97,10 +97,10 @@ impl System {
         self.check_delay.call_after(40, move || {
             glib::spawn_future_local(async move {
                 let Ok(process) = start_pactl(&["get-sink-mute", "@DEFAULT_SINK@"]) else { return };
-                let output = process.communicate_utf8_future(None).await.ok().and_then(|(text, _)| text);
-                let is_muted = output.and_then(|text| parse_muted(&text)).unwrap_or(false);
+                let answer = process.communicate_utf8_future(None).await.ok().and_then(|(text, _)| text);
+                let is_muted = answer.and_then(|text| parse_muted(&text)).unwrap_or(false);
                 if let Some(system) = weak.upgrade() {
-                    (system.on_muted)(is_muted);
+                    (system.on_mute_checked)(is_muted);
                 }
             });
         });

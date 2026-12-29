@@ -19,7 +19,7 @@ use digistiph_core::covers::covers_of;
 use digistiph_core::fsx::lock;
 
 /// How many bars wide a sound's shape is at most.
-const SHAPE_COLUMNS: usize = 80;
+const MAX_SHAPE_BARS: usize = 80;
 /// Only this much of a long sound is read for its shape.
 const MAX_SHAPE_SECS: u32 = 60;
 /// When this many shapes are kept, all are thrown away and reading begins anew.
@@ -59,7 +59,7 @@ struct SharedCovers {
     /// The folders that the user left out of the library.
     left_out_folders: Mutex<HashSet<PathBuf>>,
     /// Goes up when files may have changed: what was looked for before is out of date.
-    generation: AtomicU64,
+    cover_generation: AtomicU64,
     /// The same number for the shapes of sounds.
     sound_generation: AtomicU64,
 }
@@ -74,7 +74,8 @@ fn read_covers(folder: &Path, shared: &SharedCovers) -> Vec<gdk::Texture> {
 /// A cover. It is only read if it isn't in `shared` already, or if the file has changed since.
 fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
     let modified = file.metadata().ok()?.modified().ok()?;
-    if let Some((_, cover)) = lock(&shared.by_file).get(&file).filter(|(read_when, _)| *read_when == modified)
+    if let Some((_, cover)) =
+        lock(&shared.by_file).get(&file).filter(|(known_modified, _)| *known_modified == modified)
     {
         return Some(cover.clone());
     }
@@ -130,12 +131,12 @@ impl TilePictures {
                             let generation = shared_covers.sound_generation.load(Ordering::SeqCst);
                             let sound = audio::read_sound(&path, MAX_SHAPE_SECS);
                             let shape = sound
-                                .map(|samples| audio::channel_outlines(&samples, SHAPE_COLUMNS))
+                                .map(|samples| audio::channel_outlines(&samples, MAX_SHAPE_BARS))
                                 .unwrap_or_default();
                             ReadResult::Shape(path, shape, generation)
                         }
                         ReadJob::Covers(folder) => {
-                            let generation = shared_covers.generation.load(Ordering::SeqCst);
+                            let generation = shared_covers.cover_generation.load(Ordering::SeqCst);
                             let covers = read_covers(&folder, &shared_covers);
                             ReadResult::Covers(folder, covers, generation)
                         }
@@ -168,7 +169,7 @@ impl TilePictures {
                         }
                     }
                     ReadResult::Covers(folder, covers, generation) => {
-                        if generation == pictures.shared_covers.generation.load(Ordering::SeqCst) {
+                        if generation == pictures.shared_covers.cover_generation.load(Ordering::SeqCst) {
                             pictures.receive_covers(folder, covers);
                         }
                     }
@@ -264,7 +265,7 @@ impl TilePictures {
     /// Call this when files may have changed. It looks for the covers again, and if `have_sounds_changed`, it reads the shapes
     /// again too: at once for the tiles on screen, and for the others when they show.
     pub fn reload_all(&self, have_sounds_changed: bool) {
-        self.shared_covers.generation.fetch_add(1, Ordering::SeqCst);
+        self.shared_covers.cover_generation.fetch_add(1, Ordering::SeqCst);
         self.kept_covers.borrow_mut().clear();
         if have_sounds_changed {
             self.shared_covers.sound_generation.fetch_add(1, Ordering::SeqCst);
@@ -410,9 +411,9 @@ mod picture {
 
     /// A channel as bars from the middle, up and down.
     fn draw_channel(snapshot: &gtk::Snapshot, area: &graphene::Rect, outline: &Outline, colour: &gdk::RGBA) {
-        let bar_count = ((area.width() / 2.0) as usize).clamp(1, SHAPE_COLUMNS).min(outline.len());
+        let bar_count = ((area.width() / 2.0) as usize).clamp(1, MAX_SHAPE_BARS).min(outline.len());
         let (bar_width, half_height) = (area.width() / bar_count as f32, area.height() / 2.0);
-        for (i, (lo, hi)) in audio::narrow_outline(outline, bar_count).enumerate() {
+        for (i, (lo, hi)) in audio::resize_outline(outline, bar_count).enumerate() {
             let (x, y) = (area.x() + i as f32 * bar_width, area.y() + half_height - hi * half_height);
             let bar =
                 graphene::Rect::new(x, y, (bar_width - 0.6).max(0.8), ((hi - lo) * half_height).max(1.0));

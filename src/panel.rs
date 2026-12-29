@@ -19,7 +19,7 @@ pub enum PanelAction {
     /// Play this sound.
     Play(PathBuf),
     /// Play this sound if sounds are to play as soon as they are chosen. Else only show it in the player.
-    PlayIfAtOnce(PathBuf),
+    PlayOrShow(PathBuf),
     PlayOrStop,
     Remove(i64),
     Swap(i64, i64),
@@ -118,7 +118,7 @@ impl Panel {
             is_restoring_choice: Cell::new(false),
             on_action: RefCell::default(),
         });
-        panel.add_input();
+        panel.connect_signals();
         panel
     }
 
@@ -139,10 +139,10 @@ impl Panel {
 
     /// The file in a slot of the open kit. `None`: the slot is empty, or a pack is open.
     pub fn path_in_slot(&self, slot: i64) -> Option<PathBuf> {
-        self.path_at(slot).filter(|_| self.is_kit())
+        self.path_at(slot).filter(|_| self.is_kit_open())
     }
 
-    pub fn is_kit(&self) -> bool {
+    pub fn is_kit_open(&self) -> bool {
         self.open_collection
             .borrow()
             .as_ref()
@@ -251,7 +251,7 @@ impl Panel {
         line.append(&name_label);
         if item.is_some_and(|item| item.is_missing) {
             let missing_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
-            ui::set_label(&missing_icon, &t!("kit.missing"));
+            ui::set_tooltip_and_label(&missing_icon, &t!("kit.missing"));
             line.append(&missing_icon);
         }
         let slot_key = keys::SLOT_KEYS.chars().nth(position as usize - 1).filter(|_| is_kit);
@@ -296,7 +296,7 @@ impl Panel {
         row
     }
 
-    fn add_input(self: &Rc<Self>) {
+    fn connect_signals(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.sampler_menu.connect_selected_notify(move |dropdown| {
             let Some(panel) = weak.upgrade().filter(|panel| !panel.is_restoring_choice.get()) else { return };
@@ -311,7 +311,7 @@ impl Panel {
                 return;
             }
             if let Some(path) = panel.path_at(i64::from(row.index()) + 1) {
-                panel.report_action(PanelAction::PlayIfAtOnce(path));
+                panel.report_action(PanelAction::PlayOrShow(path));
             }
         });
         let weak = Rc::downgrade(self);
@@ -340,7 +340,7 @@ impl Panel {
             let held_modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
             let chosen_position = panel.chosen_position();
             let last_position =
-                if panel.is_kit() { SLOT_COUNT } else { panel.collection_items.borrow().len() as i64 };
+                if panel.is_kit_open() { SLOT_COUNT } else { panel.collection_items.borrow().len() as i64 };
             match key {
                 gdk::Key::Up | gdk::Key::Down if held_modifiers == gdk::ModifierType::ALT_MASK => {
                     let Some(from_position) = chosen_position else { return Stop };

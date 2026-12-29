@@ -59,7 +59,7 @@ pub struct Midi {
     /// The names of the devices that the user has chosen not to listen to.
     ignored_names: RefCell<Vec<String>>,
     /// How many [`ListeningPause`]s there are. Nothing is listened to until there are none.
-    pauses: Cell<usize>,
+    pause_count: Cell<usize>,
     on_event: Box<dyn Fn(Event)>,
 }
 
@@ -68,7 +68,7 @@ pub struct ListeningPause(Rc<Midi>);
 
 impl Drop for ListeningPause {
     fn drop(&mut self) {
-        self.0.pauses.set(self.0.pauses.get() - 1);
+        self.0.pause_count.set(self.0.pause_count.get() - 1);
         self.0.update_connections();
     }
 }
@@ -93,8 +93,8 @@ impl Midi {
             devices: RefCell::default(),
             connected_ports: RefCell::default(),
             is_window_active: Cell::new(false),
-            ignored_names: RefCell::new(settings::midi_left_out()),
-            pauses: Cell::new(0),
+            ignored_names: RefCell::new(settings::ignored_midi_devices()),
+            pause_count: Cell::new(0),
             on_event: Box::new(on_event),
         });
         let weak = Rc::downgrade(&midi);
@@ -124,10 +124,10 @@ impl Midi {
         let mut connected_ports = self.connected_ports.borrow_mut();
         let old_count = connected_ports.len();
         connected_ports.retain(|port| !is_gone(port));
-        let has_lost = connected_ports.len() < old_count;
+        let has_lost_ports = connected_ports.len() < old_count;
         drop(connected_ports);
         // (Keys that are held on a lost keyboard won't be heard when they are let go.)
-        if has_lost {
+        if has_lost_ports {
             (self.on_event)(Event::AllKeysUp);
         }
     }
@@ -150,11 +150,11 @@ impl Midi {
             .collect();
         drop((ignored_names, devices));
         self.forget_ports(|port| {
-            let is_gone = !wanted_ports.contains(port);
-            if is_gone {
+            let is_unwanted = !wanted_ports.contains(port);
+            if is_unwanted {
                 self.system.disconnect(port);
             }
-            is_gone
+            is_unwanted
         });
         let mut connected_ports = self.connected_ports.borrow_mut();
         for port in wanted_ports {
@@ -167,16 +167,16 @@ impl Midi {
     }
 
     fn is_listening(&self) -> bool {
-        self.is_window_active.get() && self.pauses.get() == 0
+        self.is_window_active.get() && self.pause_count.get() == 0
     }
 
-    pub fn set_listening(&self, on: bool) {
-        self.is_window_active.set(on);
+    pub fn set_window_active(&self, is_active: bool) {
+        self.is_window_active.set(is_active);
         self.update_connections();
     }
 
-    pub fn pause(self: &Rc<Self>) -> ListeningPause {
-        self.pauses.set(self.pauses.get() + 1);
+    pub fn pause_listening(self: &Rc<Self>) -> ListeningPause {
+        self.pause_count.set(self.pause_count.get() + 1);
         self.update_connections();
         ListeningPause(self.clone())
     }
@@ -190,13 +190,13 @@ impl Midi {
         names.into_iter().map(|name| (name.clone(), !ignored_names.contains(&name))).collect()
     }
 
-    pub fn set_device_listening(&self, name: &str, on: bool) {
+    pub fn set_device_listening(&self, name: &str, is_on: bool) {
         let mut ignored_names = self.ignored_names.borrow_mut();
         ignored_names.retain(|ignored_name| ignored_name != name);
-        if !on {
+        if !is_on {
             ignored_names.push(name.to_owned());
         }
-        settings::set_midi_left_out(&ignored_names);
+        settings::set_ignored_midi_devices(&ignored_names);
         drop(ignored_names);
         self.update_connections();
     }
