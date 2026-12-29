@@ -1,7 +1,10 @@
 //! Every key Digistiph answers to, in one table. The keys of actions (`win.…`) are bound from it, and the
 //! shortcuts window (`?`) lists it; keys handled in code (arrows, space, a kit's slots) are only listed.
 
+use std::borrow::Cow;
+
 use adw::prelude::*;
+use gtk::gdk;
 
 use digistiph_core::groups::MIDDLE_C;
 
@@ -37,6 +40,15 @@ const LISTENING: &str = "keys.section.listening";
 const SORTING: &str = "keys.section.sorting";
 const KITS: &str = "keys.section.kits";
 const WINDOW: &str = "keys.section.window";
+
+/// The key that the shortcuts are pressed with: Ctrl, and Cmd on a Mac.
+pub const MAIN: gdk::ModifierType =
+    if cfg!(target_os = "macos") { gdk::ModifierType::META_MASK } else { gdk::ModifierType::CONTROL_MASK };
+
+/// Keys as the table has them, with [`MAIN`] for Ctrl.
+fn of_system(keys: &str) -> Cow<'_, str> {
+    if MAIN == gdk::ModifierType::META_MASK { keys.replace("<Ctrl>", "<Meta>").into() } else { keys.into() }
+}
 
 /// The keys that play a kit's slots, as four rows of the keyboard: 1 to 16.
 pub const SLOT_KEYS: &str = "1234qwerasdfzxcv";
@@ -103,7 +115,8 @@ pub const KEYS: &[Key] = &[
 /// The window's keys go to the application: GTK reaches window actions that way.
 pub fn bind_window_keys(app: &adw::Application) {
     for k in KEYS.iter().filter(|k| !k.action.is_empty()) {
-        app.set_accels_for_action(k.action, k.keys);
+        let keys: Vec<Cow<str>> = k.keys.iter().map(|k| of_system(k)).collect();
+        app.set_accels_for_action(k.action, &keys.iter().map(|k| &**k).collect::<Vec<_>>());
     }
 }
 
@@ -121,7 +134,7 @@ pub fn shortcuts_dialog() -> adw::ShortcutsDialog {
     for title in sections {
         let section = adw::ShortcutsSection::new(Some(&t!(title)));
         for k in KEYS.iter().filter(|k| k.section == title) {
-            section.add(adw::ShortcutsItem::new(&t!(k.what), k.shown));
+            section.add(adw::ShortcutsItem::new(&t!(k.what), &of_system(k.shown)));
         }
         dialog.add(section);
     }
@@ -157,6 +170,14 @@ mod tests {
         all.dedup();
         assert_eq!(all.len(), count);
         assert_eq!(SLOT_KEYS.len() as i64, digistiph_core::library::SLOTS);
+    }
+
+    #[test]
+    fn a_shortcut_uses_the_main_key() {
+        gtk::init().is_ok().then(|| {
+            let (_, mods) = gtk::accelerator_parse(&*of_system("<Ctrl><Shift>f")).unwrap();
+            assert_eq!(mods, MAIN | gdk::ModifierType::SHIFT_MASK);
+        });
     }
 
     #[test]

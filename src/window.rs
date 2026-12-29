@@ -627,10 +627,10 @@ impl Window {
             use glib::Propagation::{Proceed, Stop};
             let Some(w) = weak.upgrade() else { return Proceed };
             let mods = state & gtk::accelerator_get_default_mod_mask();
-            let (none, ctrl) = (gdk::ModifierType::empty(), gdk::ModifierType::CONTROL_MASK);
+            let none = gdk::ModifierType::empty();
             match key {
                 gdk::Key::space if mods == none => w.play_or_stop(),
-                gdk::Key::Return | gdk::Key::KP_Enter if mods == ctrl => w.put_in_slot(),
+                gdk::Key::Return | gdk::Key::KP_Enter if mods == keys::MAIN => w.put_in_slot(),
                 gdk::Key::Menu => w.show_menu_at_focus(),
                 gdk::Key::F10 if mods == gdk::ModifierType::SHIFT_MASK => w.show_menu_at_focus(),
                 gdk::Key::BackSpace if mods == none => w.go_up(),

@@ -187,16 +187,11 @@ pub fn decimal(s: String) -> String {
     if mark == "." { s } else { s.replace('.', &mark) }
 }
 
-unsafe extern "C" {
-    fn setlocale(category: i32, locale: *const std::ffi::c_char) -> *mut std::ffi::c_char;
-    fn nl_langinfo(item: i32) -> *const std::ffi::c_char;
-}
-
 /// Takes the system's locale, for the system's own words on errors. GTK does it too when it starts; for the commands
 /// that run without it.
 pub fn use_system_locale() {
     // SAFETY: called when the program starts, before there are other threads.
-    unsafe { setlocale(libc::LC_ALL, c"".as_ptr()) };
+    unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
 }
 
 /// The system locale's decimal mark (None: no locale set up, or it gives none).
@@ -206,15 +201,13 @@ fn system_decimal_mark() -> Option<String> {
         if IS_TEST {
             return None;
         }
-        const LC_NUMERIC: i32 = 1;
-        const RADIXCHAR: i32 = LC_NUMERIC << 16; // glibc's _NL_ITEM(LC_NUMERIC, 0)
         // SAFETY: setlocale with "" takes the environment's locale (GTK does the same when it
         // starts); nl_langinfo's answer is read at once, before anything changes the locale.
         unsafe {
-            if setlocale(LC_NUMERIC, c"".as_ptr()).is_null() {
+            if libc::setlocale(libc::LC_NUMERIC, c"".as_ptr()).is_null() {
                 return None;
             }
-            let p = nl_langinfo(RADIXCHAR);
+            let p = libc::nl_langinfo(libc::RADIXCHAR);
             if p.is_null() {
                 return None;
             }

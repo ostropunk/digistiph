@@ -1,17 +1,22 @@
-//! Hears MIDI keyboards, through ALSA. They are found by themselves, also when they are connected later. Only
-//! while it is to listen does it hold on to them: another program may need them alone, as Elektroid does.
+//! Hears MIDI keyboards. They are found by themselves, also when they are connected later. Only while it is to
+//! listen does it hold on to them: another program may need them alone, as Elektroid does.
+//!
+//! How a system does MIDI is in a file of its own, with a `System` and its `Port`:
+//! - `System::open`: an error if the computer has no MIDI.
+//! - `listen`: tells what is [`Heard`], in the window's thread, never before it has returned.
+//! - `devices`: the keyboards and other instruments there are now. Not programs that send notes.
+//! - `connect` and `disconnect`: whether a port is heard. `connect` says if it could.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::CString;
 use std::rc::Rc;
 
-use alsa::seq::{
-    Addr, ClientIter, EvCtrl, EvNote, EventType, PortCap, PortIter, PortSubscribe, PortType, Seq,
-};
-use alsa::{Direction, PollDescriptors};
-use gtk::glib;
-
 use digistiph_core::settings;
+
+#[cfg_attr(target_os = "linux", path = "midi/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "midi/mac.rs")]
+mod system;
+
+use system::{Port, System};
 
 /// What a keyboard does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,18 +30,28 @@ pub enum Event {
     Devices,
 }
 
+/// What a system tells.
+enum Heard {
+    /// The three bytes of a MIDI message.
+    Message([u8; 3]),
+    /// The ports for which this is true are gone, and what connected them too.
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there `Changed` says it all"))]
+    Gone(Box<dyn Fn(&Port) -> bool>),
+    /// Devices came or went.
+    Changed,
+}
+
 /// A keyboard, or something else that has one.
 struct Device {
     name: String,
-    ports: Vec<Addr>,
+    ports: Vec<Port>,
 }
 
 pub struct Midi {
-    seq: Seq,
-    port: Addr,
+    system: Rc<System>,
     devices: RefCell<Vec<Device>>,
     /// The ports it is connected to.
-    heard: RefCell<Vec<Addr>>,
+    heard: RefCell<Vec<Port>>,
     /// The window is the one in use.
     is_wanted: Cell<bool>,
     /// The names of those that aren't to be heard.
@@ -57,32 +72,22 @@ impl Drop for Pause {
 }
 
 /// The key and what it does; none for all else that comes by MIDI.
-fn event_of(kind: EventType, note: Option<EvNote>, control: Option<EvCtrl>) -> Option<Event> {
-    match (kind, note, control) {
+fn event_of([status, first, second]: [u8; 3]) -> Option<Event> {
+    match status & 0xF0 {
         // (Many send a key that goes up as one that is hit with no force.)
-        (EventType::Noteon, Some(n), _) if n.velocity > 0 => Some(Event::Down(n.note, n.velocity)),
-        (EventType::Noteon | EventType::Noteoff, Some(n), _) => Some(Event::Up(n.note)),
+        0x90 if second > 0 => Some(Event::Down(first, second)),
+        0x80 | 0x90 => Some(Event::Up(first)),
         // All sound off, and all notes off.
-        (EventType::Controller, _, Some(c)) if matches!(c.param, 120 | 123) => Some(Event::AllUp),
+        0xB0 if matches!(first, 120 | 123) => Some(Event::AllUp),
         _ => None,
     }
 }
 
 impl Midi {
     /// An error: the computer has no MIDI.
-    pub fn start(on_event: impl Fn(Event) + 'static) -> alsa::Result<Rc<Midi>> {
-        let seq = Seq::open(None, None, true)?;
-        let name = CString::new("Digistiph").unwrap_or_default();
-        seq.set_client_name(&name)?;
-        let port = seq.create_simple_port(
-            &name,
-            PortCap::WRITE | PortCap::SUBS_WRITE,
-            PortType::MIDI_GENERIC | PortType::APPLICATION,
-        )?;
-        let port = Addr { client: seq.client_id()?, port };
+    pub fn start(on_event: impl Fn(Event) + 'static) -> Result<Rc<Midi>, system::Error> {
         let midi = Rc::new(Midi {
-            seq,
-            port,
+            system: Rc::new(System::open()?),
             devices: RefCell::default(),
             heard: RefCell::default(),
             is_wanted: Cell::new(false),
@@ -90,62 +95,30 @@ impl Midi {
             pauses: Cell::new(0),
             on_event: Box::new(on_event),
         });
-        // It tells of what comes and goes.
-        midi.subscribe(Addr::system_announce())?;
-        for fd in (&midi.seq, Some(Direction::Capture)).get()? {
-            let weak = Rc::downgrade(&midi);
-            let hear = move |_, _| match weak.upgrade() {
-                Some(m) => {
-                    m.hear();
-                    glib::ControlFlow::Continue
-                }
-                None => glib::ControlFlow::Break,
-            };
-            let high = glib::Priority::HIGH;
-            glib_unix::unix_fd_add_local_full(fd.fd, high, glib::IOCondition::IN, hear);
-        }
+        let weak = Rc::downgrade(&midi);
+        midi.system.listen(move |heard| {
+            if let Some(m) = weak.upgrade() {
+                m.hear(heard);
+            }
+        })?;
         midi.find();
         Ok(midi)
     }
 
-    fn subscribe(&self, from: Addr) -> alsa::Result<()> {
-        let link = PortSubscribe::empty()?;
-        link.set_sender(from);
-        link.set_dest(self.port);
-        self.seq.subscribe_port(&link)
-    }
-
-    fn hear(&self) {
-        let mut has_changed = false;
-        let mut input = self.seq.input();
-        // (An error here: there is no more, or some was lost.)
-        while let Ok(e) = input.event_input() {
-            match e.get_type() {
-                EventType::ClientStart | EventType::PortStart | EventType::PortChange => has_changed = true,
-                // (Its connection is gone too. It can be back before the devices are looked at anew.)
-                kind @ (EventType::ClientExit | EventType::PortExit) => {
-                    has_changed = true;
-                    if let Some(gone) = e.get_data::<Addr>() {
-                        self.forget(|a| {
-                            a.client == gone.client && (kind == EventType::ClientExit || a.port == gone.port)
-                        });
-                    }
+    fn hear(&self, heard: Heard) {
+        match heard {
+            Heard::Message(bytes) => {
+                if let Some(event) = event_of(bytes).filter(|_| self.is_listening()) {
+                    (self.on_event)(event);
                 }
-                kind if self.is_listening() => {
-                    if let Some(event) = event_of(kind, e.get_data(), e.get_data()) {
-                        (self.on_event)(event);
-                    }
-                }
-                _ => {}
             }
-        }
-        if has_changed {
-            self.find();
+            Heard::Gone(is_gone) => self.forget(is_gone),
+            Heard::Changed => self.find(),
         }
     }
 
     /// These connections are gone.
-    fn forget(&self, is_gone: impl Fn(&Addr) -> bool) {
+    fn forget(&self, is_gone: impl Fn(&Port) -> bool) {
         let mut heard = self.heard.borrow_mut();
         let before = heard.len();
         heard.retain(|a| !is_gone(a));
@@ -157,22 +130,9 @@ impl Midi {
         }
     }
 
-    /// Sees which devices there are. Programs that send notes aren't connected to by themselves.
+    /// Sees which devices there are.
     fn find(&self) {
-        let from = PortCap::READ | PortCap::SUBS_READ;
-        let ports = |client: i32| -> Vec<Addr> {
-            PortIter::new(&self.seq, client)
-                .filter(|p| p.get_capability().contains(from) && p.get_type().contains(PortType::HARDWARE))
-                .map(|p| p.addr())
-                .collect()
-        };
-        let devices: Vec<Device> = ClientIter::new(&self.seq)
-            .filter_map(|c| {
-                Some(Device { name: c.get_name().ok()?.to_owned(), ports: ports(c.get_client()) })
-            })
-            .filter(|d| !d.ports.is_empty())
-            .collect();
-        self.devices.replace(devices);
+        self.devices.replace(self.system.devices());
         self.connect();
         (self.on_event)(Event::Devices);
     }
@@ -181,23 +141,23 @@ impl Midi {
     fn connect(&self) {
         let (is_listening, left_out) = (self.is_listening(), self.left_out.borrow());
         let devices = self.devices.borrow();
-        let wanted: Vec<Addr> = devices
+        let wanted: Vec<Port> = devices
             .iter()
             .filter(|d| is_listening && !left_out.contains(&d.name))
-            .flat_map(|d| d.ports.iter().copied())
+            .flat_map(|d| d.ports.iter().cloned())
             .collect();
         drop((left_out, devices));
         self.forget(|a| {
             let is_gone = !wanted.contains(a);
             if is_gone {
-                let _ = self.seq.unsubscribe_port(*a, self.port);
+                self.system.disconnect(a);
             }
             is_gone
         });
         let mut heard = self.heard.borrow_mut();
         for a in wanted {
             // (Refused: another program has it alone. It is tried again when the window is used again.)
-            if !heard.contains(&a) && self.subscribe(a).is_ok() {
+            if !heard.contains(&a) && self.system.connect(&a) {
                 heard.push(a);
             }
         }
@@ -245,13 +205,11 @@ mod tests {
 
     #[test]
     fn what_keys_say() {
-        let note = |velocity| Some(EvNote { channel: 3, note: 60, velocity, off_velocity: 0, duration: 0 });
-        assert_eq!(event_of(EventType::Noteon, note(90), None), Some(Event::Down(60, 90)));
-        assert_eq!(event_of(EventType::Noteon, note(0), None), Some(Event::Up(60)));
-        assert_eq!(event_of(EventType::Noteoff, note(64), None), Some(Event::Up(60)));
-        let control = |param| Some(EvCtrl { channel: 0, param, value: 0 });
-        assert_eq!(event_of(EventType::Controller, None, control(123)), Some(Event::AllUp));
-        assert_eq!(event_of(EventType::Controller, None, control(1)), None);
-        assert_eq!(event_of(EventType::Clock, None, None), None);
+        assert_eq!(event_of([0x93, 60, 90]), Some(Event::Down(60, 90)));
+        assert_eq!(event_of([0x90, 60, 0]), Some(Event::Up(60)));
+        assert_eq!(event_of([0x8F, 60, 64]), Some(Event::Up(60)));
+        assert_eq!(event_of([0xB0, 123, 0]), Some(Event::AllUp));
+        assert_eq!(event_of([0xB0, 1, 0]), None);
+        assert_eq!(event_of([0xF8, 0, 0]), None);
     }
 }

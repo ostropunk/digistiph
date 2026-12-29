@@ -1,0 +1,56 @@
+#!/bin/bash
+# Makes target/mac/Digistiph.app, and a zip of it, with all that it needs inside. On a Mac with Homebrew:
+#   brew install gtk4 libadwaita adwaita-icon-theme pkgconf dylibbundler
+#   packaging/mac/app.sh
+# It isn't signed by a known developer, so the Mac asks before the first start: README.md, "On a Mac".
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+app=target/mac/Digistiph.app
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+from=$(brew --prefix)/share
+
+cargo build --release --locked
+rm -rf target/mac
+mkdir -p $app/Contents/{MacOS,Frameworks,Resources/share/glib-2.0/schemas,Resources/share/icons}
+cp target/release/digistiph $app/Contents/MacOS/digistiph
+cp LICENSE $app/Contents/Resources/
+
+# The settings and pictures that GTK looks for.
+cp "$from"/glib-2.0/schemas/*.xml $app/Contents/Resources/share/glib-2.0/schemas/
+glib-compile-schemas $app/Contents/Resources/share/glib-2.0/schemas
+cp -RL "$from"/icons/{Adwaita,hicolor} $app/Contents/Resources/share/icons/
+
+# The libraries, with their paths changed to those in the app.
+dylibbundler -of -b -x $app/Contents/MacOS/digistiph -d $app/Contents/Frameworks -p @executable_path/../Frameworks/
+
+# The oldest macOS that all of it runs on: that of the libraries, which are made for the one that Homebrew has here.
+oldest=$(for f in $app/Contents/MacOS/* $app/Contents/Frameworks/*; do
+  otool -l "$f" | awk '/minos/ { print $2 }'
+done | sort -V | tail -1)
+
+cat > $app/Contents/Info.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.ostropunk.Digistiph</string>
+<key>CFBundleName</key><string>Digistiph</string>
+<key>CFBundleExecutable</key><string>digistiph</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>LSMinimumSystemVersion</key><string>$oldest</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+
+# Anything still outside the app would be missing on another Mac.
+if otool -L $app/Contents/MacOS/* $app/Contents/Frameworks/* | grep -E '^\s+(/opt/|/usr/local/)'; then
+  echo "These are outside the app." >&2
+  exit 1
+fi
+# (Signed as nobody: a Mac with Apple's own chip starts nothing unsigned.)
+codesign --force --deep --sign - $app
+codesign --verify --deep --strict $app
+ditto -c -k --keepParent $app target/mac/Digistiph-$version-mac-arm64.zip
+echo "Made target/mac/Digistiph-$version-mac-arm64.zip, for macOS $oldest and later."

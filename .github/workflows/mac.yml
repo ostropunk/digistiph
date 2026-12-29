@@ -1,0 +1,50 @@
+# Tests Digistiph on a Mac and makes an app of it, kept with the run for two weeks.
+name: Mac
+on:
+  push:
+    paths-ignore: ["docs/**", "**.md", "packaging/arch/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    # (Apple's own chip. The oldest there is, for the app runs on this macOS and later.)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}
+      - run: brew install gtk4 libadwaita adwaita-icon-theme pkgconf dylibbundler
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+      - run: packaging/mac/app.sh
+      - name: It starts and shows its window
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          target/mac/Digistiph.app/Contents/MacOS/digistiph kits
+          target/mac/Digistiph.app/Contents/MacOS/digistiph > window.log 2>&1 &
+          sleep 15
+          screencapture -x window.png || true
+          cat window.log
+          kill -0 $!
+          kill $!
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: window
+          path: window.*
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Digistiph-mac
+          path: target/mac/*.zip
+          retention-days: 14
