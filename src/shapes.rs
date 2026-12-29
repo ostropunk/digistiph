@@ -14,7 +14,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, gdk_pixbuf, glib};
 
 use digistiph_core::audio::{self, Outline};
-use digistiph_core::browse::spread;
+use digistiph_core::browse::evenly_spaced;
 use digistiph_core::covers::covers_of;
 use digistiph_core::fsx::lock;
 
@@ -67,7 +67,7 @@ struct Covers {
 fn read_covers(folder: &Path, known: &Covers) -> Vec<gdk::Texture> {
     let left_out = lock(&known.left_out).clone();
     let files = covers_of(folder, &left_out);
-    spread(&files, MOST_ON_TILE).filter_map(|file| read_cover(file.clone(), known)).collect()
+    evenly_spaced(&files, MOST_ON_TILE).filter_map(|file| read_cover(file.clone(), known)).collect()
 }
 
 /// A cover, only read if it isn't among `known` as the file is now.
@@ -515,7 +515,7 @@ mod picture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use digistiph_core::covers::look_in;
+    use digistiph_core::covers::find_cover_and_folders;
 
     #[test]
     fn the_last_asked_for_comes_first_and_it_ends() {
@@ -572,7 +572,7 @@ mod tests {
     fn covers() {
         let d = digistiph_core::testutil::TempDir::new("covers");
         let make = |name: &str, width: i32, height: i32| make_picture(&d.path().join(name), width, height);
-        let found = || look_in(d.path()).0.map(|p| digistiph_core::fsx::name_of(&p));
+        let found = || find_cover_and_folders(d.path()).0.map(|p| digistiph_core::fsx::name_of(&p));
         assert_eq!(found(), None);
         make("Studio.png", 10, 10);
         make("Particles.png", 10, 10);
@@ -583,15 +583,18 @@ mod tests {
         make("Artwork - Some Pack.PNG", 600, 300);
         assert_eq!(found().as_deref(), Some("Artwork - Some Pack.PNG"));
         let known = Covers::default();
-        let cover = read_cover(look_in(d.path()).0.unwrap(), &known).unwrap();
+        let cover = read_cover(find_cover_and_folders(d.path()).0.unwrap(), &known).unwrap();
         assert_eq!((cover.width(), cover.height()), (COVER_SIZE, COVER_SIZE / 2));
         // Only read again when the file has changed.
-        assert_eq!(read_cover(look_in(d.path()).0.unwrap(), &known).unwrap(), cover);
+        assert_eq!(read_cover(find_cover_and_folders(d.path()).0.unwrap(), &known).unwrap(), cover);
         make("Artwork - Some Pack.PNG", 300, 600);
         let time = SystemTime::now() + std::time::Duration::from_secs(9);
         let file = std::fs::File::options().write(true).open(d.path().join("Artwork - Some Pack.PNG"));
         file.unwrap().set_modified(time).unwrap();
-        assert_eq!(read_cover(look_in(d.path()).0.unwrap(), &known).unwrap().width(), COVER_SIZE / 2);
+        assert_eq!(
+            read_cover(find_cover_and_folders(d.path()).0.unwrap(), &known).unwrap().width(),
+            COVER_SIZE / 2
+        );
         // The plainest name first.
         std::fs::write(d.path().join("cover.jpg"), "no picture").unwrap();
         assert_eq!(found().as_deref(), Some("cover.jpg"));

@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use crate::audio::{self, ChannelMode};
 use crate::fsx;
-use crate::library::Kind;
+use crate::library::CollectionKind;
 use crate::samplers::{Fault, ProjectBuilder, Sampler, WavFormat};
 
 /// Where an export goes: a new folder, that has been made already.
@@ -93,7 +93,7 @@ impl Destination {
     pub fn create(
         parent: &Path,
         name: &str,
-        kind: Kind,
+        kind: CollectionKind,
         sampler: Sampler,
         library: &Path,
     ) -> Result<Destination, Fault> {
@@ -221,7 +221,7 @@ mod tests {
 
     /// Puts an empty project beside the library, as when the user has given one.
     fn save_template(library: &Path) {
-        let template_path = mpc_sampler().project_template(Kind::Kit).unwrap().copy_path(library);
+        let template_path = mpc_sampler().project_template(CollectionKind::Kit).unwrap().copy_path(library);
         std::fs::write(template_path, mpc_sample::tests::project_bytes(|_| ())).unwrap();
     }
 
@@ -231,9 +231,14 @@ mod tests {
         name: &str,
         channel_mode: ChannelMode,
     ) -> ExportResult {
-        let destination =
-            Destination::create(parent, name, Kind::Kit, Sampler::default(), &parent.join("library.db"))
-                .unwrap();
+        let destination = Destination::create(
+            parent,
+            name,
+            CollectionKind::Kit,
+            Sampler::default(),
+            &parent.join("library.db"),
+        )
+        .unwrap();
         export_sounds(sounds, destination, channel_mode, &AtomicBool::new(false), &mut |_, _| {})
     }
 
@@ -289,7 +294,8 @@ mod tests {
         save_template(&library);
         let library_without_template = temp_dir.path().join("none/library.db");
         let export_kit = |sounds: &[(i64, PathBuf)], library: &Path, should_stop: &AtomicBool| {
-            let destination = Destination::create(&card, "Kit", Kind::Kit, mpc_sampler(), library).unwrap();
+            let destination =
+                Destination::create(&card, "Kit", CollectionKind::Kit, mpc_sampler(), library).unwrap();
             export_sounds(sounds, destination, ChannelMode::AsTheyAre, should_stop, &mut |_, _| {})
         };
         let exported = export_kit(&sounds, &library, &AtomicBool::new(false));
@@ -334,7 +340,8 @@ mod tests {
         let library = temp_dir.path().join("library.db");
         save_template(&library);
         let parent = temp_dir.path().join("Out");
-        let destination = Destination::create(&parent, "Kit", Kind::Kit, mpc_sampler(), &library).unwrap();
+        let destination =
+            Destination::create(&parent, "Kit", CollectionKind::Kit, mpc_sampler(), &library).unwrap();
         let should_stop = AtomicBool::new(false);
         let mut progress = |done_count: usize, _: usize| should_stop.store(done_count > 0, Ordering::Relaxed);
         let exported =
@@ -357,7 +364,9 @@ mod tests {
         let temp_dir = TempDir::new("export-library");
         let (root, other) = (temp_dir.path().join("Samples"), temp_dir.path().join("Other"));
         let new_folder = |parent: &Path, name: &str| {
-            Destination::create(parent, name, Kind::Pack, Sampler::default(), parent).unwrap().folder
+            Destination::create(parent, name, CollectionKind::Pack, Sampler::default(), parent)
+                .unwrap()
+                .folder
         };
         let kit_folder = new_folder(&root.join("Out"), "Kit");
         fsx::make_folder(&other).unwrap();

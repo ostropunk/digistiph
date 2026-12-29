@@ -28,9 +28,9 @@ use crate::rows::{Contents, OnPick, Pick};
 use crate::sidebar::Sidebar;
 use crate::{dialogs, keys, ui};
 use digistiph_core::browse::{self, Filter, SortBy};
-use digistiph_core::groups::{Group, Groups, Id};
-use digistiph_core::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
-use digistiph_core::scanner::{Command, Event, Scanner};
+use digistiph_core::groups::{Group, GroupId, Groups};
+use digistiph_core::library::{self, Collection, CollectionItem, NamedId, Sound, UndoSteps, Writer, backup};
+use digistiph_core::scanner::{Scanner, ScannerCommand, ScannerEvent};
 use digistiph_core::{fsx, settings};
 
 /// The most changes that can be taken back.
@@ -40,16 +40,16 @@ const MOST_UNDO: usize = 100;
 struct Data {
     sounds: Vec<Arc<Sound>>,
     groups: Arc<Groups>,
-    machines: Vec<Named>,
-    tags: Vec<Named>,
+    machines: Vec<NamedId>,
+    tags: Vec<NamedId>,
     collections: Vec<Collection>,
     roots: Vec<PathBuf>,
     /// The first sounds of each kit and pack.
     previews: HashMap<i64, Vec<PathBuf>>,
     /// Packs in zip files that could be unpacked.
-    zips: Vec<library::Zip>,
+    zips: Vec<library::WaitingZip>,
     /// The kit or pack that is open, if it is there.
-    open: Option<(Collection, Vec<Item>)>,
+    open: Option<(Collection, Vec<CollectionItem>)>,
     /// The folders in those that the user left out.
     left_out: Vec<PathBuf>,
 }
@@ -66,18 +66,18 @@ fn read(
     let conn = library::open_to_read(db)?;
     let mut sounds = library::sounds(&conn)?;
     keep_same(before, &mut sounds);
-    browse::sort(&mut sounds, sort.0, sort.1);
+    browse::sort_sounds(&mut sounds, sort.0, sort.1);
     let collections = library::collections(&conn)?;
     let open = collections.iter().find(|c| Some(c.id) == open).cloned();
     Ok(Data {
-        open: open.map(|c| library::items(&conn, c.id).map(|items| (c, items))).transpose()?,
-        groups: Groups::find_again(groups, &sounds),
+        open: open.map(|c| library::collection_items(&conn, c.id).map(|items| (c, items))).transpose()?,
+        groups: Groups::find_if_changed(groups, &sounds),
         sounds,
         machines: library::machines(&conn)?,
         tags: library::tags(&conn)?,
         collections,
         roots: library::roots(&conn)?,
-        left_out: library::left_out(&conn)?,
+        left_out: library::left_out_folders(&conn)?,
         previews: library::collection_previews(&conn)?,
         zips: library::waiting_zips(&conn)?,
     })
@@ -111,7 +111,7 @@ pub struct Window {
     /// Whether its keys play the slots of the open kit, not the sound in the player.
     midi_plays_kit: Cell<bool>,
     /// The groups that are open in the list.
-    open_groups: RefCell<HashSet<Id>>,
+    open_groups: RefCell<HashSet<GroupId>>,
     /// The group that was chosen last, if it has notes: each MIDI key plays the nearest one.
     instrument: RefCell<Option<Rc<Group>>>,
     /// Puts off reading its notes until the choice rests.
@@ -139,7 +139,7 @@ pub struct Window {
     shown_filter: RefCell<Filter>,
     /// The kit or pack that is to be open. (The panel has what has been read of it.)
     open: Cell<Option<i64>>,
-    undo: RefCell<Vec<(String, Undo)>>,
+    undo: RefCell<Vec<(String, UndoSteps)>>,
     /// The number of the latest reading: one that is overtaken isn't shown.
     reading: Cell<u64>,
     is_damage_told: Cell<bool>,
@@ -459,8 +459,8 @@ impl Window {
         add("add-folder", |w| w.add_folder());
         add("add-zips", |w| w.add_zips());
         add("folders", |w| w.show_folders());
-        add("new-kit", |w| w.new_collection(library::Kind::Kit, vec![]));
-        add("new-pack", |w| w.new_collection(library::Kind::Pack, vec![]));
+        add("new-kit", |w| w.new_collection(library::CollectionKind::Kit, vec![]));
+        add("new-pack", |w| w.new_collection(library::CollectionKind::Pack, vec![]));
         add("add-to-open", |w| w.add_to_open());
         add("add-heard", |w| w.add_heard());
         add("mute", |w| w.bar.mute_or_not());
@@ -478,8 +478,8 @@ impl Window {
         add("export", |w| w.export());
         add("send", |w| w.send());
         add("stop", |w| w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
-        add("heard-to-new-kit", |w| w.new_collection(library::Kind::Kit, w.heard()));
-        add("heard-to-new-pack", |w| w.new_collection(library::Kind::Pack, w.heard()));
+        add("heard-to-new-kit", |w| w.new_collection(library::CollectionKind::Kit, w.heard()));
+        add("heard-to-new-pack", |w| w.new_collection(library::CollectionKind::Pack, w.heard()));
         // What a menu is about goes with its actions: a folder, or the id of a kit or pack.
         let on_folder = |name: &str, f: fn(&This, PathBuf)| {
             self.window.add_action(&ui::action_with(name, self, move |w, path: String| f(w, path.into())))
@@ -508,7 +508,7 @@ impl Window {
             }
         }));
         let weak = Rc::downgrade(self);
-        self.window.add_action(&ui::switch_action("groups", settings::groups(), move |on| {
+        self.window.add_action(&ui::switch_action("groups", settings::shows_groups(), move |on| {
             if let Some(w) = weak.upgrade() {
                 w.set_groups(on);
             }
@@ -522,8 +522,8 @@ impl Window {
         }));
         self.window.add_action(&ui::switch_action(
             "play-at-once",
-            settings::plays_at_once(),
-            settings::set_plays_at_once,
+            settings::plays_when_chosen(),
+            settings::set_plays_when_chosen,
         ));
     }
 
@@ -542,8 +542,8 @@ impl Window {
         let weak = Rc::downgrade(self);
         self.search.connect_search_changed(move |s| {
             let Some(w) = weak.upgrade() else { return };
-            let filter = Filter { text: s.text().trim().to_owned(), ..w.filter.borrow().clone() };
-            if filter.text != w.filter.borrow().text {
+            let filter = Filter { search_text: s.text().trim().to_owned(), ..w.filter.borrow().clone() };
+            if filter.search_text != w.filter.borrow().search_text {
                 w.set_filter(Filter { group: None, ..filter });
             }
         });
@@ -572,7 +572,7 @@ impl Window {
         self.list.connect_sort(move || {
             let Some(w) = weak.upgrade() else { return };
             let (by, reverse) = w.list.sort();
-            browse::sort(&mut w.data.borrow_mut().sounds, by, reverse);
+            browse::sort_sounds(&mut w.data.borrow_mut().sounds, by, reverse);
             w.show();
         });
         let weak = Rc::downgrade(self);
@@ -646,7 +646,7 @@ impl Window {
     /// Return, or a double click, on what is at a place of the list or grid.
     fn activate(self: &This, at: u32) {
         match self.items().at(at) {
-            Some(items::Item::Tile(tile)) => self.open_place(&tile.place),
+            Some(items::Item::Tile(tile)) => self.open_place(&tile.target),
             Some(items::Item::Group(group, _)) => self.open_group(group.id.clone()),
             _ if self.panel.open_id().is_some() => self.add_to_open(),
             _ => self.bar.play_again(),
@@ -717,7 +717,7 @@ impl Window {
                     // Another order was chosen meanwhile.
                     let now = w.list.sort();
                     if now != sort {
-                        browse::sort(&mut data.sounds, now.0, now.1);
+                        browse::sort_sounds(&mut data.sounds, now.0, now.1);
                     }
                     let names = data.machines.iter().map(|m| (m.id, m.name.clone())).collect();
                     w.list.machine_names.replace(names);
@@ -725,10 +725,10 @@ impl Window {
                     for (facet, there) in
                         [(browse::Facet::Machine, &data.machines), (browse::Facet::Tag, &data.tags)]
                     {
-                        w.filter.borrow_mut().forget_all_but(facet, there);
+                        w.filter.borrow_mut().drop_missing_choices(facet, there);
                     }
                     // (Its files may have gone.)
-                    w.filter.borrow_mut().group.take_if(|id| data.groups.name(id).is_none());
+                    w.filter.borrow_mut().group.take_if(|id| data.groups.group_name(id).is_none());
                     w.grid.shapes.leave_out(std::mem::take(&mut data.left_out));
                     w.data.replace(data);
                     if w.open.get() == open {
@@ -752,11 +752,11 @@ impl Window {
         let data = self.data.borrow();
         let filter = self.filter.borrow().clone();
         let of_group = filter.group.as_ref().map(|id| {
-            let mut sounds = data.groups.open(id, &data.sounds);
+            let mut sounds = data.groups.sounds_of_group(id, &data.sounds);
             self.sort_parts(&mut sounds);
             sounds
         });
-        let shown = browse::show(of_group.as_ref().unwrap_or(&data.sounds), &filter);
+        let shown = browse::filter_sounds(of_group.as_ref().unwrap_or(&data.sounds), &filter);
         let (all, count) = (data.sounds.len(), shown.sounds.len());
         self.title.set_text(&if count == all {
             tn!("count.sounds", all)
@@ -776,7 +776,7 @@ impl Window {
         self.enable("undo", !self.undo.borrow().is_empty());
         self.enable("add-heard", self.bar.current().is_some());
         self.show_open(&data.collections);
-        let group = filter.group.as_ref().and_then(|id| data.groups.name(id));
+        let group = filter.group.as_ref().and_then(|id| data.groups.group_name(id));
         self.show_way(filter.folder.as_deref(), &data.roots, group);
         let contents = Contents {
             filter: &filter,
@@ -810,10 +810,10 @@ impl Window {
         let mut filter = Filter { group: None, ..self.filter.borrow().clone() };
         match pick {
             Pick::All => return WidgetExt::activate_action(&self.window, "win.show-all", None).unwrap_or(()),
-            Pick::Favourites => filter.favourites = !filter.favourites,
-            Pick::Only(facet, value) => filter.only(facet, value),
+            Pick::Favourites => filter.is_favourites_only = !filter.is_favourites_only,
+            Pick::Only(facet, value) => filter.choose_only(facet, value),
             Pick::Toggle(facet, value) => filter.toggle(facet, value),
-            Pick::Any(facet) => drop(filter.chosen.remove(&facet)),
+            Pick::Any(facet) => drop(filter.chosen_values.remove(&facet)),
             Pick::Open(id) if self.panel.open_id() == Some(id) => return self.close_collection(),
             Pick::Open(id) => return self.open_collection(id),
             Pick::NewMachine => return self.edit_machine(None),
@@ -831,7 +831,7 @@ impl Window {
     ) {
         let (weak, writer) = (Rc::downgrade(self), self.writer.clone());
         glib::spawn_future_local(async move {
-            let done = writer.run(move |c| library::change(c, f)).await;
+            let done = writer.run(move |c| library::make_undoable_change(c, f)).await;
             let Some(w) = weak.upgrade() else { return };
             match done {
                 Ok((out, undo)) => {
@@ -897,16 +897,16 @@ impl Window {
             let genres: HashSet<String> =
                 data.sounds.iter().filter(|s| !s.genre.is_empty()).map(|s| s.genre.to_string()).collect();
             let mut genres: Vec<String> = genres.into_iter().collect();
-            genres.sort_by(|a, b| browse::by_name(a, b));
+            genres.sort_by(|a, b| browse::compare_names(a, b));
             (data.machines.clone(), data.tags.clone(), genres)
         };
         let weak = Rc::downgrade(self);
         dialogs::correct(&self.window, &sounds, &genres, &machines, &tags, move |c| {
             let Some(w) = weak.upgrade() else { return };
-            let has_genre = c.groups.iter().any(|(g, _)| *g == library::Group::Genre);
+            let has_genre = c.groups.iter().any(|(g, _)| *g == library::Category::Genre);
             let write = move |conn: &Connection| {
                 for (group, value) in &c.groups {
-                    library::correct(conn, &ids, *group, value.as_deref())?;
+                    library::correct_category(conn, &ids, *group, value.as_deref())?;
                 }
                 for (machine, on) in &c.machines {
                     library::set_machine(conn, &ids, *machine, *on)?;
@@ -919,7 +919,7 @@ impl Window {
             w.change(t!("done.correct"), write, move |w, ()| {
                 // A new genre may be in other names too.
                 if has_genre {
-                    w.scanner.send(Command::Scan);
+                    w.scanner.send(ScannerCommand::Scan);
                 }
             });
         });
@@ -930,7 +930,7 @@ impl Window {
         let now = id.and_then(|id| {
             let name = data.machines.iter().find(|m| m.id == id)?.name.clone();
             let words = library::machine_words(&self.conn, id).ok()?;
-            let not = library::not_from_machine(&self.conn, id).ok()?;
+            let not = library::sounds_not_from_machine(&self.conn, id).ok()?;
             Some(dialogs::MachineNow { id, name, words, not })
         });
         let id = now.as_ref().map(|n| n.id);
@@ -945,7 +945,7 @@ impl Window {
                 if saved.is_none() {
                     w.tell(&t!("machine.taken"));
                 }
-                w.scanner.send(Command::Scan);
+                w.scanner.send(ScannerCommand::Scan);
             });
         };
         let delete = move || {
@@ -965,8 +965,8 @@ impl Window {
             let is_sure = ui::confirm(&window, &title, &body, &button).await;
             let (true, Some(w)) = (is_sure, weak.upgrade()) else { return };
             let mut filter = w.filter.borrow().clone();
-            if filter.is_on(browse::Facet::Machine, &browse::Value::Id(id)) {
-                filter.toggle(browse::Facet::Machine, browse::Value::Id(id));
+            if filter.is_chosen(browse::Facet::Machine, &browse::FacetValue::Id(id)) {
+                filter.toggle(browse::Facet::Machine, browse::FacetValue::Id(id));
             }
             w.set_filter(filter);
             w.change(
@@ -1029,7 +1029,7 @@ impl Window {
             return self.show_folders();
         }
         self.tell(&t!("folders.was_left_out", name = fsx::name_of(&folder)));
-        self.scanner.send(Command::LeaveOut(folder));
+        self.scanner.send(ScannerCommand::LeaveOut(folder));
     }
 
     fn show_in_files(&self, path: &Path) {
@@ -1051,9 +1051,9 @@ impl Window {
         }
     }
 
-    fn hear(self: &This, event: Event) {
+    fn hear(self: &This, event: ScannerEvent) {
         match event {
-            Event::Busy(on) => {
+            ScannerEvent::ScanRunning(on) => {
                 if !self.is_working.get() {
                     self.work_stop.set_visible(false);
                     self.work_progress.set_visible(false);
@@ -1062,7 +1062,7 @@ impl Window {
                     self.work_bar.set_reveal_child(on && self.data.borrow().sounds.is_empty());
                 }
             }
-            Event::Progress(done, total) => {
+            ScannerEvent::Progress(done, total) => {
                 if !self.is_working.get() {
                     self.work_text.set_text(&t!("window.reading", done = done, total = total));
                     self.work_progress.set_visible(true);
@@ -1070,7 +1070,7 @@ impl Window {
                     self.work_bar.set_reveal_child(total > 500);
                 }
             }
-            Event::Scanned { is_quiet, has_changes } => {
+            ScannerEvent::Scanned { is_quiet, has_changes } => {
                 self.is_quiet.set(is_quiet);
                 // (It may only have been a cover that came or went.)
                 self.grid.shapes.read_again(has_changes);
@@ -1081,10 +1081,10 @@ impl Window {
                     self.tell_of_zips();
                 }
             }
-            Event::Changed => self.reload(),
-            Event::Error(e) => self.tell(&t!("error.library", error = e)),
-            Event::NoBackup(e) => self.tell(&t!("backup.failed", error = e)),
-            Event::Damaged(e) => self.library_is_damaged(&e),
+            ScannerEvent::FoldersChanged => self.reload(),
+            ScannerEvent::Error(e) => self.tell(&t!("error.library", error = e)),
+            ScannerEvent::BackupFailed(e) => self.tell(&t!("backup.failed", error = e)),
+            ScannerEvent::Damaged(e) => self.library_is_damaged(&e),
         }
     }
 

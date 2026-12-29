@@ -9,7 +9,7 @@ use gtk::{gio, glib};
 use super::{This, Window};
 use crate::panel::Act;
 use crate::{dialogs, items, ui};
-use digistiph_core::library::{self, Collection, Item, Kind, SLOTS};
+use digistiph_core::library::{self, Collection, CollectionItem, CollectionKind, SLOT_COUNT};
 use digistiph_core::{browse, fsx, settings};
 
 /// A folder's name as a kit's: "01. Clean Kit" is "Clean Kit".
@@ -36,7 +36,7 @@ impl Window {
             let read = move || {
                 let conn = library::open_to_read(&db)?;
                 let open = library::collections(&conn)?.into_iter().find(|c| c.id == id);
-                open.map(|c| library::items(&conn, id).map(|items| (c, items))).transpose()
+                open.map(|c| library::collection_items(&conn, id).map(|items| (c, items))).transpose()
             };
             let read = gio::spawn_blocking(read).await;
             // Another was opened meanwhile, or this one closed.
@@ -72,7 +72,7 @@ impl Window {
     }
 
     /// Shows the open one as it has been read.
-    pub(super) fn show_collection(self: &This, read: Option<(Collection, Vec<Item>)>) {
+    pub(super) fn show_collection(self: &This, read: Option<(Collection, Vec<CollectionItem>)>) {
         match read {
             Some((c, items)) => {
                 let is_new = self.panel.open_id() != Some(c.id);
@@ -93,10 +93,10 @@ impl Window {
     }
 
     /// Asks for the name of a new one, with these sounds in it.
-    pub(super) fn new_collection(self: &This, kind: Kind, sounds: Vec<i64>) {
+    pub(super) fn new_collection(self: &This, kind: CollectionKind, sounds: Vec<i64>) {
         let (heading, name) = match kind {
-            Kind::Kit => (t!("kit.new_kit"), t!("kit.kit")),
-            Kind::Pack => (t!("kit.new_pack"), t!("kit.pack")),
+            CollectionKind::Kit => (t!("kit.new_kit"), t!("kit.kit")),
+            CollectionKind::Pack => (t!("kit.new_pack"), t!("kit.pack")),
         };
         let name = library::free_collection_name(&self.conn, &name).unwrap_or(name);
         let (weak, window) = (Rc::downgrade(self), self.window.clone());
@@ -108,8 +108,8 @@ impl Window {
     }
 
     /// Makes one with these sounds, and opens it.
-    fn make_collection(self: &This, name: String, kind: Kind, sounds: Vec<i64>) {
-        let (asked, sampler) = (sounds.len(), settings::sampler());
+    fn make_collection(self: &This, name: String, kind: CollectionKind, sounds: Vec<i64>) {
+        let (asked, sampler) = (sounds.len(), settings::last_sampler());
         let write = move |c: &rusqlite::Connection| {
             let Some(id) = library::create_collection(c, &name, kind, sampler)? else { return Ok(None) };
             Ok(Some((id, library::add_items(c, id, &sounds, 1)?.0)))
@@ -118,7 +118,7 @@ impl Window {
             // (What a change makes is read right after this.)
             Some((id, count)) => {
                 w.open.set(Some(id));
-                w.tell_added(kind == Kind::Kit, asked, count);
+                w.tell_added(kind == CollectionKind::Kit, asked, count);
             }
             None => w.tell(&t!("kit.taken")),
         });
@@ -138,18 +138,18 @@ impl Window {
     pub(super) fn kit_from_folder(self: &This, folder: &Path) {
         let mut sounds: Vec<_> =
             self.data.borrow().sounds.iter().filter(|s| s.path.parent() == Some(folder)).cloned().collect();
-        browse::sort(&mut sounds, browse::SortBy::Name, false);
+        browse::sort_sounds(&mut sounds, browse::SortBy::Name, false);
         // (Of a group the one that stands for it.)
         let mut rows = self.rows(&self.data.borrow(), &browse::Filter::default(), sounds);
         rows.retain(|row| !matches!(row, items::Item::Part(_)));
         let ids: Vec<i64> =
-            rows.iter().filter_map(|r| r.sound()).map(|s| s.id).take(SLOTS as usize).collect();
+            rows.iter().filter_map(|r| r.sound()).map(|s| s.id).take(SLOT_COUNT as usize).collect();
         let name = kit_name(folder);
         let name = library::free_collection_name(&self.conn, &name).unwrap_or(name);
         if rows.len() > ids.len() {
             self.tell(&t!("kit.folder_most", count = rows.len()));
         }
-        self.make_collection(name, Kind::Kit, ids);
+        self.make_collection(name, CollectionKind::Kit, ids);
     }
 
     fn collection(&self, id: i64) -> Option<Collection> {
@@ -232,7 +232,7 @@ impl Window {
 
     /// Adds sounds to a kit or pack, in a kit from slot `from` on, where there is room; and opens it, if it isn't.
     pub(super) fn add_sounds(self: &This, id: i64, sounds: Vec<i64>, from: i64) {
-        let Some(is_kit) = self.collection(id).map(|c| c.kind == Kind::Kit) else { return };
+        let Some(is_kit) = self.collection(id).map(|c| c.kind == CollectionKind::Kit) else { return };
         if sounds.is_empty() {
             return;
         }
@@ -283,9 +283,9 @@ impl Window {
                 // (At once, for an export may come right after. If it can't be saved, it is shown as it was.)
                 self.panel.show_sampler(sampler);
                 self.show_open(&self.data.borrow().collections);
-                let write = move |c: &rusqlite::Connection| library::set_sampler(c, id, sampler);
+                let write = move |c: &rusqlite::Connection| library::set_collection_sampler(c, id, sampler);
                 // The next one is for it too.
-                self.change(t!("done.sampler"), write, move |_, ()| settings::set_sampler(sampler));
+                self.change(t!("done.sampler"), write, move |_, ()| settings::set_last_sampler(sampler));
             }
             // One sound dropped on a slot goes there, whatever is in it; several where there is room.
             Act::Drop(sounds, place) => match (&sounds[..], place) {

@@ -10,7 +10,7 @@ use gtk::{gdk, gio, glib};
 use super::{Data, This, Window};
 use crate::items::{Item, Items};
 use crate::ui;
-use digistiph_core::browse::{self, Filter, Place, SortBy, Tile};
+use digistiph_core::browse::{self, Filter, SortBy, Tile, TileTarget};
 use digistiph_core::library::{Collection, Sound};
 use digistiph_core::{fsx, groups, settings};
 
@@ -39,7 +39,7 @@ impl Window {
     }
 
     pub(super) fn set_groups(self: &This, on: bool) {
-        settings::set_groups(on);
+        settings::set_shows_groups(on);
         let filter = self.filter.borrow().clone();
         if filter.group.is_some() {
             self.set_filter(Filter { group: None, ..filter });
@@ -56,7 +56,7 @@ impl Window {
         }
         let rows = data.groups.rows(sounds);
         let (by, reverse) = self.list.sort();
-        let rows = if by == SortBy::Name { browse::sort_groups(rows, reverse) } else { rows };
+        let rows = if by == SortBy::Name { browse::place_multisamples(rows, reverse) } else { rows };
         let open = self.open_groups.borrow();
         if open.is_empty() || self.is_on("grid") {
             return rows.into_iter().map(Item::from).collect();
@@ -81,12 +81,12 @@ impl Window {
         match self.list.sort() {
             (SortBy::Name, false) => {}
             (SortBy::Name, true) => sounds.reverse(),
-            (by, reverse) => browse::sort(sounds, by, reverse),
+            (by, reverse) => browse::sort_sounds(sounds, by, reverse),
         }
     }
 
     /// Opens a group in the list, or closes it.
-    fn fold(self: &This, id: &groups::Id) {
+    fn fold(self: &This, id: &groups::GroupId) {
         let was_open = self.open_groups.borrow_mut().remove(id);
         let find = |i: &Item| i.group().filter(|g| g.id == *id).map(|g| g.sounds.clone());
         let mut parts = self.list.items.find(find).filter(|_| !was_open);
@@ -115,15 +115,15 @@ impl Window {
     /// The grid's items: the folders in the one that shows, the kits and packs, and its sounds. A search finds
     /// sounds, wherever they are.
     pub(super) fn grid_items(&self, data: &Data, filter: &Filter, sounds: Vec<Arc<Sound>>) -> Vec<Item> {
-        if !filter.text.is_empty() || filter.group.is_some() {
+        if !filter.search_text.is_empty() || filter.group.is_some() {
             return self.rows(data, filter, sounds);
         }
-        let (folders, own) = browse::in_folder(&sounds, filter.folder.as_deref(), &data.roots);
+        let (folders, own) = browse::folder_contents(&sounds, filter.folder.as_deref(), &data.roots);
         let of_collection = |c: &Collection| Tile {
-            place: Place::Collection(c.id, c.kind),
+            target: TileTarget::Collection(c.id, c.kind),
             name: c.name.clone(),
-            count: c.count,
-            previews: data.previews.get(&c.id).cloned().unwrap_or_default(),
+            sound_count: c.sound_count,
+            preview_paths: data.previews.get(&c.id).cloned().unwrap_or_default(),
         };
         let collections = data.collections.iter().filter(|_| filter.is_empty()).map(of_collection);
         let tiles = collections.chain(folders).map(|t| Item::Tile(Rc::new(t)));
@@ -132,7 +132,7 @@ impl Window {
 
     /// Shows the way to the folder, and to the group that is open: each step is a button, but for the last.
     pub(super) fn show_way(self: &This, folder: Option<&Path>, roots: &[PathBuf], group: Option<&str>) {
-        let way = folder.map(|f| browse::way_to(f, roots)).unwrap_or_default();
+        let way = folder.map(|f| browse::folders_down_to(f, roots)).unwrap_or_default();
         // (An only library folder is where the library begins.)
         let way = if roots.len() == 1 && !way.is_empty() { &way[1..] } else { &way[..] };
         let new = Some((way.to_vec(), group.map(str::to_owned)));
@@ -181,17 +181,17 @@ impl Window {
         self.set_filter(filter);
         let below = |from: PathBuf| {
             let is_below = |p: &Path| folder.as_ref().is_none_or(|f| p != f && p.starts_with(f));
-            from.ancestors().filter(|p| is_below(p)).map(|p| Place::Folder(p.to_path_buf())).collect()
+            from.ancestors().filter(|p| is_below(p)).map(|p| TileTarget::Folder(p.to_path_buf())).collect()
         };
-        let places: Vec<Place> = from.map(below).unwrap_or_default();
+        let places: Vec<TileTarget> = from.map(below).unwrap_or_default();
         let items = self.items();
-        if !items.focus_on(|i| matches!(i, Item::Tile(t) if places.contains(&t.place))) {
+        if !items.focus_on(|i| matches!(i, Item::Tile(t) if places.contains(&t.target))) {
             items.focus_first();
         }
     }
 
     /// Shows the sounds of a group: in the list below it, or takes them away again; in the grid one by one.
-    pub(super) fn open_group(self: &This, id: groups::Id) {
+    pub(super) fn open_group(self: &This, id: groups::GroupId) {
         if !self.is_on("grid") {
             return self.fold(&id);
         }
@@ -214,10 +214,10 @@ impl Window {
         }
     }
 
-    pub(super) fn open_place(self: &This, place: &Place) {
+    pub(super) fn open_place(self: &This, place: &TileTarget) {
         match place {
-            Place::Folder(path) => self.go_to(Some(path.clone())),
-            Place::Collection(id, _) => self.open_collection(*id),
+            TileTarget::Folder(path) => self.go_to(Some(path.clone())),
+            TileTarget::Collection(id, _) => self.open_collection(*id),
         }
     }
 
@@ -225,8 +225,8 @@ impl Window {
     pub(super) fn show_tile_menu(self: &This, tile: &Tile, at: &gtk::Widget, x: f64, y: f64) {
         let menu = gio::Menu::new();
         let section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
-        match &tile.place {
-            Place::Folder(path) => {
+        match &tile.target {
+            TileTarget::Folder(path) => {
                 let Some(folder) = path.to_str() else { return };
                 let on = |action: &str| ui::action_on(action, &folder);
                 section(&[(t!("menu.open"), on("win.go-to"))]);
@@ -240,7 +240,7 @@ impl Window {
                     (t!("menu.leave_this_out"), on("win.leave-out")),
                 ]);
             }
-            Place::Collection(id, _) => {
+            TileTarget::Collection(id, _) => {
                 let on = |action: &str| ui::action_on(action, id);
                 section(&[(t!("menu.open"), on("win.open-kit"))]);
                 section(&[

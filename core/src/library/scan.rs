@@ -11,60 +11,60 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use md5::{Digest, Md5};
 use rusqlite::{Connection, params};
 
-use super::{KEEP_MISSING_SECS, Sound, begin, mtime_of, now, text};
+use super::{KEEP_MISSING_SOUNDS_SECS, Sound, begin_transaction, modified_secs, now_secs, path_text};
 use crate::{audio, classify, threads, zips};
 
 /// How many new sounds are written in one transaction. Few enough that other connections needn't wait long to write.
-const BATCH: usize = 1000;
+const SOUNDS_PER_BATCH: usize = 1000;
 
-fn paths(conn: &Connection, table: &str) -> rusqlite::Result<Vec<PathBuf>> {
+fn read_paths(conn: &Connection, table: &str) -> rusqlite::Result<Vec<PathBuf>> {
     conn.prepare(&format!("SELECT path FROM {table} ORDER BY path COLLATE NOCASE"))?
-        .query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?
+        .query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?
         .collect()
 }
 
 /// The folders in the library.
 pub fn roots(conn: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
-    paths(conn, "roots")
+    read_paths(conn, "roots")
 }
 
 /// The folders within the library's folders that the user has left out of it.
-pub fn left_out(conn: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
-    paths(conn, "left_out")
+pub fn left_out_folders(conn: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+    read_paths(conn, "left_out")
 }
 
 /// Adds a folder to the library. If it had been left out, it no longer is.
 pub fn add_root(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
-    let Some(path) = text(path) else { return Ok(()) };
-    let tx = begin(conn)?;
-    tx.execute("DELETE FROM left_out WHERE path = ?1", [path])?;
-    tx.execute("INSERT OR IGNORE INTO roots (path) VALUES (?1)", [path])?;
-    tx.commit()
+    let Some(path) = path_text(path) else { return Ok(()) };
+    let transaction = begin_transaction(conn)?;
+    transaction.execute("DELETE FROM left_out WHERE path = ?1", [path])?;
+    transaction.execute("INSERT OR IGNORE INTO roots (path) VALUES (?1)", [path])?;
+    transaction.commit()
 }
 
 /// Takes a folder out of the library. What the user has said about its sounds is kept, and is there again if the
 /// folder is added again.
 pub fn remove_root(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM roots WHERE path = ?1", params![text(path)])?;
+    conn.execute("DELETE FROM roots WHERE path = ?1", params![path_text(path)])?;
     Ok(())
 }
 
 /// Leaves out a folder that is within one of the library's folders.
-pub fn leave_out(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
-    conn.execute("INSERT OR IGNORE INTO left_out (path) VALUES (?1)", params![text(path)])?;
+pub fn leave_out_folder(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
+    conn.execute("INSERT OR IGNORE INTO left_out (path) VALUES (?1)", params![path_text(path)])?;
     Ok(())
 }
 
 /// Takes back a folder that was left out.
-pub fn take_back_in(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM left_out WHERE path = ?1", params![text(path)])?;
+pub fn take_folder_back_in(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM left_out WHERE path = ?1", params![path_text(path)])?;
     Ok(())
 }
 
 /// Whether a library folder is missing or empty. Its disk is probably not plugged in then (the folder where a disk
 /// was may be left, but empty), so its sounds don't count as gone.
-pub fn is_away(root: &Path) -> bool {
-    std::fs::read_dir(root).map_or(true, |mut d| d.next().is_none())
+pub fn is_unavailable(root: &Path) -> bool {
+    std::fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none())
 }
 
 /// How many sounds a scan found to be new, changed, and so on.
@@ -73,10 +73,10 @@ pub struct ScanReport {
     pub added: usize,
     pub changed: usize,
     pub moved: usize,
-    pub gone: usize,
-    pub back: usize,
+    pub disappeared: usize,
+    pub returned: usize,
     /// Sounds whose guessed instrument, genre, type or machines became others, without a change in the file.
-    pub guessed: usize,
+    pub guessed_again: usize,
     /// Zip files that were added, changed or removed.
     pub zips: usize,
 }
@@ -88,7 +88,7 @@ impl ScanReport {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Found {
+pub(super) struct FileState {
     size: i64,
     mtime: i64,
     added: i64,
@@ -96,23 +96,23 @@ pub(super) struct Found {
 
 /// The sounds and zip files that a scan has found in the folders, by their paths.
 #[derive(Default)]
-pub(super) struct Files {
-    sounds: HashMap<String, Found>,
-    pub(super) zips: HashMap<String, Found>,
+pub(super) struct FoundFiles {
+    sounds: HashMap<String, FileState>,
+    pub(super) zips: HashMap<String, FileState>,
 }
 
 /// Adds the sounds and zip files in `root` and the folders below it to `found_files`. Skips hidden folders, links to
 /// folders, and the folders in `left_out`. A hidden folder that an unfinished unpacking left long ago is removed.
-pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
-    let mut dirs = vec![dir.to_path_buf()];
+pub(super) fn find_files(root: &Path, left_out: &HashSet<PathBuf>, found_files: &mut FoundFiles) {
+    let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         if left_out.contains(&dir) {
             continue;
         }
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
+            let Ok(file_type) = entry.file_type() else { continue };
+            if file_type.is_dir() {
                 if !audio::is_skipped_folder(&entry.file_name().to_string_lossy()) {
                     dirs.push(path);
                 } else {
@@ -120,19 +120,21 @@ pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
                 }
                 continue;
             }
-            let of_its_sort = match path.as_path() {
-                p if audio::is_sound_file(p) => &mut out.sounds,
-                p if zips::is_zip(p) => &mut out.zips,
+            let files_of_type = match path.as_path() {
+                path if audio::is_sound_file(path) => &mut found_files.sounds,
+                path if zips::is_zip(path) => &mut found_files.zips,
                 _ => continue,
             };
-            let (Some(key), Ok(meta)) = (text(&path), std::fs::metadata(&path)) else { continue };
-            if meta.is_file() {
-                let found = Found {
-                    size: meta.size() as i64,
-                    mtime: mtime_of(&meta),
-                    added: super::arrived_of(&meta),
+            let (Some(path_key), Ok(metadata)) = (path_text(&path), std::fs::metadata(&path)) else {
+                continue;
+            };
+            if metadata.is_file() {
+                let file_state = FileState {
+                    size: metadata.size() as i64,
+                    mtime: modified_secs(&metadata),
+                    added: super::arrival_secs(&metadata),
                 };
-                of_its_sort.insert(key.to_owned(), found);
+                files_of_type.insert(path_key.to_owned(), file_state);
             }
         }
     }
@@ -143,24 +145,25 @@ pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
 fn fingerprint(path: &Path, size: i64) -> Option<String> {
     let bytes = crate::fsx::first_bytes::<16384>(path)?;
     let hash = Md5::digest(&bytes);
-    Some(hash.iter().fold(format!("{size:x}-"), |s, b| s + &format!("{b:02x}")))
+    Some(hash.iter().fold(format!("{size:x}-"), |text, byte| text + &format!("{byte:02x}")))
 }
 
 /// The names of the folders a sound is in, the nearest first, up to the library's folder.
 pub(super) fn folder_names<'a>(path: &'a Path, roots: &[PathBuf]) -> Vec<&'a str> {
-    let root = roots.iter().filter(|r| path.starts_with(r)).min_by_key(|r| r.components().count());
-    let above = path.ancestors().skip(1);
-    let names = above.take_while(|a| root.is_none_or(|r| a.starts_with(r)));
-    names.filter_map(|a| a.file_name()?.to_str()).collect()
+    let root =
+        roots.iter().filter(|root| path.starts_with(root)).min_by_key(|root| root.components().count());
+    let ancestors = path.ancestors().skip(1);
+    let names = ancestors.take_while(|folder| root.is_none_or(|root| folder.starts_with(root)));
+    names.filter_map(|folder| folder.file_name()?.to_str()).collect()
 }
 
-fn stem(path: &Path) -> &str {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
+fn file_stem(path: &Path) -> &str {
+    path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default()
 }
 
 /// What the name of a folder says about the sounds in it.
-struct Folder {
-    said: classify::Said,
+struct FolderClues {
+    name_clues: classify::NameClues,
     /// The ids of the machines whose spelling is in the folder's name.
     machines: Vec<i64>,
 }
@@ -171,63 +174,74 @@ struct Guesser {
     own_genres: Vec<String>,
     genres: classify::Genres,
     /// The spellings by which machines are found, each with the id of its machine.
-    machines: Vec<(i64, String)>,
+    machine_words: Vec<(i64, String)>,
     /// The same spellings in the same order, ready to be looked for.
     spellings: Vec<classify::Spelling>,
     /// What the names of folders say, kept because many sounds are in the same folders.
-    folders: RefCell<HashMap<String, Rc<Folder>>>,
+    known_folders: RefCell<HashMap<String, Rc<FolderClues>>>,
 }
 
 impl Guesser {
     fn new(conn: &Connection) -> rusqlite::Result<Guesser> {
         let own_genres = super::own_genres(conn)?;
-        let machines: Vec<(i64, String)> = conn
+        let machine_words: Vec<(i64, String)> = conn
             .prepare("SELECT machine, word FROM machine_words ORDER BY machine, word")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         Ok(Guesser {
             roots: roots(conn)?,
             genres: classify::Genres::new(&own_genres),
             own_genres,
-            spellings: machines.iter().map(|(_, word)| classify::Spelling::new(word)).collect(),
-            machines,
-            folders: RefCell::default(),
+            spellings: machine_words.iter().map(|(_, word)| classify::Spelling::new(word)).collect(),
+            machine_words,
+            known_folders: RefCell::default(),
         })
     }
 
-    fn machines_in(&self, name: &str, is_file: bool) -> Vec<i64> {
-        classify::spelled_in(name, is_file, &self.spellings).into_iter().map(|i| self.machines[i].0).collect()
+    fn machines_named_in(&self, name: &str, is_file: bool) -> Vec<i64> {
+        classify::find_spellings(name, is_file, &self.spellings)
+            .into_iter()
+            .map(|spelling_index| self.machine_words[spelling_index].0)
+            .collect()
     }
 
-    fn folder(&self, name: &str) -> Rc<Folder> {
-        if let Some(known) = self.folders.borrow().get(name) {
-            return known.clone();
+    fn folder_clues(&self, name: &str) -> Rc<FolderClues> {
+        if let Some(known_folder) = self.known_folders.borrow().get(name) {
+            return known_folder.clone();
         }
-        let said = classify::read_name(name, &self.genres);
-        let folder = Rc::new(Folder { said, machines: self.machines_in(name, false) });
-        self.folders.borrow_mut().insert(name.to_owned(), folder.clone());
-        folder
+        let name_clues = classify::read_name(name, &self.genres);
+        let folder_clues = Rc::new(FolderClues { name_clues, machines: self.machines_named_in(name, false) });
+        self.known_folders.borrow_mut().insert(name.to_owned(), folder_clues.clone());
+        folder_clues
     }
 
     /// What the sound seems to be, and the machines it seems to be from.
     fn guess(&self, path: &Path, seconds: Option<f64>) -> (classify::Guess, HashSet<i64>) {
-        let folders: Vec<Rc<Folder>> =
-            folder_names(path, &self.roots).into_iter().map(|name| self.folder(name)).collect();
-        let file = classify::read_name(stem(path), &self.genres);
-        let mut machines: HashSet<i64> = self.machines_in(stem(path), true).into_iter().collect();
-        machines.extend(folders.iter().flat_map(|f| &f.machines));
-        (classify::guess(&file, folders.iter().map(|f| &f.said), seconds), machines)
+        let folder_clues: Vec<Rc<FolderClues>> =
+            folder_names(path, &self.roots).into_iter().map(|name| self.folder_clues(name)).collect();
+        let file_clues = classify::read_name(file_stem(path), &self.genres);
+        let mut machines: HashSet<i64> = self.machines_named_in(file_stem(path), true).into_iter().collect();
+        machines.extend(folder_clues.iter().flat_map(|folder| &folder.machines));
+        (
+            classify::guess(&file_clues, folder_clues.iter().map(|folder| &folder.name_clues), seconds),
+            machines,
+        )
     }
 }
 
 /// Writes down which machines a sound was found to be from, in place of those found before. What the user has said
 /// about its machines stays.
-fn write_machines(conn: &Connection, sound: i64, machines: &HashSet<i64>) -> rusqlite::Result<()> {
+fn write_found_machines(
+    conn: &Connection,
+    sound_id: i64,
+    machine_ids: &HashSet<i64>,
+) -> rusqlite::Result<()> {
     conn.prepare_cached("DELETE FROM sound_machines WHERE sound = ?1 AND state = 'found'")?
-        .execute([sound])?;
-    let mut add = conn.prepare_cached("INSERT OR IGNORE INTO sound_machines VALUES (?1, ?2, 'found')")?;
-    for machine in machines {
-        add.execute([sound, *machine])?;
+        .execute([sound_id])?;
+    let mut add_machine =
+        conn.prepare_cached("INSERT OR IGNORE INTO sound_machines VALUES (?1, ?2, 'found')")?;
+    for machine_id in machine_ids {
+        add_machine.execute([sound_id, *machine_id])?;
     }
     Ok(())
 }
@@ -241,68 +255,79 @@ pub struct MachinePlace {
     pub sounds: Vec<i64>,
     /// Sounds here that the user has already said aren't from the machine. They stay so even if the user says yes to
     /// the folder.
-    pub out: Vec<i64>,
+    pub excluded_sounds: Vec<i64>,
     /// Whether the sounds are taken to be from the machine: false if the user has said no to all of them.
-    pub is_on: bool,
+    pub has_machine_sounds: bool,
 }
 
 /// Finds the sounds that have any of these spellings of a machine in the name of their file or folders, and groups
 /// them by folder. `excluded_ids`: the sounds that the user has said aren't from the machine.
-pub fn places_of_machine(
+pub fn find_machine_places(
     sounds: &[Arc<Sound>],
     roots: &[PathBuf],
-    words: &[String],
-    not: &HashSet<i64>,
+    spellings: &[String],
+    excluded_ids: &HashSet<i64>,
 ) -> Vec<MachinePlace> {
-    let spellings: Vec<_> = words.iter().map(|w| classify::Spelling::new(w)).collect();
-    let mut known = HashMap::<&str, bool>::new();
+    let parsed_spellings: Vec<_> =
+        spellings.iter().map(|spelling| classify::Spelling::new(spelling)).collect();
+    let mut is_named_by_folder = HashMap::<&str, bool>::new();
     let mut places = BTreeMap::<&str, Vec<i64>>::new();
-    for s in sounds {
-        let highest = folder_names(&s.path, roots).into_iter().rev().find(|&name| {
-            *known.entry(name).or_insert_with(|| !classify::spelled_in(name, false, &spellings).is_empty())
+    for sound in sounds {
+        let highest = folder_names(&sound.path, roots).into_iter().rev().find(|&name| {
+            *is_named_by_folder
+                .entry(name)
+                .or_insert_with(|| !classify::find_spellings(name, false, &parsed_spellings).is_empty())
         });
-        if highest.is_some() || !classify::spelled_in(stem(&s.path), true, &spellings).is_empty() {
-            places.entry(highest.unwrap_or(&s.folder)).or_default().push(s.id);
+        if highest.is_some()
+            || !classify::find_spellings(file_stem(&sound.path), true, &parsed_spellings).is_empty()
+        {
+            places.entry(highest.unwrap_or(&sound.folder)).or_default().push(sound.id);
         }
     }
-    let place = |(name, all): (&str, Vec<i64>)| {
-        let (out, sounds): (Vec<i64>, Vec<i64>) = all.into_iter().partition(|id| not.contains(id));
+    let make_place = |(name, sound_ids): (&str, Vec<i64>)| {
+        let (excluded, included): (Vec<i64>, Vec<i64>) =
+            sound_ids.into_iter().partition(|sound_id| excluded_ids.contains(sound_id));
         // (If the user has said no to every sound here, it was the whole folder that was refused.)
-        let is_on = !sounds.is_empty();
-        let (out, sounds) = if is_on { (out, sounds) } else { (sounds, out) };
-        MachinePlace { name: name.to_owned(), sounds, out, is_on }
+        let is_on = !included.is_empty();
+        let (excluded, included) = if is_on { (excluded, included) } else { (included, excluded) };
+        MachinePlace {
+            name: name.to_owned(),
+            sounds: included,
+            excluded_sounds: excluded,
+            has_machine_sounds: is_on,
+        }
     };
-    places.into_iter().map(place).collect()
+    places.into_iter().map(make_place).collect()
 }
 
-struct Known {
+struct KnownSound {
     id: i64,
     size: i64,
     mtime: i64,
     is_missing: bool,
 }
 
-struct Read {
-    key: String,
-    found: Found,
+struct ReadSound {
+    path: String,
+    file_state: FileState,
     fingerprint: String,
     info: audio::SoundInfo,
 }
 
 /// Reads the length and format of the files, and their fingerprints, on several threads.
-fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> {
-    let read = |_, (key, found): &(String, Found)| {
-        let path = Path::new(key);
+fn read_sounds(files: Vec<(String, FileState)>, on_file_read: &(dyn Fn() + Sync)) -> Vec<ReadSound> {
+    let read_sound = |_, (path_key, file_state): &(String, FileState)| {
+        let path = Path::new(path_key);
         // (No fingerprint: the file is gone again, or can't be read. The next scan tries again.)
-        let fingerprint = fingerprint(path, found.size);
-        let read = fingerprint.map(|fingerprint| {
+        let fingerprint = fingerprint(path, file_state.size);
+        let sound = fingerprint.map(|fingerprint| {
             let info = audio::read_info(path).unwrap_or_default();
-            Read { key: key.clone(), found: *found, fingerprint, info }
+            ReadSound { path: path_key.clone(), file_state: *file_state, fingerprint, info }
         });
-        done();
-        read
+        on_file_read();
+        sound
     };
-    threads::process_in_parallel(&files, 8, || false, read).into_iter().flatten().flatten().collect()
+    threads::process_in_parallel(&files, 8, || false, read_sound).into_iter().flatten().flatten().collect()
 }
 
 /// Brings the library in line with what is in its folders. Reads only files that are new or have changed.
@@ -310,205 +335,239 @@ fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> 
 /// filled in along the way, so that it is right even if the scan fails.
 pub fn scan(
     conn: &Connection,
-    progress: &(dyn Fn(usize, usize) + Sync),
-    r: &mut ScanReport,
+    on_progress: &(dyn Fn(usize, usize) + Sync),
+    report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
     let guesser = Guesser::new(conn)?;
-    let left_out: HashSet<PathBuf> = left_out(conn)?.into_iter().collect();
-    let away: Vec<&PathBuf> = guesser.roots.iter().filter(|r| is_away(r)).collect();
-    let is_in_away = |path: &str| away.iter().any(|a| Path::new(path).starts_with(a));
-    let mut files = Files::default();
-    for root in guesser.roots.iter().filter(|r| !away.contains(r)) {
-        walk(root, &left_out, &mut files);
+    let left_out: HashSet<PathBuf> = left_out_folders(conn)?.into_iter().collect();
+    let unavailable_roots: Vec<&PathBuf> = guesser.roots.iter().filter(|root| is_unavailable(root)).collect();
+    let is_in_unavailable =
+        |path: &str| unavailable_roots.iter().any(|root| Path::new(path).starts_with(root));
+    let mut files = FoundFiles::default();
+    for root in guesser.roots.iter().filter(|root| !unavailable_roots.contains(root)) {
+        find_files(root, &left_out, &mut files);
     }
-    let Files { sounds: mut found, zips } = files;
+    let FoundFiles { sounds: mut sound_files, zips: zip_files } = files;
 
-    let mut known: HashMap<String, Known> = conn
+    let mut known_sounds: HashMap<String, KnownSound> = conn
         .prepare("SELECT path, id, size, mtime, missing_since IS NOT NULL FROM sounds")?
-        .query_map([], |r| {
-            Ok((r.get(0)?, Known { id: r.get(1)?, size: r.get(2)?, mtime: r.get(3)?, is_missing: r.get(4)? }))
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                KnownSound {
+                    id: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime: row.get(3)?,
+                    is_missing: row.get(4)?,
+                },
+            ))
         })?
         .collect::<Result<_, _>>()?;
 
     // Take away the files that haven't changed since the last scan, and note those that had been missing.
-    let mut back = vec![];
-    found.retain(|path, f| {
-        let Some(k) = known.get(path).filter(|k| (k.size, k.mtime) == (f.size, f.mtime)) else {
+    let mut returned_ids = vec![];
+    sound_files.retain(|path, file| {
+        let Some(known_sound) = known_sounds
+            .get(path)
+            .filter(|known_sound| (known_sound.size, known_sound.mtime) == (file.size, file.mtime))
+        else {
             return true;
         };
-        if k.is_missing {
-            back.push(k.id);
+        if known_sound.is_missing {
+            returned_ids.push(known_sound.id);
         }
-        known.remove(path);
+        known_sounds.remove(path);
         false
     });
-    let is_there = |path: &str| found.contains_key(path);
-    let mut gone: Vec<(i64, String)> = known
+    let is_found = |path: &str| sound_files.contains_key(path);
+    let mut gone_sounds: Vec<(i64, String)> = known_sounds
         .iter()
-        .filter(|(path, k)| !k.is_missing && !is_there(path) && !is_in_away(path))
-        .map(|(path, k)| (k.id, path.clone()))
+        .filter(|(path, known_sound)| !known_sound.is_missing && !is_found(path) && !is_in_unavailable(path))
+        .map(|(path, known_sound)| (known_sound.id, path.clone()))
         .collect();
-    gone.sort();
+    gone_sounds.sort();
 
-    let tx = begin(conn)?;
-    for id in &back {
-        tx.execute("UPDATE sounds SET missing_since = NULL WHERE id = ?1", [id])?;
+    let transaction = begin_transaction(conn)?;
+    for sound_id in &returned_ids {
+        transaction.execute("UPDATE sounds SET missing_since = NULL WHERE id = ?1", [sound_id])?;
     }
-    for (id, _) in &gone {
-        tx.execute("UPDATE sounds SET missing_since = ?2 WHERE id = ?1", [*id, now()])?;
+    for (sound_id, _) in &gone_sounds {
+        transaction.execute("UPDATE sounds SET missing_since = ?2 WHERE id = ?1", [*sound_id, now_secs()])?;
     }
-    tx.commit()?;
-    r.back += back.len();
-    r.gone += gone.len();
+    transaction.commit()?;
+    report.returned += returned_ids.len();
+    report.disappeared += gone_sounds.len();
 
-    let mut files: Vec<(String, Found)> = found.into_iter().collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let (total, count) = (files.len(), AtomicUsize::new(0));
-    let done = || {
-        let so_far = count.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut files: Vec<(String, FileState)> = sound_files.into_iter().collect();
+    files.sort_by(|first, second| first.0.cmp(&second.0));
+    let (total, read_count) = (files.len(), AtomicUsize::new(0));
+    let on_file_read = || {
+        let so_far = read_count.fetch_add(1, Ordering::Relaxed) + 1;
         if so_far == total || so_far.is_multiple_of(200) {
-            progress(so_far, total);
+            on_progress(so_far, total);
         }
     };
     let mut files = files.into_iter().peekable();
     while files.peek().is_some() {
-        let batch: Vec<_> = files.by_ref().take(BATCH).collect();
-        let read = read_all(batch, &done);
-        let tx = begin(conn)?;
-        for sound in read {
-            write(&tx, &guesser, &known, sound, r)?;
+        let batch: Vec<_> = files.by_ref().take(SOUNDS_PER_BATCH).collect();
+        let read_batch = read_sounds(batch, &on_file_read);
+        let transaction = begin_transaction(conn)?;
+        for sound in read_batch {
+            write_sound(&transaction, &guesser, &known_sounds, sound, report)?;
         }
-        tx.commit()?;
+        transaction.commit()?;
     }
-    guess_again(conn, &guesser, r)?;
-    look_at_zips(conn, zips, &is_in_away, r)?;
-    forget_old(conn)
+    update_guesses(conn, &guesser, report)?;
+    update_zips(conn, zip_files, &is_in_unavailable, report)?;
+    forget_long_missing(conn)
 }
 
 /// Updates the library's list of zip files. Looks only into those that are new or have changed.
-pub(super) fn look_at_zips(
+pub(super) fn update_zips(
     conn: &Connection,
-    found: HashMap<String, Found>,
-    is_in_away: &dyn Fn(&str) -> bool,
-    r: &mut ScanReport,
+    zip_files: HashMap<String, FileState>,
+    is_in_unavailable: &dyn Fn(&str) -> bool,
+    report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
-    struct Known {
-        as_it_was: (i64, i64),
+    struct KnownZip {
+        size_and_mtime: (i64, i64),
         state: String,
         is_missing: bool,
     }
-    let known: HashMap<String, Known> = conn
+    let known_zips: HashMap<String, KnownZip> = conn
         .prepare("SELECT path, size, mtime, state, missing_since IS NOT NULL FROM zips")?
-        .query_map([], |r| {
-            let as_it_was = (r.get(1)?, r.get(2)?);
-            Ok((r.get(0)?, Known { as_it_was, state: r.get(3)?, is_missing: r.get(4)? }))
+        .query_map([], |row| {
+            let size_and_mtime = (row.get(1)?, row.get(2)?);
+            Ok((row.get(0)?, KnownZip { size_and_mtime, state: row.get(3)?, is_missing: row.get(4)? }))
         })?
         .collect::<Result<_, _>>()?;
-    let gone = known.iter().filter(|(p, k)| !k.is_missing && !found.contains_key(*p) && !is_in_away(p));
-    let gone: Vec<&String> = gone.map(|(p, _)| p).collect();
-    let is_known = |path: &String, f: &Found| known.get(path).filter(|k| k.as_it_was == (f.size, f.mtime));
-    let back = found.iter().filter(|(p, f)| is_known(p, f).is_some_and(|k| k.is_missing));
-    let back: Vec<&String> = back.map(|(p, _)| p).collect();
-    let new: Vec<(&String, &Found)> = found.iter().filter(|(p, f)| is_known(p, f).is_none()).collect();
+    let gone = known_zips.iter().filter(|(path, known_zip)| {
+        !known_zip.is_missing && !zip_files.contains_key(*path) && !is_in_unavailable(path)
+    });
+    let gone: Vec<&String> = gone.map(|(path, _)| path).collect();
+    let find_unchanged = |path: &String, file: &FileState| {
+        known_zips.get(path).filter(|known_zip| known_zip.size_and_mtime == (file.size, file.mtime))
+    };
+    let returned = zip_files
+        .iter()
+        .filter(|(path, file)| find_unchanged(path, file).is_some_and(|known_zip| known_zip.is_missing));
+    let returned: Vec<&String> = returned.map(|(path, _)| path).collect();
+    let new_zips: Vec<(&String, &FileState)> =
+        zip_files.iter().filter(|(path, file)| find_unchanged(path, file).is_none()).collect();
     // What the user has said about zip files that are no longer where they were, by size and date: a new zip file
     // with the same size and date is one of them, moved.
-    let moved: HashMap<(i64, i64), &str> = known
+    let states_of_moved: HashMap<(i64, i64), &str> = known_zips
         .iter()
-        .filter(|(p, k)| k.is_missing || !found.contains_key(*p))
-        .map(|(_, k)| (k.as_it_was, k.state.as_str()))
+        .filter(|(path, known_zip)| known_zip.is_missing || !zip_files.contains_key(*path))
+        .map(|(_, known_zip)| (known_zip.size_and_mtime, known_zip.state.as_str()))
         .collect();
-    let look = |_, (path, _): &(&String, &Found)| match zips::read_contents(Path::new(path)) {
+    let read_contents = |_, (path, _): &(&String, &FileState)| match zips::read_contents(Path::new(path)) {
         Err(zips::Error::NoSounds) => Some(zips::PackContents::default()),
         // The file may still be being copied, or may be readable later, so the next scan looks at it again.
-        other => other.ok(),
+        result => result.ok(),
     };
-    let contents = threads::process_in_parallel(&new, 8, || false, look);
-    let tx = begin(conn)?;
+    let zip_contents = threads::process_in_parallel(&new_zips, 8, || false, read_contents);
+    let transaction = begin_transaction(conn)?;
     for path in &gone {
-        tx.execute("UPDATE zips SET missing_since = ?2 WHERE path = ?1", params![path, super::now()])?;
+        transaction.execute(
+            "UPDATE zips SET missing_since = ?2 WHERE path = ?1",
+            params![path, super::now_secs()],
+        )?;
     }
-    for path in &back {
-        tx.execute("UPDATE zips SET missing_since = NULL WHERE path = ?1", [path])?;
+    for path in &returned {
+        transaction.execute("UPDATE zips SET missing_since = NULL WHERE path = ?1", [path])?;
     }
-    r.zips += gone.len() + back.len();
-    for ((path, f), contents) in new.into_iter().zip(contents) {
-        let Some(c) = contents.flatten() else {
-            r.zips += tx.execute("DELETE FROM zips WHERE path = ?1", [path])?;
+    report.zips += gone.len() + returned.len();
+    for ((path, file), contents) in new_zips.into_iter().zip(zip_contents) {
+        let Some(contents) = contents.flatten() else {
+            report.zips += transaction.execute("DELETE FROM zips WHERE path = ?1", [path])?;
             continue;
         };
-        let state =
-            if known.contains_key(path) { "new" } else { moved.get(&(f.size, f.mtime)).unwrap_or(&"new") };
-        r.zips += tx.execute(
+        let state = if known_zips.contains_key(path) {
+            "new"
+        } else {
+            states_of_moved.get(&(file.size, file.mtime)).unwrap_or(&"new")
+        };
+        report.zips += transaction.execute(
             "INSERT OR REPLACE INTO zips (path, size, mtime, folder, first, original, first_size, sounds, bytes,
              state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 path,
-                f.size,
-                f.mtime,
-                c.pack_name,
-                text(&c.first_sound),
-                text(&c.first_in_zip),
-                c.first_size as i64,
-                c.sound_count as i64,
-                c.bytes as i64,
+                file.size,
+                file.mtime,
+                contents.pack_name,
+                path_text(&contents.first_sound),
+                path_text(&contents.first_in_zip),
+                contents.first_size as i64,
+                contents.sound_count as i64,
+                contents.bytes as i64,
                 state
             ],
         )?;
     }
-    tx.execute("DELETE FROM zips WHERE missing_since < ?1", [super::now() - super::KEEP_MISSING_SECS])?;
-    tx.commit()
+    transaction.execute(
+        "DELETE FROM zips WHERE missing_since < ?1",
+        [super::now_secs() - super::KEEP_MISSING_SOUNDS_SECS],
+    )?;
+    transaction.commit()
 }
 
 /// A zip file in the library's folders that isn't unpacked.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Zip {
+pub struct WaitingZip {
     pub path: PathBuf,
     /// The name of the pack, and of the folder it is to get beside the zip file.
     pub name: String,
     pub sounds: usize,
-    pub bytes: u64,
+    pub unpacked_bytes: u64,
     /// The user hasn't been asked about it.
     pub is_new: bool,
 }
 
-impl Zip {
+impl WaitingZip {
     /// The folder that the pack's own folder is made in.
-    pub fn place(&self) -> &Path {
+    pub fn parent_folder(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new("/"))
     }
 }
 
 /// The zip files with sounds that the user could unpack: those that are there now, aren't unpacked yet, and that the
 /// user hasn't said no to.
-pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
-    let all: Vec<(PathBuf, zips::PackContents, bool)> = conn
+pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<WaitingZip>> {
+    let waiting_rows: Vec<(PathBuf, zips::PackContents, bool)> = conn
         .prepare(
             "SELECT path, folder, first, original, first_size, sounds, bytes, state = 'new' FROM zips
              WHERE state IN ('new', 'later') AND sounds > 0 AND missing_since IS NULL",
         )?
-        .query_map([], |r| {
-            let path = |nr: usize| r.get::<_, String>(nr).map(PathBuf::from);
+        .query_map([], |row| {
+            let path_at = |column: usize| row.get::<_, String>(column).map(PathBuf::from);
             let contents = zips::PackContents {
-                pack_name: r.get(1)?,
-                first_sound: path(2)?,
-                first_in_zip: path(3)?,
-                first_size: r.get::<_, i64>(4)? as u64,
-                sound_count: r.get::<_, i64>(5)? as usize,
-                bytes: r.get::<_, i64>(6)? as u64,
+                pack_name: row.get(1)?,
+                first_sound: path_at(2)?,
+                first_in_zip: path_at(3)?,
+                first_size: row.get::<_, i64>(4)? as u64,
+                sound_count: row.get::<_, i64>(5)? as usize,
+                bytes: row.get::<_, i64>(6)? as u64,
             };
-            Ok((path(0)?, contents, r.get(7)?))
+            Ok((path_at(0)?, contents, row.get(7)?))
         })?
         .collect::<Result<_, _>>()?;
-    let mut waiting: Vec<Zip> = all
+    let mut waiting: Vec<WaitingZip> = waiting_rows
         .into_iter()
         // (The disk that it is on may not be plugged in.)
         .filter(|(path, ..)| path.is_file())
-        .filter_map(|(path, c, is_new)| {
-            let name = c.free_folder_name(&path, path.parent()?).ok()?;
-            Some(Zip { path, name, sounds: c.sound_count, bytes: c.bytes, is_new })
+        .filter_map(|(path, contents, is_new)| {
+            let name = contents.free_folder_name(&path, path.parent()?).ok()?;
+            Some(WaitingZip {
+                path,
+                name,
+                sounds: contents.sound_count,
+                unpacked_bytes: contents.bytes,
+                is_new,
+            })
         })
         .collect();
-    waiting.sort_by_cached_key(|z| (z.name.to_lowercase(), z.path.clone()));
+    waiting.sort_by_cached_key(|zip| (zip.name.to_lowercase(), zip.path.clone()));
     Ok(waiting)
 }
 
@@ -522,141 +581,155 @@ pub enum ZipState {
 
 /// Saves what was decided about zip files. (Those that aren't in the library's folders aren't in its list, and are
 /// ignored.)
-pub fn settle_zips(conn: &Connection, all: &[(PathBuf, ZipState)]) -> rusqlite::Result<()> {
-    let tx = begin(conn)?;
-    for (zip, state) in all {
-        let state = match state {
+pub fn save_zip_states(conn: &Connection, zip_states: &[(PathBuf, ZipState)]) -> rusqlite::Result<()> {
+    let transaction = begin_transaction(conn)?;
+    for (zip, state) in zip_states {
+        let state_text = match state {
             ZipState::Later => "later",
             ZipState::Done => "done",
             ZipState::Unwanted => "no",
         };
-        tx.execute("UPDATE zips SET state = ?2 WHERE path = ?1", params![text(zip), state])?;
+        transaction
+            .execute("UPDATE zips SET state = ?2 WHERE path = ?1", params![path_text(zip), state_text])?;
     }
-    tx.commit()
+    transaction.commit()
 }
 
 /// Writes a new or changed sound to the library, with a guess at what it is. If the file was moved, the sound keeps
 /// its id and so all that the user has said about it.
-fn write(
-    tx: &Connection,
+fn write_sound(
+    transaction: &Connection,
     guesser: &Guesser,
-    known: &HashMap<String, Known>,
-    sound: Read,
-    r: &mut ScanReport,
+    known_sounds: &HashMap<String, KnownSound>,
+    read_sound: ReadSound,
+    report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
-    let Read { key, found, fingerprint, info } = sound;
-    let path = Path::new(&key);
-    let id = match known.get(&key) {
-        Some(k) => {
-            r.changed += 1;
-            Some(k.id)
+    let ReadSound { path: path_key, file_state, fingerprint, info } = read_sound;
+    let path = Path::new(&path_key);
+    let id = match known_sounds.get(&path_key) {
+        Some(known_sound) => {
+            report.changed += 1;
+            Some(known_sound.id)
         }
         // Perhaps a file that was moved or renamed: look for a missing sound with the same fingerprint, preferably one
         // with the same file name.
         None => {
-            let same: Vec<(i64, String)> = tx
+            let missing_copies: Vec<(i64, String)> = transaction
                 .prepare_cached(
                     "SELECT id, path FROM sounds WHERE fingerprint = ?1 AND missing_since IS NOT NULL",
                 )?
-                .query_map([&fingerprint], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .query_map([&fingerprint], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<_, _>>()?;
-            let name = path.file_name();
-            let is_named_so = |(_, path): &&(i64, String)| Path::new(path).file_name() == name;
-            let moved = same.iter().find(is_named_so).or(same.first());
-            r.moved += usize::from(moved.is_some());
-            r.added += usize::from(moved.is_none());
-            moved.map(|(id, _)| *id)
+            let file_name = path.file_name();
+            let has_same_name =
+                |(_, copy_path): &&(i64, String)| Path::new(copy_path).file_name() == file_name;
+            let moved_copy = missing_copies.iter().find(has_same_name).or(missing_copies.first());
+            report.moved += usize::from(moved_copy.is_some());
+            report.added += usize::from(moved_copy.is_none());
+            moved_copy.map(|(id, _)| *id)
         }
     };
-    let (g, machines) = guesser.guess(path, info.seconds);
+    let (guess, machines) = guesser.guess(path, info.seconds);
     let id = match id {
         Some(id) => {
-            tx.prepare_cached(
+            transaction.prepare_cached(
                 "UPDATE sounds SET path = ?2, size = ?3, mtime = ?4, fingerprint = ?5, seconds = ?6, rate = ?7,
                  channels = ?8, bits = ?9, instrument = ?10, genre = ?11, kind = ?12, missing_since = NULL
                  WHERE id = ?1",
             )?
             .execute(params![
-                id, key, found.size, found.mtime, fingerprint, info.seconds, info.rate, info.channels, info.bits,
-                g.instrument, g.genre, g.kind
+                id, path_key, file_state.size, file_state.mtime, fingerprint, info.seconds, info.rate, info.channels, info.bits,
+                guess.instrument, guess.genre, guess.kind
             ])?;
             id
         }
         None => {
-            tx.prepare_cached(
+            transaction.prepare_cached(
                 "INSERT INTO sounds (path, size, mtime, fingerprint, seconds, rate, channels, bits, instrument,
                  genre, kind, added) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?
             .execute(params![
-                key, found.size, found.mtime, fingerprint, info.seconds, info.rate, info.channels, info.bits,
-                g.instrument, g.genre, g.kind, found.added
+                path_key, file_state.size, file_state.mtime, fingerprint, info.seconds, info.rate, info.channels, info.bits,
+                guess.instrument, guess.genre, guess.kind, file_state.added
             ])?;
-            tx.last_insert_rowid()
+            transaction.last_insert_rowid()
         }
     };
-    write_machines(tx, id, &machines)
+    write_found_machines(transaction, id, &machines)
 }
 
 /// Guesses again what every sound is, if anything that guesses depend on has changed: the rules in `classify` (see
 /// `GUESS_VERSION`), the user's own genres and machines, or the library's folders.
-fn guess_again(conn: &Connection, guesser: &Guesser, r: &mut ScanReport) -> rusqlite::Result<()> {
-    let by =
-        format!("{} {:?} {:?} {:?}", classify::VERSION, guesser.own_genres, guesser.machines, guesser.roots);
-    let before: Option<String> =
-        conn.query_row("SELECT max(value) FROM facts WHERE name = 'guessed by'", [], |r| r.get(0))?;
-    if before.as_ref() == Some(&by) {
+fn update_guesses(conn: &Connection, guesser: &Guesser, report: &mut ScanReport) -> rusqlite::Result<()> {
+    let guess_basis = format!(
+        "{} {:?} {:?} {:?}",
+        classify::GUESS_VERSION,
+        guesser.own_genres,
+        guesser.machine_words,
+        guesser.roots
+    );
+    let previous_basis: Option<String> =
+        conn.query_row("SELECT max(value) FROM facts WHERE name = 'guessed by'", [], |row| row.get(0))?;
+    if previous_basis.as_ref() == Some(&guess_basis) {
         return Ok(());
     }
     // (All guesses are made before the transaction begins, so that other connections needn't wait to write.)
-    struct Row {
+    struct GuessedSound {
         id: i64,
         path: String,
         seconds: Option<f64>,
-        now: classify::Guess,
+        current_guess: classify::Guess,
     }
-    let row = |r: &rusqlite::Row| {
-        let now = classify::Guess { instrument: r.get(3)?, genre: r.get(4)?, kind: r.get(5)? };
-        Ok(Row { id: r.get(0)?, path: r.get(1)?, seconds: r.get(2)?, now })
+    let read_row = |row: &rusqlite::Row| {
+        let current_guess =
+            classify::Guess { instrument: row.get(3)?, genre: row.get(4)?, kind: row.get(5)? };
+        Ok(GuessedSound { id: row.get(0)?, path: row.get(1)?, seconds: row.get(2)?, current_guess })
     };
-    let rows: Vec<Row> = conn
+    let rows: Vec<GuessedSound> = conn
         .prepare("SELECT id, path, seconds, instrument, genre, kind FROM sounds WHERE missing_since IS NULL")?
-        .query_map([], row)?
+        .query_map([], read_row)?
         .collect::<Result<_, _>>()?;
-    let guessed: Vec<_> = rows.iter().map(|r| guesser.guess(Path::new(&r.path), r.seconds)).collect();
+    let new_guesses: Vec<_> =
+        rows.iter().map(|sound| guesser.guess(Path::new(&sound.path), sound.seconds)).collect();
 
-    let tx = begin(conn)?;
-    let mut linked = HashMap::<i64, Vec<(i64, bool)>>::new();
+    let transaction = begin_transaction(conn)?;
+    let mut machine_links = HashMap::<i64, Vec<(i64, bool)>>::new();
     {
-        let mut st = tx.prepare("SELECT sound, machine, state = 'found' FROM sound_machines")?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            linked.entry(r.get(0)?).or_default().push((r.get(1)?, r.get(2)?));
+        let mut statement =
+            transaction.prepare("SELECT sound, machine, state = 'found' FROM sound_machines")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            machine_links.entry(row.get(0)?).or_default().push((row.get(1)?, row.get(2)?));
         }
     }
-    for (row, (guess, mut machines)) in rows.iter().zip(guessed) {
-        let is_other = guess != row.now;
-        if is_other {
-            tx.prepare_cached("UPDATE sounds SET instrument = ?2, genre = ?3, kind = ?4 WHERE id = ?1")?
-                .execute(params![row.id, guess.instrument, guess.genre, guess.kind])?;
+    for (sound, (guess, mut machines)) in rows.iter().zip(new_guesses) {
+        let is_changed = guess != sound.current_guess;
+        if is_changed {
+            transaction
+                .prepare_cached("UPDATE sounds SET instrument = ?2, genre = ?3, kind = ?4 WHERE id = ?1")?
+                .execute(params![sound.id, guess.instrument, guess.genre, guess.kind])?;
         }
         // (Where the user has said whether the sound is from a machine, that counts and not the guess.)
-        let (found, said): (Vec<_>, Vec<_>) =
-            linked.remove(&row.id).unwrap_or_default().into_iter().partition(|(_, is_found)| *is_found);
-        machines.retain(|m| !said.iter().any(|(s, _)| s == m));
-        let found: HashSet<i64> = found.into_iter().map(|(m, _)| m).collect();
-        if found != machines {
-            write_machines(&tx, row.id, &machines)?;
+        let (found_links, user_links): (Vec<_>, Vec<_>) = machine_links
+            .remove(&sound.id)
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|(_, is_found)| *is_found);
+        machines.retain(|machine| !user_links.iter().any(|(linked_machine, _)| linked_machine == machine));
+        let found_machines: HashSet<i64> = found_links.into_iter().map(|(machine, _)| machine).collect();
+        if found_machines != machines {
+            write_found_machines(&transaction, sound.id, &machines)?;
         }
-        r.guessed += usize::from(is_other || found != machines);
+        report.guessed_again += usize::from(is_changed || found_machines != machines);
     }
-    tx.execute("INSERT OR REPLACE INTO facts VALUES ('guessed by', ?1)", [by])?;
-    tx.commit()
+    transaction.execute("INSERT OR REPLACE INTO facts VALUES ('guessed by', ?1)", [guess_basis])?;
+    transaction.commit()
 }
 
 /// Deletes sounds from the library whose files have been gone for 30 days, unless the user has done
 /// something with them.
-fn forget_old(conn: &Connection) -> rusqlite::Result<()> {
+fn forget_long_missing(conn: &Connection) -> rusqlite::Result<()> {
     let sql = format!("DELETE FROM sounds WHERE missing_since < ?1 AND NOT {}", super::marks::HAS_MARKS);
-    conn.execute(&sql, [now() - KEEP_MISSING_SECS])?;
+    conn.execute(&sql, [now_secs() - KEEP_MISSING_SOUNDS_SECS])?;
     Ok(())
 }

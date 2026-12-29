@@ -30,7 +30,7 @@ const DRUMS: &[&str] = &["kick", "snare", "clap", "hihat", "cymbal", "tom", "per
 pub const KINDS: &[&str] = &["one-shot", "loop", "texture"];
 
 /// The version of these rules. Raise it when you change them: the next scan then guesses again at every sound.
-pub const VERSION: i64 = 1;
+pub const GUESS_VERSION: i64 = 1;
 
 /// The words that say which instrument a sound is. If a name has words for several, the one that is first in this list
 /// decides: "Synth Kick" is a kick, and "Synth Bass" a bass. A longer phrase hides the words in it, so "Bass Drum"
@@ -130,11 +130,11 @@ const TEXTURE_WORDS: &[&str] = &[
 ];
 
 /// A sound shorter than this that isn't called a loop is a one-shot.
-const ONE_SHOT_SECS: f64 = 2.0;
+const MAX_ONE_SHOT_SECS: f64 = 2.0;
 /// The same for a drum, which may ring for longer.
-const DRUM_SECS: f64 = 10.0;
+const MAX_DRUM_ONE_SHOT_SECS: f64 = 10.0;
 /// A sound with one of `TEXTURE_WORDS` in its name, such as "pad", is a texture only if it is at least this long.
-const TEXTURE_SECS: f64 = 4.0;
+const MIN_TEXTURE_SECS: f64 = 4.0;
 
 /// What a sound seems to be. "" where that isn't clear.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -146,62 +146,62 @@ pub struct Guess {
 
 /// Splits a name into words. It is split at everything that isn't a letter or digit, between a small letter and a
 /// capital ("SynthBass"), and between letters and digits ("Kick2"). The words keep their capitals.
-pub fn words(name: &str) -> Vec<&str> {
-    let mut out = vec![];
-    let mut start = None;
-    let mut before: Option<char> = None;
-    for (i, c) in name.char_indices() {
-        let parts = !c.is_alphanumeric()
-            || before.is_some_and(|b| {
-                (b.is_lowercase() && c.is_uppercase())
-                    || (b.is_alphanumeric() && b.is_numeric() != c.is_numeric())
+pub fn split_words(name: &str) -> Vec<&str> {
+    let mut found_words = vec![];
+    let mut word_start = None;
+    let mut previous: Option<char> = None;
+    for (i, character) in name.char_indices() {
+        let is_boundary = !character.is_alphanumeric()
+            || previous.is_some_and(|previous| {
+                (previous.is_lowercase() && character.is_uppercase())
+                    || (previous.is_alphanumeric() && previous.is_numeric() != character.is_numeric())
             });
-        if let Some(s) = start.filter(|_| parts) {
-            out.push(&name[s..i]);
-            start = None;
+        if let Some(start) = word_start.filter(|_| is_boundary) {
+            found_words.push(&name[start..i]);
+            word_start = None;
         }
-        if c.is_alphanumeric() && start.is_none() {
-            start = Some(i);
+        if character.is_alphanumeric() && word_start.is_none() {
+            word_start = Some(i);
         }
-        before = Some(c);
+        previous = Some(character);
     }
-    out.extend(start.map(|s| &name[s..]));
-    out
+    found_words.extend(word_start.map(|start| &name[start..]));
+    found_words
 }
 
 /// What is left of `phrase` when `word` is taken off its beginning. Spaces in `phrase` don't count, so "hihat" can be
 /// taken off "hi hat". None: the phrase doesn't begin with the word.
-fn after<'p>(phrase: &'p str, word: &str) -> Option<&'p str> {
-    let mut rest = phrase.chars();
-    for c in word.chars() {
-        rest.by_ref().find(|p| *p != ' ').filter(|p| *p == c)?;
+fn strip_word<'p>(phrase: &'p str, word: &str) -> Option<&'p str> {
+    let mut remaining = phrase.chars();
+    for character in word.chars() {
+        remaining.by_ref().find(|found| *found != ' ').filter(|found| *found == character)?;
     }
-    Some(rest.as_str())
+    Some(remaining.as_str())
 }
 
 /// A name split into words, as written and in small letters.
-struct Name<'a> {
+struct NameWords<'a> {
     words: Vec<&'a str>,
-    small: Vec<String>,
+    lowercase: Vec<String>,
 }
 
-impl<'a> Name<'a> {
-    fn new(name: &'a str) -> Name<'a> {
-        let words = words(name);
-        let small = words.iter().map(|w| w.to_lowercase()).collect();
-        Name { words, small }
+impl<'a> NameWords<'a> {
+    fn new(name: &'a str) -> NameWords<'a> {
+        let words = split_words(name);
+        let lowercase = words.iter().map(|word| word.to_lowercase()).collect();
+        NameWords { words, lowercase }
     }
 
     /// Every place where `phrase` is in the name: the index of its first word, and how many words it takes. The phrase
     /// is in small letters. It is found even if the name has it without spaces: "hi hat" in "Hihat", and "2 step" in
     /// "2Step".
-    fn find(&self, phrase: &str) -> impl Iterator<Item = (usize, usize)> {
-        (0..self.small.len()).filter_map(move |i| {
-            let mut rest = phrase;
-            for (n, w) in self.small[i..].iter().enumerate() {
-                rest = after(rest, w)?;
-                if rest.is_empty() {
-                    return Some((i, n + 1));
+    fn find_phrase(&self, phrase: &str) -> impl Iterator<Item = (usize, usize)> {
+        (0..self.lowercase.len()).filter_map(move |i| {
+            let mut remaining = phrase;
+            for (offset, word) in self.lowercase[i..].iter().enumerate() {
+                remaining = strip_word(remaining, word)?;
+                if remaining.is_empty() {
+                    return Some((i, offset + 1));
                 }
             }
             None
@@ -210,44 +210,60 @@ impl<'a> Name<'a> {
 
     /// The first entry in `table` that has one of its phrases in this name. A phrase that is part of a longer one that
     /// was found doesn't count.
-    fn pick<'t, P: AsRef<str>>(&self, table: &'t [(&str, &[P])]) -> Option<&'t str> {
-        let mut found: Vec<(usize, usize, usize)> = vec![];
-        for (nr, (_, phrases)) in table.iter().enumerate() {
-            found.extend(phrases.iter().flat_map(|p| self.find(p.as_ref())).map(|(at, n)| (at, n, nr)));
+    fn best_match<'t, P: AsRef<str>>(&self, table: &'t [(&str, &[P])]) -> Option<&'t str> {
+        let mut matches: Vec<(usize, usize, usize)> = vec![];
+        for (entry_index, (_, phrases)) in table.iter().enumerate() {
+            matches.extend(
+                phrases
+                    .iter()
+                    .flat_map(|phrase| self.find_phrase(phrase.as_ref()))
+                    .map(|(start, word_count)| (start, word_count, entry_index)),
+            );
         }
-        let is_within = |(at, n, _): &(usize, usize, usize)| {
-            found.iter().any(|(a, m, _)| a <= at && at + n <= a + m && m > n)
+        let is_within = |(start, word_count, _): &(usize, usize, usize)| {
+            matches.iter().any(|(other_start, other_count, _)| {
+                other_start <= start
+                    && start + word_count <= other_start + other_count
+                    && other_count > word_count
+            })
         };
-        found.iter().filter(|f| !is_within(f)).map(|f| f.2).min().map(|nr| table[nr].0)
+        matches
+            .iter()
+            .filter(|candidate| !is_within(candidate))
+            .map(|candidate| candidate.2)
+            .min()
+            .map(|entry_index| table[entry_index].0)
     }
 
     /// Whether any of the phrases is in the name.
-    fn has(&self, phrases: &[&str]) -> bool {
-        phrases.iter().any(|p| self.find(p).next().is_some())
+    fn has_any(&self, phrases: &[&str]) -> bool {
+        phrases.iter().any(|phrase| self.find_phrase(phrase).next().is_some())
     }
 
     /// The instrument of the first code in the name, such as "BD".
-    fn code(&self) -> Option<&'static str> {
-        let of = |w: &&str| INSTRUMENT_CODES.iter().find(|(_, codes)| codes.contains(w)).map(|(i, _)| *i);
-        self.words.iter().find_map(of)
+    fn instrument_code(&self) -> Option<&'static str> {
+        let instrument_of = |word: &&str| {
+            INSTRUMENT_CODES.iter().find(|(_, codes)| codes.contains(word)).map(|(instrument, _)| *instrument)
+        };
+        self.words.iter().find_map(instrument_of)
     }
 
     /// Whether the name has a tempo in it, such as "120 bpm" or "120BPM".
     fn has_tempo(&self) -> bool {
-        self.small.windows(2).any(|w| {
-            let is_number = |s: &str| s.parse::<u32>().is_ok_and(|n| (40..=300).contains(&n));
-            (is_number(&w[0]) && w[1] == "bpm") || (w[0] == "bpm" && is_number(&w[1]))
+        self.lowercase.windows(2).any(|pair| {
+            let is_number = |text: &str| text.parse::<u32>().is_ok_and(|number| (40..=300).contains(&number));
+            (is_number(&pair[0]) && pair[1] == "bpm") || (pair[0] == "bpm" && is_number(&pair[1]))
         })
     }
 }
 
 /// What the name of one file or folder says about a sound.
 #[derive(Clone, Debug, Default)]
-pub struct Said {
+pub struct NameClues {
     /// The instrument that a word in the name says (`INSTRUMENT_WORDS`), and the one that a code says
     /// (`INSTRUMENT_CODES`).
-    instrument: Option<&'static str>,
-    code: Option<&'static str>,
+    word_instrument: Option<&'static str>,
+    code_instrument: Option<&'static str>,
     genre: Option<String>,
     is_loop: bool,
     is_one_shot: bool,
@@ -258,55 +274,62 @@ pub struct Said {
 pub struct Genres(Vec<(String, Vec<String>)>);
 
 impl Genres {
-    pub fn new(own: &[String]) -> Genres {
-        let own = own.iter().map(|g| (g.clone(), vec![Name::new(g).small.join(" ")]));
-        let known =
-            GENRES.iter().map(|(g, words)| (g.to_string(), words.iter().map(|w| w.to_string()).collect()));
-        Genres(own.filter(|(_, p)| !p[0].is_empty()).chain(known).collect())
+    pub fn new(own_genres: &[String]) -> Genres {
+        let own_entries =
+            own_genres.iter().map(|genre| (genre.clone(), vec![NameWords::new(genre).lowercase.join(" ")]));
+        let built_in = GENRES.iter().map(|(genre, phrases)| {
+            (genre.to_string(), phrases.iter().map(|phrase| phrase.to_string()).collect())
+        });
+        Genres(own_entries.filter(|(_, phrases)| !phrases[0].is_empty()).chain(built_in).collect())
     }
 }
 
-pub fn read_name(name: &str, genres: &Genres) -> Said {
-    let name = Name::new(name);
-    let table: Vec<(&str, &[String])> = genres.0.iter().map(|(g, words)| (g.as_str(), &words[..])).collect();
-    Said {
-        instrument: name.pick(INSTRUMENT_WORDS),
-        code: name.code(),
-        genre: name.pick(&table).map(str::to_owned),
-        is_loop: name.has_tempo() || name.has(LOOP_WORDS),
-        is_one_shot: name.has(ONE_SHOT_WORDS),
-        is_texture: name.has(TEXTURE_WORDS),
+pub fn read_name(name: &str, genres: &Genres) -> NameClues {
+    let name = NameWords::new(name);
+    let genre_table: Vec<(&str, &[String])> =
+        genres.0.iter().map(|(genre, phrases)| (genre.as_str(), &phrases[..])).collect();
+    NameClues {
+        word_instrument: name.best_match(INSTRUMENT_WORDS),
+        code_instrument: name.instrument_code(),
+        genre: name.best_match(&genre_table).map(str::to_owned),
+        is_loop: name.has_tempo() || name.has_any(LOOP_WORDS),
+        is_one_shot: name.has_any(ONE_SHOT_WORDS),
+        is_texture: name.has_any(TEXTURE_WORDS),
     }
 }
 
 /// Guesses what a sound is. `file_clues`: what the file's name says. `folder_clues`: what the names of its folders say,
 /// the nearest first. `seconds`: how long the sound is, if that is known.
 pub fn guess<'a>(
-    file: &'a Said,
-    folders: impl Iterator<Item = &'a Said> + Clone,
+    file_clues: &'a NameClues,
+    folder_clues: impl Iterator<Item = &'a NameClues> + Clone,
     seconds: Option<f64>,
 ) -> Guess {
-    let instrument = file
-        .instrument
+    let instrument = file_clues
+        .word_instrument
         // ("BD 808 Noise" is a kick with noise, not an effect: here the code says more than the word.)
-        .filter(|i| *i != "effects" || file.code.is_none())
-        .or(file.code)
-        .or_else(|| folders.clone().find_map(|f| f.instrument.or(f.code)))
+        .filter(|instrument| *instrument != "effects" || file_clues.code_instrument.is_none())
+        .or(file_clues.code_instrument)
+        .or_else(|| folder_clues.clone().find_map(|folder| folder.word_instrument.or(folder.code_instrument)))
         .unwrap_or_default();
-    let all = std::iter::once(file).chain(folders);
-    let genre = all.clone().find_map(|n| n.genre.clone()).unwrap_or_default();
+    let all_clues = std::iter::once(file_clues).chain(folder_clues);
+    let genre = all_clues.clone().find_map(|clues| clues.genre.clone()).unwrap_or_default();
 
     // (A long kick with noise in it is a kick.)
     let is_drum = DRUMS.contains(&instrument);
-    let is_long = !is_drum && seconds.is_some_and(|s| s >= TEXTURE_SECS);
-    let longest = if is_drum { DRUM_SECS } else { ONE_SHOT_SECS };
-    let said = all.clone().find_map(|n| match n {
-        n if n.is_loop => Some("loop"),
-        n if n.is_one_shot => Some("one-shot"),
-        n if is_long && n.is_texture => Some("texture"),
+    let is_long = !is_drum && seconds.is_some_and(|secs| secs >= MIN_TEXTURE_SECS);
+    let max_one_shot_secs = if is_drum { MAX_DRUM_ONE_SHOT_SECS } else { MAX_ONE_SHOT_SECS };
+    let named_kind = all_clues.clone().find_map(|clues| match clues {
+        clues if clues.is_loop => Some("loop"),
+        clues if clues.is_one_shot => Some("one-shot"),
+        clues if is_long && clues.is_texture => Some("texture"),
         _ => None,
     });
-    let kind = said.unwrap_or(if seconds.is_some_and(|s| s < longest) { "one-shot" } else { "" });
+    let kind = named_kind.unwrap_or(if seconds.is_some_and(|secs| secs < max_one_shot_secs) {
+        "one-shot"
+    } else {
+        ""
+    });
     Guess { instrument: instrument.into(), genre, kind: kind.into() }
 }
 
@@ -315,32 +338,35 @@ pub fn guess<'a>(
 #[derive(Clone, Debug)]
 pub struct Spelling {
     /// The spelling in small letters, without spaces and signs: "sh101".
-    want: String,
+    joined: String,
     /// Whether the spelling is a number up to 127, such as "101". A number like that at the beginning of a file's name
     /// ("101_FuzzClav_DX100") is more likely a MIDI note or the number of the file, so it isn't taken for the machine.
-    is_like_a_note: bool,
+    may_be_note_number: bool,
 }
 
 impl Spelling {
     pub fn new(word: &str) -> Spelling {
-        let want = words(word).concat().to_lowercase();
-        let is_like_a_note =
-            want.chars().all(|c| c.is_ascii_digit()) && want.parse::<u32>().is_ok_and(|n| n <= 127);
-        Spelling { want, is_like_a_note }
+        let joined = split_words(word).concat().to_lowercase();
+        let may_be_note_number = joined.chars().all(|character| character.is_ascii_digit())
+            && joined.parse::<u32>().is_ok_and(|number| number <= 127);
+        Spelling { joined, may_be_note_number }
     }
 }
 
 /// Finds which of `spellings` are in the name, and gives their indexes. `is_file`: it is the name of a file, not of a
 /// folder.
-pub fn spelled_in(name: &str, is_file: bool, spellings: &[Spelling]) -> Vec<usize> {
+pub fn find_spellings(name: &str, is_file: bool, spellings: &[Spelling]) -> Vec<usize> {
     if spellings.is_empty() {
         return vec![];
     }
-    let name = Name::new(name);
-    let is_in = |s: &Spelling| {
-        !s.want.is_empty() && name.find(&s.want).any(|(at, _)| !(is_file && s.is_like_a_note && at == 0))
+    let name = NameWords::new(name);
+    let is_in_name = |spelling: &Spelling| {
+        !spelling.joined.is_empty()
+            && name
+                .find_phrase(&spelling.joined)
+                .any(|(word_index, _)| !(is_file && spelling.may_be_note_number && word_index == 0))
     };
-    (0..spellings.len()).filter(|i| is_in(&spellings[*i])).collect()
+    (0..spellings.len()).filter(|i| is_in_name(&spellings[*i])).collect()
 }
 
 #[cfg(test)]
@@ -349,21 +375,21 @@ mod tests {
 
     #[test]
     fn a_name_is_parted_into_words() {
-        assert_eq!(words("BD 909 Tube_B-05"), ["BD", "909", "Tube", "B", "05"]);
-        assert_eq!(words("SynthBass2"), ["Synth", "Bass", "2"]);
-        assert_eq!(words("74_FilthFX_DX100_D4"), ["74", "Filth", "FX", "DX", "100", "D", "4"]);
-        assert_eq!(words("Åska é"), ["Åska", "é"]);
-        assert!(words(" -_ ").is_empty() && words("").is_empty());
+        assert_eq!(split_words("BD 909 Tube_B-05"), ["BD", "909", "Tube", "B", "05"]);
+        assert_eq!(split_words("SynthBass2"), ["Synth", "Bass", "2"]);
+        assert_eq!(split_words("74_FilthFX_DX100_D4"), ["74", "Filth", "FX", "DX", "100", "D", "4"]);
+        assert_eq!(split_words("Åska é"), ["Åska", "é"]);
+        assert!(split_words(" -_ ").is_empty() && split_words("").is_empty());
     }
 
     fn guess(name: &str, folders: &[&str], seconds: Option<f64>, own: &[String]) -> Guess {
         let genres = Genres::new(own);
-        let folders: Vec<Said> = folders.iter().map(|f| read_name(f, &genres)).collect();
+        let folders: Vec<NameClues> = folders.iter().map(|name| read_name(name, &genres)).collect();
         super::guess(&read_name(name, &genres), folders.iter(), seconds)
     }
 
     fn names_machine(name: &str, word: &str, is_file: bool) -> bool {
-        !spelled_in(name, is_file, &[Spelling::new(word)]).is_empty()
+        !find_spellings(name, is_file, &[Spelling::new(word)]).is_empty()
     }
 
     fn instrument(name: &str, folders: &[&str]) -> String {
@@ -372,8 +398,8 @@ mod tests {
 
     /// Names as packs have them.
     #[test]
-    fn instruments() {
-        for (name, folders, want) in [
+    fn instruments_are_guessed() {
+        for (name, folders, expected) in [
             ("BD 909 Tube Short B 05", &["01. Short", "02. Tube", "01. Bass Drum"][..], "kick"),
             ("13-Snare", &["Drill kit 3"], "snare"),
             ("Hat_Closed_Hesher", &["Track3", "5"], "hihat"),
@@ -402,12 +428,12 @@ mod tests {
             ("20", &["Snapshots"], ""),
             ("DX100", &["Synthe"], ""),
         ] {
-            assert_eq!(instrument(name, folders), want, "{name}");
+            assert_eq!(instrument(name, folders), expected, "{name}");
         }
     }
 
     #[test]
-    fn genres() {
+    fn genres_are_guessed() {
         let genre = |name: &str, folders: &[&str]| guess(name, folders, None, &["Skweee".into()]).genre;
         assert_eq!(genre("35-Perc", &["Drum and Bass Pack 1"]), "Drum & Bass");
         assert_eq!(genre("21-Synth", &["Dark Techno Pack 3"]), "Techno");
@@ -420,8 +446,8 @@ mod tests {
     }
 
     #[test]
-    fn kinds() {
-        let kind = |name: &str, folders: &[&str], secs: f64| guess(name, folders, Some(secs), &[]).kind;
+    fn kinds_are_guessed() {
+        let kind = |name: &str, folders: &[&str], seconds: f64| guess(name, folders, Some(seconds), &[]).kind;
         assert_eq!(kind("Kick", &[], 0.4), "one-shot");
         assert_eq!(kind("Beat 120bpm", &[], 1.0), "loop");
         assert_eq!(kind("Beat 01", &["WAV", "909 Loops Test Pack"], 1.9), "loop");
@@ -438,8 +464,8 @@ mod tests {
     }
 
     #[test]
-    fn machines() {
-        for (name, word, is_there) in [
+    fn machines_are_found_by_their_spellings() {
+        for (name, spelling, is_found) in [
             ("BD 909 Tube", "909", true),
             ("TR-909 kick", "909", true),
             ("TR909", "tr-909", true),
@@ -457,7 +483,7 @@ mod tests {
             ("anything", "", false),
             ("anything", " - ", false),
         ] {
-            assert_eq!(names_machine(name, word, true), is_there, "{word} in {name}");
+            assert_eq!(names_machine(name, spelling, true), is_found, "{spelling} in {name}");
         }
         assert!(names_machine("101 Test Pack", "101", false));
     }

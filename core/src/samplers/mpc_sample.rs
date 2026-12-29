@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use super::{Device, Fault, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, WavFormat};
 use crate::export::{self, WrittenSound};
 use crate::fsx;
-use crate::library::Kind;
+use crate::library::CollectionKind;
 
 pub struct MpcSample;
 
@@ -68,8 +68,8 @@ impl Device for MpcSample {
         }
     }
 
-    fn project_template(&self, kind: Kind) -> Option<ProjectTemplate> {
-        (kind == Kind::Kit).then(|| ProjectTemplate {
+    fn project_template(&self, kind: CollectionKind) -> Option<ProjectTemplate> {
+        (kind == CollectionKind::Kit).then(|| ProjectTemplate {
             copy_name: "empty-mpc-sample.xpj",
             file_ending: "xpj",
             title: t!("mpc_sample.pattern"),

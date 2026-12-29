@@ -9,9 +9,9 @@ use gtk::{gdk, glib};
 use crate::items::{Item, Items, add_input, item_of};
 use crate::shapes::{Look, Picture, Shapes};
 use crate::ui;
-use digistiph_core::browse::{Place, Tile};
+use digistiph_core::browse::{Tile, TileTarget};
 use digistiph_core::groups::Group;
-use digistiph_core::library::{Kind, Sound};
+use digistiph_core::library::{CollectionKind, Sound};
 use digistiph_core::{format, names};
 
 type TileMenu = Rc<dyn Fn(&Tile, &gtk::Widget, f64, f64)>;
@@ -45,17 +45,18 @@ fn parts(item: &gtk::ListItem) -> Option<Parts> {
 
 /// What stands below a sound's name: its instrument and its length, or what the group is.
 fn about_sound(s: &Sound, group: Option<&Group>) -> String {
-    let last = group.map_or_else(|| s.seconds.map(format::duration).unwrap_or_default(), names::group);
+    let last =
+        group.map_or_else(|| s.seconds.map(format::duration).unwrap_or_default(), names::group_contents);
     let what = [names::instrument(&s.instrument), last];
     what.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 fn about_tile(t: &Tile) -> String {
-    let count = tn!("count.sounds", t.count);
-    match t.place {
-        Place::Folder(_) => count,
-        Place::Collection(_, Kind::Kit) => format!("{} · {count}", t!("kit.kit")),
-        Place::Collection(_, Kind::Pack) => format!("{} · {count}", t!("kit.pack")),
+    let count = tn!("count.sounds", t.sound_count);
+    match t.target {
+        TileTarget::Folder(_) => count,
+        TileTarget::Collection(_, CollectionKind::Kit) => format!("{} · {count}", t!("kit.kit")),
+        TileTarget::Collection(_, CollectionKind::Pack) => format!("{} · {count}", t!("kit.pack")),
     }
 }
 
@@ -173,7 +174,7 @@ impl Grid {
             let (Some(p), Some(of)) = (parts(item), item.item().and_then(|o| item_of(&o))) else { return };
             let (name, about) = match &of {
                 Item::Sound(s) | Item::Part(s) => (s.name.clone(), about_sound(s, None)),
-                Item::Group(g, _) => (g.name.clone(), about_sound(&g.sound, Some(g))),
+                Item::Group(g, _) => (g.name.clone(), about_sound(&g.main_sound, Some(g))),
                 Item::Tile(t) => (t.name.clone(), about_tile(t)),
             };
             item.set_selectable(of.sound().is_some());
@@ -188,10 +189,10 @@ impl Grid {
             item.set_accessible_label(&format!("{name}, {about}"));
             let (look, sounds) = match &of {
                 Item::Sound(s) | Item::Part(s) => (Look::Sound, vec![s.path.clone()]),
-                Item::Group(g, _) => (Look::Group, vec![g.sound.path.clone()]),
-                Item::Tile(t) => match &t.place {
-                    Place::Folder(path) => (Look::Folder(path.clone()), t.previews.clone()),
-                    Place::Collection(..) => (Look::Collection, t.previews.clone()),
+                Item::Group(g, _) => (Look::Group, vec![g.main_sound.path.clone()]),
+                Item::Tile(t) => match &t.target {
+                    TileTarget::Folder(path) => (Look::Folder(path.clone()), t.preview_paths.clone()),
+                    TileTarget::Collection(..) => (Look::Collection, t.preview_paths.clone()),
                 },
             };
             g.shapes.show(&p.picture, look, sounds);

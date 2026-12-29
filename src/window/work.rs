@@ -14,7 +14,7 @@ use crate::dialogs::{self, FolderAct};
 use crate::ui;
 use digistiph_core::library::ZipState;
 use digistiph_core::samplers::{Fault, Sampler, SendResult};
-use digistiph_core::scanner::Command;
+use digistiph_core::scanner::ScannerCommand;
 use digistiph_core::{export, fsx, library, settings, zips};
 
 /// How far something has come: what it is about, and how much is done, 0 to 1.
@@ -29,14 +29,14 @@ struct Disks {
 }
 
 impl Disks {
-    fn of(zips: &[library::Zip]) -> Disks {
+    fn of(zips: &[library::WaitingZip]) -> Disks {
         use std::os::unix::fs::MetadataExt;
         let mut disks = Disks::default();
         for z in zips {
-            let Ok(disk) = z.place().metadata().map(|m| m.dev()) else { continue };
+            let Ok(disk) = z.parent_folder().metadata().map(|m| m.dev()) else { continue };
             disks.of.insert(z.path.clone(), disk);
             if let std::collections::hash_map::Entry::Vacant(e) = disks.free.entry(disk)
-                && let Some(free) = zips::free_room(z.place())
+                && let Some(free) = zips::free_room(z.parent_folder())
             {
                 e.insert(free);
             }
@@ -44,8 +44,11 @@ impl Disks {
         disks
     }
 
-    fn room(&self, zips: &[&library::Zip]) -> Option<zips::Room> {
-        zips::tightest_room(zips.iter().filter_map(|z| Some((*self.of.get(&z.path)?, z.bytes))), &self.free)
+    fn room(&self, zips: &[&library::WaitingZip]) -> Option<zips::Room> {
+        zips::tightest_room(
+            zips.iter().filter_map(|z| Some((*self.of.get(&z.path)?, z.unpacked_bytes))),
+            &self.free,
+        )
     }
 }
 
@@ -110,13 +113,13 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             if let Some(path) = dialogs::choose_folder(&w.window, &t!("folders.add_title"), None).await {
-                w.scanner.send(Command::AddRoot(path));
+                w.scanner.send(ScannerCommand::AddRoot(path));
             }
         });
     }
 
     pub(super) fn show_folders(self: &This) {
-        let left_out = library::left_out(&self.conn).unwrap_or_default();
+        let left_out = library::left_out_folders(&self.conn).unwrap_or_default();
         let roots = library::roots(&self.conn).unwrap_or_default();
         let weak = Rc::downgrade(self);
         dialogs::folders(&self.window, &roots, &left_out, settings::packs_folder().as_deref(), move |act| {
@@ -124,7 +127,7 @@ impl Window {
             match act {
                 FolderAct::Add => w.add_folder(),
                 FolderAct::Remove(path) => w.remove_folder(path),
-                FolderAct::TakeBack(path) => w.scanner.send(Command::TakeBackIn(path)),
+                FolderAct::TakeBack(path) => w.scanner.send(ScannerCommand::TakeBackIn(path)),
                 FolderAct::ChangePacks => {
                     glib::spawn_future_local(async move {
                         let now = settings::packs_folder();
@@ -144,7 +147,7 @@ impl Window {
             let title = t!("folders.remove_title", name = fsx::name_of(&path));
             let (body, button) = (t!("folders.remove_body"), t!("folders.remove_button"));
             if ui::confirm(&w.window, &title, &body, &button).await {
-                w.scanner.send(Command::RemoveRoot(path));
+                w.scanner.send(ScannerCommand::RemoveRoot(path));
             }
         });
     }
@@ -190,7 +193,7 @@ impl Window {
         let known = library::roots(&self.conn).is_ok_and(|all| all.iter().any(|r| packs.starts_with(r)));
         let all = zips.into_iter().map(|zip| (zip, packs.clone())).collect();
         if self.unpack(all).await > 0 && !known {
-            self.scanner.send(Command::AddRoot(packs));
+            self.scanner.send(ScannerCommand::AddRoot(packs));
         }
         Some(())
     }
@@ -223,7 +226,7 @@ impl Window {
             let places = zips.clone();
             let disks = gio::spawn_blocking(move || Disks::of(&places)).await.unwrap_or_default();
             let wanted = dialogs::unpack(&w.window, &zips, move |on| disks.room(on)).await;
-            let state = |z: &library::Zip| match &wanted {
+            let state = |z: &library::WaitingZip| match &wanted {
                 None => ZipState::Later,
                 // (Until it is unpacked.)
                 Some(wanted) if wanted.contains(&z.path) => ZipState::Later,
@@ -233,7 +236,7 @@ impl Window {
             let all: Vec<(PathBuf, PathBuf)> = zips
                 .iter()
                 .filter(|z| wanted.as_ref().is_some_and(|w| w.contains(&z.path)))
-                .map(|z| (z.path.clone(), z.place().to_path_buf()))
+                .map(|z| (z.path.clone(), z.parent_folder().to_path_buf()))
                 .collect();
             if !all.is_empty() {
                 w.unpack(all).await;
@@ -244,7 +247,7 @@ impl Window {
     }
 
     async fn settle_zips(self: &This, all: Vec<(PathBuf, ZipState)>) {
-        if let Err(e) = self.writer.run(move |c| library::settle_zips(c, &all)).await {
+        if let Err(e) = self.writer.run(move |c| library::save_zip_states(c, &all)).await {
             self.tell(&t!("error.library", error = e));
         }
     }
@@ -261,7 +264,7 @@ impl Window {
         let count = out.unpacked.len();
         if count > 0 {
             self.settle_zips(out.unpacked.into_iter().map(|zip| (zip, ZipState::Done)).collect()).await;
-            self.scanner.send(Command::Scan);
+            self.scanner.send(ScannerCommand::Scan);
             self.tell(&tn!("zip.done", count));
         }
         let failed: Vec<(String, String)> =
@@ -314,7 +317,7 @@ impl Window {
             let roots = library::roots(&w.conn).unwrap_or_default();
             let left_out = export::path_in_library(&folder, &roots);
             if let Some(folder) = &left_out {
-                w.scanner.send(Command::LeaveOut(folder.clone()));
+                w.scanner.send(ScannerCommand::LeaveOut(folder.clone()));
             }
             let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
                 let text = t!("export.working", name = open.name);
@@ -327,7 +330,7 @@ impl Window {
                 // (Only if it is empty: it can have sounds, if the window was closed meanwhile.)
                 let _ = std::fs::remove_dir(&folder);
                 if let Some(folder) = left_out.filter(|_| !folder.exists()) {
-                    w.scanner.send(Command::TakeBackIn(folder));
+                    w.scanner.send(ScannerCommand::TakeBackIn(folder));
                 }
             }
             let Some(done) = done else { return };

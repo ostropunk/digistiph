@@ -441,10 +441,10 @@ pub fn check(conn: &Connection) -> Result<(), Error> {
 fn open_backup(backup: &Backup) -> Result<Connection, Error> {
     let conn = Connection::open_with_flags(&backup.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     check(&conn)?;
-    match schema::age(&conn)? {
-        schema::Age::New => Err(Error::Damaged(t!("backup.not_a_library"))),
-        schema::Age::FromNewerDigistiph => Err(Error::Newer(backup.name())),
-        schema::Age::Old | schema::Age::Current => Ok(conn),
+    match schema::schema_age(&conn)? {
+        schema::SchemaAge::New => Err(Error::Damaged(t!("backup.not_a_library"))),
+        schema::SchemaAge::FromNewerDigistiph => Err(Error::Newer(backup.name())),
+        schema::SchemaAge::Old | schema::SchemaAge::Current => Ok(conn),
     }
 }
 
@@ -651,9 +651,14 @@ mod tests {
 
     impl Setup {
         fn make_album(&self, name: &str) {
-            super::super::create_collection(&self.conn, name, crate::library::Kind::Pack, Default::default())
-                .unwrap()
-                .unwrap();
+            super::super::create_collection(
+                &self.conn,
+                name,
+                crate::library::CollectionKind::Pack,
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap();
         }
 
         fn albums_in_file(&self) -> Vec<String> {
@@ -968,8 +973,13 @@ mod tests {
         let d = TempDir::new("backup-in-use");
         let db = d.path().join("digistiph/library.db");
         let conn = super::super::open(&db).unwrap();
-        super::super::create_collection(&conn, "Trip", crate::library::Kind::Pack, Default::default())
-            .unwrap();
+        super::super::create_collection(
+            &conn,
+            "Trip",
+            crate::library::CollectionKind::Pack,
+            Default::default(),
+        )
+        .unwrap();
         let other = super::super::open(&db).unwrap();
         let reading = other.unchecked_transaction().unwrap();
         let _: i64 = reading.query_row("SELECT COUNT(*) FROM collections", [], |r| r.get(0)).unwrap();

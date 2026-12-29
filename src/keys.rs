@@ -173,7 +173,7 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), count);
-        assert_eq!(SLOT_KEYS.len() as i64, digistiph_core::library::SLOTS);
+        assert_eq!(SLOT_KEYS.len() as i64, digistiph_core::library::SLOT_COUNT);
     }
 
     #[test]

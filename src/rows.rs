@@ -6,8 +6,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use crate::ui;
-use digistiph_core::browse::{self, Facet, Filter, Value};
-use digistiph_core::library::Named;
+use digistiph_core::browse::{self, Facet, FacetValue, Filter};
+use digistiph_core::library::NamedId;
 use digistiph_core::names;
 
 /// What a row does.
@@ -17,9 +17,9 @@ pub enum Pick {
     Favourites,
     Open(i64),
     /// Shows only this of the group, or all of it again.
-    Only(Facet, Value),
+    Only(Facet, FacetValue),
     /// This too, or no longer.
-    Toggle(Facet, Value),
+    Toggle(Facet, FacetValue),
     /// Everything in the group.
     Any(Facet),
     NewMachine,
@@ -41,26 +41,26 @@ pub struct Row {
 /// All there is to show.
 pub struct Contents<'a> {
     pub filter: &'a Filter,
-    pub counts: &'a std::collections::HashMap<Facet, std::collections::HashMap<Value, usize>>,
+    pub counts: &'a std::collections::HashMap<Facet, std::collections::HashMap<FacetValue, usize>>,
     pub all: usize,
     pub favourites: usize,
-    pub machines: &'a [Named],
-    pub tags: &'a [Named],
+    pub machines: &'a [NamedId],
+    pub tags: &'a [NamedId],
 }
 
 impl Contents<'_> {
     /// The rows of a group. `pick`: what choosing one does.
-    pub fn rows(&self, facet: Facet, pick: fn(Facet, Value) -> Pick) -> Vec<Row> {
+    pub fn rows(&self, facet: Facet, pick: fn(Facet, FacetValue) -> Pick) -> Vec<Row> {
         let nothing = Default::default();
         let counts = self.counts.get(&facet).unwrap_or(&nothing);
         let list = if facet == Facet::Machine { self.machines } else { self.tags };
         let name_of = |id: i64| list.iter().find(|n| n.id == id).map(|n| n.name.clone());
-        browse::rows(facet, counts, self.filter.chosen.get(&facet), list)
+        browse::facet_rows(facet, counts, self.filter.chosen_values.get(&facet), list)
             .into_iter()
             .map(|v| Row {
-                name: names::value(facet, &v, name_of),
+                name: names::facet_value(facet, &v, name_of),
                 count: Some(counts.get(&v).copied().unwrap_or(0)),
-                is_on: self.filter.is_on(facet, &v),
+                is_on: self.filter.is_chosen(facet, &v),
                 pick: pick(facet, v),
                 icon: None,
             })
@@ -131,7 +131,7 @@ impl Rows {
             gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         line.append(&name);
         line.append(&gtk::Label::builder().css_classes(["dim-label", "numeric", "caption"]).build());
-        if let Pick::Only(Facet::Machine, Value::Id(id)) = row.pick {
+        if let Pick::Only(Facet::Machine, FacetValue::Id(id)) = row.pick {
             let edit = ui::row_button("document-edit-symbolic", &t!("sidebar.edit_machine", name = row.name));
             let on_pick = self.on_pick.clone();
             edit.connect_clicked(move |_| on_pick(Pick::EditMachine(id)));

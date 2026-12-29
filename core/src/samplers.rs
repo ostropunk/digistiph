@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use crate::audio::ChannelMode;
 use crate::export::{self, WrittenSound};
 use crate::fsx;
-use crate::library::Kind;
+use crate::library::CollectionKind;
 
 /// All samplers that Digistiph knows. The first is used for a kit or pack that doesn't say which one it is for.
 const DEVICES: &[&dyn Device] = &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample];
@@ -62,7 +62,7 @@ pub trait Device: Sync {
 
     /// What projects are made from, if a kit (or a pack) can become a project on this sampler. The user has to give
     /// it.
-    fn project_template(&self, _kind: Kind) -> Option<ProjectTemplate> {
+    fn project_template(&self, _kind: CollectionKind) -> Option<ProjectTemplate> {
         None
     }
 
@@ -228,7 +228,7 @@ mod tests {
     fn the_users_own_pattern_is_kept() {
         let temp_dir = TempDir::new("pattern");
         let (user_file, library) = (temp_dir.path().join("Empty.xpj"), temp_dir.path().join("library.db"));
-        let template = mpc_sample::MpcSample.project_template(Kind::Kit).unwrap();
+        let template = mpc_sample::MpcSample.project_template(CollectionKind::Kit).unwrap();
         assert!(template.load(&library).unwrap().is_none());
         std::fs::write(&user_file, mpc_sample::tests::project_bytes(|_| ())).unwrap();
         template.save_copy(&user_file, &library).unwrap();

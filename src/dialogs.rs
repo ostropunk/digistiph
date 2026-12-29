@@ -11,7 +11,7 @@ use gtk::{gio, glib};
 
 use crate::ui;
 use digistiph_core::audio::ChannelMode;
-use digistiph_core::library::{self, Group, MachinePlace, Named, Sound, Zip};
+use digistiph_core::library::{self, Category, MachinePlace, NamedId, Sound, WaitingZip};
 use digistiph_core::samplers::{ProjectTemplate, Sampler};
 use digistiph_core::zips::Room;
 use digistiph_core::{classify, format, names};
@@ -69,7 +69,7 @@ pub async fn ask_name(
 #[derive(Clone, Debug, Default)]
 pub struct Correction {
     /// As in `library::correct`.
-    pub groups: Vec<(Group, Option<String>)>,
+    pub groups: Vec<(Category, Option<String>)>,
     pub machines: Vec<(i64, bool)>,
     pub tags: Vec<(String, bool)>,
 }
@@ -100,8 +100,8 @@ pub fn correct(
     parent: &impl IsA<gtk::Widget>,
     sounds: &[Arc<Sound>],
     genres: &[String],
-    machines: &[Named],
-    tags: &[Named],
+    machines: &[NamedId],
+    tags: &[NamedId],
     done: impl FnOnce(Correction) + 'static,
 ) {
     let (dialog, content, save) = page(&tn!("correct.title", sounds.len()), &t!("common.save"));
@@ -170,15 +170,15 @@ pub fn correct(
     save.connect_clicked(move |_| {
         let mut c = Correction::default();
         for (group, (row, does)) in
-            [(Group::Instrument, &instrument), (Group::Kind, &kind), (Group::Genre, &genre)]
+            [(Category::Instrument, &instrument), (Category::Kind, &kind), (Category::Genre, &genre)]
         {
             let chosen = does.get(row.selected() as usize).cloned().flatten();
             c.groups.extend(chosen.map(|value| (group, value)));
         }
         let typed = genre_entry.text().trim().to_owned();
         if !typed.is_empty() {
-            c.groups.retain(|(g, _)| *g != Group::Genre);
-            c.groups.push((Group::Genre, Some(typed)));
+            c.groups.retain(|(g, _)| *g != Category::Genre);
+            c.groups.push((Category::Genre, Some(typed)));
         }
         c.machines =
             machine_rows.iter().filter(|(_, _, t)| t.get()).map(|(id, r, _)| (*id, r.is_active())).collect();
@@ -299,14 +299,14 @@ pub fn machine(
             glib::spawn_future_local(async move {
                 let find = move || {
                     let (sounds, roots, not) = &*search;
-                    library::places_of_machine(sounds, roots, &all, not)
+                    library::find_machine_places(sounds, roots, &all, not)
                 };
                 let Ok(now) = gio::spawn_blocking(find).await else { return };
                 let Some(button) = b.upgrade().filter(|_| latest.get() == this) else { return };
                 for row in places.borrow_mut().drain(..).filter_map(|(_, row)| row) {
                     found.remove(&row);
                 }
-                let count: usize = now.iter().map(|p| p.sounds.len() + p.out.len()).sum();
+                let count: usize = now.iter().map(|p| p.sounds.len() + p.excluded_sounds.len()).sum();
                 found.set_title(&if is_free { tn!("machine.found", count) } else { t!("machine.taken") });
                 let more = now.len().saturating_sub(MOST_PLACES);
                 let more = (more > 0).then(|| tn!("machine.more_places", more));
@@ -349,9 +349,9 @@ pub fn machine(
         let Some(save) = save.take() else { return };
         let (mut yes, mut no) = (vec![], vec![]);
         for (place, row) in places.borrow().iter() {
-            let is_on = row.as_ref().map_or(place.is_on, |r| r.is_active());
+            let is_on = row.as_ref().map_or(place.has_machine_sounds, |r| r.is_active());
             if is_on { &mut yes } else { &mut no }.extend(&place.sounds);
-            no.extend(&place.out);
+            no.extend(&place.excluded_sounds);
         }
         let name = n.text().trim().to_owned();
         let answer = MachineAnswer { words: split_words(&name, &w.text()), name, yes, no };
@@ -371,14 +371,14 @@ type PlaceAnswers = RefCell<HashMap<String, bool>>;
 
 /// Whether a place counts: as the user said, or else as it was found.
 fn is_place_on(place: &MachinePlace, answers: &PlaceAnswers) -> bool {
-    answers.borrow().get(&place.name).copied().unwrap_or(place.is_on)
+    answers.borrow().get(&place.name).copied().unwrap_or(place.has_machine_sounds)
 }
 
 /// The row of a place where a machine's sounds are.
 fn place_row(place: &MachinePlace, answers: &Rc<PlaceAnswers>) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(glib::markup_escape_text(&place.name))
-        .subtitle(tn!("count.sounds", place.sounds.len() + place.out.len()))
+        .subtitle(tn!("count.sounds", place.sounds.len() + place.excluded_sounds.len()))
         .active(is_place_on(place, answers))
         .build();
     let (answers, name) = (answers.clone(), place.name.clone());
@@ -647,8 +647,8 @@ pub async fn choose_folder(
 /// for some of them.
 pub async fn unpack(
     parent: &impl IsA<gtk::Widget>,
-    zips: &[Zip],
-    room: impl Fn(&[&Zip]) -> Option<Room> + 'static,
+    zips: &[WaitingZip],
+    room: impl Fn(&[&WaitingZip]) -> Option<Room> + 'static,
 ) -> Option<HashSet<PathBuf>> {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -669,11 +669,12 @@ pub async fn unpack(
     if zips.len() > 1 {
         row(&t!("zip.all"), "", &all);
     }
-    let checks: Rc<Vec<(gtk::CheckButton, Zip)>> = Rc::new(
+    let checks: Rc<Vec<(gtk::CheckButton, WaitingZip)>> = Rc::new(
         zips.iter()
             .map(|z| {
                 let check = check();
-                let about = format!("{} · {}", tn!("count.sounds", z.sounds), format::file_size(z.bytes));
+                let about =
+                    format!("{} · {}", tn!("count.sounds", z.sounds), format::file_size(z.unpacked_bytes));
                 row(&z.name, &about, &check);
                 (check, z.clone())
             })
@@ -732,7 +733,7 @@ pub async fn unpack(
             if is_setting.get() {
                 return;
             }
-            let on: Vec<&Zip> = checks.iter().filter(|(c, _)| c.is_active()).map(|(_, z)| z).collect();
+            let on: Vec<&WaitingZip> = checks.iter().filter(|(c, _)| c.is_active()).map(|(_, z)| z).collect();
             is_setting.set(true);
             all.set_active(on.len() == checks.len());
             all.set_inconsistent(!on.is_empty() && on.len() < checks.len());
@@ -817,7 +818,12 @@ mod tests {
 
     #[test]
     fn a_place_stays_as_the_user_said() {
-        let place = |is_on| MachinePlace { name: "Pack".into(), sounds: vec![], out: vec![], is_on };
+        let place = |is_on| MachinePlace {
+            name: "Pack".into(),
+            sounds: vec![],
+            excluded_sounds: vec![],
+            has_machine_sounds: is_on,
+        };
         let answers = PlaceAnswers::default();
         assert!(is_place_on(&place(true), &answers) && !is_place_on(&place(false), &answers));
         for said in [true, false] {

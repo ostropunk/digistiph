@@ -12,29 +12,35 @@ pub(super) const HAS_MARKS: &str = "(favourite
 
 /// The three things that Digistiph guesses about a sound and that the user can correct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Group {
+pub enum Category {
     Instrument,
     Genre,
     Kind,
 }
 
-impl Group {
+impl Category {
     fn column(self) -> &'static str {
         match self {
-            Group::Instrument => "my_instrument",
-            Group::Genre => "my_genre",
-            Group::Kind => "my_kind",
+            Category::Instrument => "my_instrument",
+            Category::Genre => "my_genre",
+            Category::Kind => "my_kind",
         }
     }
 }
 
 /// Saves the user's correction of the sounds' instrument, genre or type. `None` takes the correction away, so that
 /// Digistiph's guess counts again; `""` says that the sounds have none, and are unsorted.
-pub fn correct(conn: &Connection, sounds: &[i64], group: Group, value: Option<&str>) -> rusqlite::Result<()> {
+pub fn correct_category(
+    conn: &Connection,
+    sound_ids: &[i64],
+    category: Category,
+    value: Option<&str>,
+) -> rusqlite::Result<()> {
     let value = value.map(str::trim);
-    let mut st = conn.prepare(&format!("UPDATE sounds SET {} = ?2 WHERE id = ?1", group.column()))?;
-    for id in sounds {
-        st.execute(params![id, value])?;
+    let mut statement =
+        conn.prepare(&format!("UPDATE sounds SET {} = ?2 WHERE id = ?1", category.column()))?;
+    for sound_id in sound_ids {
+        statement.execute(params![sound_id, value])?;
     }
     Ok(())
 }
@@ -43,72 +49,75 @@ pub fn correct(conn: &Connection, sounds: &[i64], group: Group, value: Option<&s
 /// ones.
 pub fn own_genres(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT DISTINCT my_genre FROM sounds WHERE my_genre <> '' ORDER BY my_genre")?
-        .query_map([], |r| r.get(0))?
+        .query_map([], |row| row.get(0))?
         .collect()
 }
 
-pub fn set_favourite(conn: &Connection, sounds: &[i64], on: bool) -> rusqlite::Result<()> {
-    let mut st = conn.prepare("UPDATE sounds SET favourite = ?2 WHERE id = ?1")?;
-    for id in sounds {
-        st.execute(params![id, on])?;
+pub fn set_favourite(conn: &Connection, sound_ids: &[i64], is_favourite: bool) -> rusqlite::Result<()> {
+    let mut statement = conn.prepare("UPDATE sounds SET favourite = ?2 WHERE id = ?1")?;
+    for sound_id in sound_ids {
+        statement.execute(params![sound_id, is_favourite])?;
     }
     Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Named {
+pub struct NamedId {
     pub id: i64,
     pub name: String,
 }
 
-fn named(conn: &Connection, table: &str) -> rusqlite::Result<Vec<Named>> {
+fn read_named(conn: &Connection, table: &str) -> rusqlite::Result<Vec<NamedId>> {
     conn.prepare(&format!("SELECT id, name FROM {table} ORDER BY name COLLATE NOCASE"))?
-        .query_map([], |r| Ok(Named { id: r.get(0)?, name: r.get(1)? }))?
+        .query_map([], |row| Ok(NamedId { id: row.get(0)?, name: row.get(1)? }))?
         .collect()
 }
 
 /// The tags in use.
-pub fn tags(conn: &Connection) -> rusqlite::Result<Vec<Named>> {
-    named(conn, "tags")
+pub fn tags(conn: &Connection) -> rusqlite::Result<Vec<NamedId>> {
+    read_named(conn, "tags")
 }
 
 /// Adds a tag to the sounds, or takes it away. A tag that no sound has any more is deleted.
-pub fn set_tag(conn: &Connection, sounds: &[i64], name: &str, on: bool) -> rusqlite::Result<()> {
+pub fn set_tag(conn: &Connection, sound_ids: &[i64], name: &str, is_added: bool) -> rusqlite::Result<()> {
     let name = name.trim();
     if name.is_empty() {
         return Ok(());
     }
-    if on {
+    if is_added {
         conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [name])?;
     }
-    let sql = if on {
+    let sql = if is_added {
         "INSERT OR IGNORE INTO sound_tags SELECT ?1, id FROM tags WHERE name = ?2"
     } else {
         "DELETE FROM sound_tags WHERE sound = ?1 AND tag = (SELECT id FROM tags WHERE name = ?2)"
     };
-    let mut st = conn.prepare(sql)?;
-    for id in sounds {
-        st.execute(params![id, name])?;
+    let mut statement = conn.prepare(sql)?;
+    for sound_id in sound_ids {
+        statement.execute(params![sound_id, name])?;
     }
     conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag FROM sound_tags)", [])?;
     Ok(())
 }
 
-pub fn machines(conn: &Connection) -> rusqlite::Result<Vec<Named>> {
-    named(conn, "machines")
+pub fn machines(conn: &Connection) -> rusqlite::Result<Vec<NamedId>> {
+    read_named(conn, "machines")
 }
 
 /// The spellings by which a machine is found in the names of files and folders.
-pub fn machine_words(conn: &Connection, machine: i64) -> rusqlite::Result<Vec<String>> {
+pub fn machine_words(conn: &Connection, machine_id: i64) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT word FROM machine_words WHERE machine = ?1 ORDER BY word")?
-        .query_map([machine], |r| r.get(0))?
+        .query_map([machine_id], |row| row.get(0))?
         .collect()
 }
 
 /// The sounds that the user said aren't from the machine.
-pub fn not_from_machine(conn: &Connection, machine: i64) -> rusqlite::Result<std::collections::HashSet<i64>> {
+pub fn sounds_not_from_machine(
+    conn: &Connection,
+    machine_id: i64,
+) -> rusqlite::Result<std::collections::HashSet<i64>> {
     conn.prepare("SELECT sound FROM sound_machines WHERE machine = ?1 AND state = 'not'")?
-        .query_map([machine], |r| r.get(0))?
+        .query_map([machine_id], |row| row.get(0))?
         .collect()
 }
 
@@ -119,14 +128,14 @@ pub fn save_machine(
     conn: &Connection,
     id: Option<i64>,
     name: &str,
-    words: &[String],
-    yes: &[i64],
-    no: &[i64],
+    spellings: &[String],
+    sounds_from_it: &[i64],
+    sounds_not_from_it: &[i64],
 ) -> rusqlite::Result<Option<i64>> {
     let name = name.trim();
-    let other: Option<i64> =
-        conn.query_row("SELECT id FROM machines WHERE name = ?1", [name], |r| r.get(0)).optional()?;
-    if name.is_empty() || (other.is_some() && other != id) {
+    let holder: Option<i64> =
+        conn.query_row("SELECT id FROM machines WHERE name = ?1", [name], |row| row.get(0)).optional()?;
+    if name.is_empty() || (holder.is_some() && holder != id) {
         return Ok(None);
     }
     let id = match id {
@@ -140,18 +149,18 @@ pub fn save_machine(
             conn.last_insert_rowid()
         }
     };
-    for word in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
-        conn.execute("INSERT OR IGNORE INTO machine_words VALUES (?1, ?2)", params![id, word])?;
+    for spelling in spellings.iter().map(|spelling| spelling.trim()).filter(|spelling| !spelling.is_empty()) {
+        conn.execute("INSERT OR IGNORE INTO machine_words VALUES (?1, ?2)", params![id, spelling])?;
     }
     // (These may have been found by a spelling that the machine no longer has. The next scan finds the rest again.)
     conn.execute("DELETE FROM sound_machines WHERE machine = ?1 AND state = 'found'", [id])?;
-    let mut keep = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, 'mine')")?;
-    for sound in yes {
-        keep.execute([*sound, id])?;
+    let mut add_sound = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, 'mine')")?;
+    for sound in sounds_from_it {
+        add_sound.execute([*sound, id])?;
     }
-    let mut not = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, 'not')")?;
-    for sound in no {
-        not.execute([*sound, id])?;
+    let mut exclude_sound = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, 'not')")?;
+    for sound in sounds_not_from_it {
+        exclude_sound.execute([*sound, id])?;
     }
     Ok(Some(id))
 }
@@ -162,11 +171,16 @@ pub fn delete_machine(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 }
 
 /// Says that the sounds are from the machine, or that they aren't.
-pub fn set_machine(conn: &Connection, sounds: &[i64], machine: i64, on: bool) -> rusqlite::Result<()> {
-    let state = if on { "mine" } else { "not" };
-    let mut st = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, ?3)")?;
-    for id in sounds {
-        st.execute(params![id, machine, state])?;
+pub fn set_machine(
+    conn: &Connection,
+    sound_ids: &[i64],
+    machine_id: i64,
+    is_from_machine: bool,
+) -> rusqlite::Result<()> {
+    let state = if is_from_machine { "mine" } else { "not" };
+    let mut statement = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, ?3)")?;
+    for sound_id in sound_ids {
+        statement.execute(params![sound_id, machine_id, state])?;
     }
     Ok(())
 }

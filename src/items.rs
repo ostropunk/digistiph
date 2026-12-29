@@ -13,7 +13,7 @@ use gtk::{gdk, gio, glib};
 
 use crate::ui;
 use digistiph_core::browse::Tile;
-use digistiph_core::groups::{Group, Id, Row};
+use digistiph_core::groups::{Group, GroupId, SoundRow};
 use digistiph_core::library::Sound;
 
 /// What is in one place of the list or the grid.
@@ -41,7 +41,7 @@ impl Item {
     pub fn sound(&self) -> Option<&Arc<Sound>> {
         match self {
             Item::Sound(s) | Item::Part(s) => Some(s),
-            Item::Group(g, _) => Some(&g.sound),
+            Item::Group(g, _) => Some(&g.main_sound),
             Item::Tile(_) => None,
         }
     }
@@ -64,17 +64,17 @@ impl Item {
     }
 }
 
-impl From<Row> for Item {
-    fn from(row: Row) -> Item {
+impl From<SoundRow> for Item {
+    fn from(row: SoundRow) -> Item {
         match row {
-            Row::One(s) => Item::Sound(s),
-            Row::Group(g) => Item::Group(Rc::new(g), false),
+            SoundRow::Sound(s) => Item::Sound(s),
+            SoundRow::Group(g) => Item::Group(Rc::new(g), false),
         }
     }
 }
 
 /// Where these sounds and groups are. A sound that has no row of its own is found in its group.
-fn places(items: &[Item], sounds: &HashSet<i64>, groups: &HashSet<&Id>) -> Vec<u32> {
+fn places(items: &[Item], sounds: &HashSet<i64>, groups: &HashSet<&GroupId>) -> Vec<u32> {
     let has_row = |i: &Item| if let Item::Part(s) = i { Some(s.id) } else { None };
     let parts: HashSet<i64> = items.iter().filter_map(has_row).collect();
     let is_it = |i: &Item| match i {
@@ -226,8 +226,8 @@ impl Items {
     fn chosen_among(&self, items: &[Item]) -> Vec<u32> {
         let were = self.chosen_items();
         // (Groups by their names: another sound may stand for one now. If it is gone, the one that stood for it is meant.)
-        let groups: HashSet<&Id> = were.iter().filter_map(Item::group).map(|g| &g.id).collect();
-        let there: HashSet<&Id> = items.iter().filter_map(Item::group).map(|g| &g.id).collect();
+        let groups: HashSet<&GroupId> = were.iter().filter_map(Item::group).map(|g| &g.id).collect();
+        let there: HashSet<&GroupId> = items.iter().filter_map(Item::group).map(|g| &g.id).collect();
         let is_there = |i: &&Item| i.group().is_some_and(|g| there.contains(&g.id));
         let sounds = were.iter().filter(|i| !is_there(i)).filter_map(|i| i.sound()).map(|s| s.id).collect();
         places(items, &sounds, &groups)
@@ -235,7 +235,7 @@ impl Items {
 
     /// Opens a group, so that its sounds follow it as `parts`, or closes it. Nothing else changes, so this is quick in a
     /// large library too.
-    pub fn fold(self: &Rc<Self>, id: &Id, parts: Option<Vec<Arc<Sound>>>) {
+    pub fn fold(self: &Rc<Self>, id: &GroupId, parts: Option<Vec<Arc<Sound>>>) {
         let mut items = self.model.imp().items.borrow().clone();
         let Some(at) = items.iter().position(|i| i.group().is_some_and(|g| g.id == *id)) else { return };
         let is_part = |i: &&Item| matches!(i, Item::Part(_));
@@ -465,7 +465,7 @@ mod tests {
         let group = Rc::new(Group {
             id: "g".into(),
             name: "G".into(),
-            sound: a.clone(),
+            main_sound: a.clone(),
             sounds: vec![a.clone(), b.clone()],
             notes: vec![],
         });
@@ -473,7 +473,7 @@ mod tests {
         let open =
             [Item::Group(group, true), Item::Part(a.clone()), Item::Part(b.clone()), Item::Sound(c.clone())];
         let ids = |all: &[i64]| all.iter().copied().collect::<HashSet<_>>();
-        let (none, g): (_, Id) = (HashSet::new(), "g".into());
+        let (none, g): (_, GroupId) = (HashSet::new(), "g".into());
         assert_eq!(places(&closed, &ids(&[2, 3]), &none), [0, 1]);
         assert_eq!(places(&open, &ids(&[2, 3]), &none), [2, 3]);
         // The group itself, open or not.

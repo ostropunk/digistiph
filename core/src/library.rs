@@ -40,27 +40,30 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// How long the library remembers a sound whose file is gone, if the user has done nothing with it. A sound that
 /// the user has marked, or put in a kit or pack, is remembered until its file comes back.
-pub const KEEP_MISSING_SECS: i64 = 30 * 24 * 3600;
+pub const KEEP_MISSING_SOUNDS_SECS: i64 = 30 * 24 * 3600;
 
 /// The time now, in seconds since 1970.
-pub fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+pub fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|since_epoch| since_epoch.as_secs() as i64).unwrap_or(0)
 }
 
 /// When the file came to this computer, in seconds since 1970: when it was created on this disk (a copy or a
 /// download is created when it arrives), or if the disk doesn't say, when it was last changed. Never later than now.
-pub(crate) fn arrived_of(meta: &std::fs::Metadata) -> i64 {
-    let created =
-        meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-    created.unwrap_or_else(|| mtime_of(meta)).min(now())
+pub(crate) fn arrival_secs(meta: &std::fs::Metadata) -> i64 {
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|created| created.duration_since(UNIX_EPOCH).ok())
+        .map(|since_epoch| since_epoch.as_secs() as i64);
+    created.unwrap_or_else(|| modified_secs(meta)).min(now_secs())
 }
 
 /// When the file was last changed, in seconds since 1970; 0 if the disk doesn't say.
-pub(crate) fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn modified_secs(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|since_epoch| since_epoch.as_secs() as i64)
         .unwrap_or(0)
 }
 
@@ -75,17 +78,18 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         return Err(backup::as_damage(t!("backup.gone")));
     }
     let conn = Connection::open(path)?;
-    conn.busy_timeout(WAIT_FOR_LOCK)?;
+    conn.busy_timeout(MAX_LOCK_WAIT)?;
     // A newer Digistiph may have added things to the file that this one would overlook or damage.
-    if matches!(schema::age(&conn)?, schema::Age::FromNewerDigistiph) {
+    if matches!(schema::schema_age(&conn)?, schema::SchemaAge::FromNewerDigistiph) {
         let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA);
         return Err(rusqlite::Error::SqliteFailure(code, Some(t!("library.newer"))));
     }
-    let start = Instant::now();
+    let wait_start = Instant::now();
     // (Another connection may be using the file. SQLite doesn't wait for it by itself when the journal mode is set,
     // so try until it works.)
     while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
-        if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) || start.elapsed() > WAIT_FOR_LOCK
+        if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy)
+            || wait_start.elapsed() > MAX_LOCK_WAIT
         {
             return Err(e);
         }
@@ -98,12 +102,12 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 /// How long to wait for another connection that is writing.
-const WAIT_FOR_LOCK: Duration = Duration::from_secs(5);
+const MAX_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Starts a change of several steps, all of which are made or none. If another connection is writing, this waits for
 /// it. (An ordinary transaction asks for the right to write only at its first write. If it has read something before
 /// that, and another connection is writing, it fails at once instead of waiting.)
-pub fn begin(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
+pub fn begin_transaction(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
 }
 
@@ -129,6 +133,6 @@ pub fn default_path() -> PathBuf {
 }
 
 /// The path as text, as the library stores it. None: it isn't valid UTF-8, and can't be stored.
-pub(crate) fn text(p: &Path) -> Option<&str> {
-    p.to_str()
+pub(crate) fn path_text(path: &Path) -> Option<&str> {
+    path.to_str()
 }

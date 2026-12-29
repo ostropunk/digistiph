@@ -10,7 +10,7 @@ use gtk::{gdk, glib};
 use crate::items::Dragged;
 use crate::{keys, ui};
 use digistiph_core::fsx;
-use digistiph_core::library::{Collection, Item, Kind, SLOTS};
+use digistiph_core::library::{Collection, CollectionItem, CollectionKind, SLOT_COUNT};
 use digistiph_core::samplers::Sampler;
 
 /// What the user does in the panel, for the window to carry out.
@@ -38,7 +38,7 @@ pub struct Panel {
     send: gtk::Button,
     export: gtk::Button,
     pub open: RefCell<Option<Collection>>,
-    pub items: RefCell<Vec<Item>>,
+    pub items: RefCell<Vec<CollectionItem>>,
     /// The choice is being put back, not made by the user.
     is_restoring: Cell<bool>,
     on_act: RefCell<Option<Rc<dyn Fn(Act)>>>,
@@ -140,7 +140,7 @@ impl Panel {
     }
 
     pub fn is_kit(&self) -> bool {
-        self.open.borrow().as_ref().is_some_and(|c| c.kind == Kind::Kit)
+        self.open.borrow().as_ref().is_some_and(|c| c.kind == CollectionKind::Kit)
     }
 
     /// Whether what is open can go straight to the sampler it is for.
@@ -177,16 +177,16 @@ impl Panel {
         self.is_restoring.set(false);
     }
 
-    pub fn show(self: &Rc<Self>, open: Collection, items: Vec<Item>) {
+    pub fn show(self: &Rc<Self>, open: Collection, items: Vec<CollectionItem>) {
         let is_other = self.open_id() != Some(open.id);
         let (place, has_focus) = (self.place().filter(|_| !is_other), ui::focus_in(&self.rows).is_some());
         self.title.set_title(&open.name);
         self.title.set_subtitle(&match open.kind {
-            Kind::Kit => t!("kit.kit"),
-            Kind::Pack => tn!("count.sounds", items.len()),
+            CollectionKind::Kit => t!("kit.kit"),
+            CollectionKind::Pack => tn!("count.sounds", items.len()),
         });
-        let is_kit = open.kind == Kind::Kit;
-        let last = if is_kit { SLOTS } else { items.len() as i64 };
+        let is_kit = open.kind == CollectionKind::Kit;
+        let last = if is_kit { SLOT_COUNT } else { items.len() as i64 };
         let sampler = open.sampler;
         self.open.replace(Some(open));
         self.show_sampler(sampler);
@@ -206,7 +206,7 @@ impl Panel {
         }
     }
 
-    fn make_row(self: &Rc<Self>, place: i64, item: Option<&Item>, is_kit: bool) -> gtk::ListBoxRow {
+    fn make_row(self: &Rc<Self>, place: i64, item: Option<&CollectionItem>, is_kit: bool) -> gtk::ListBoxRow {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let nr = gtk::Label::builder().label(place.to_string()).width_chars(3).xalign(1.0).build();
         nr.add_css_class("numeric");
@@ -309,7 +309,7 @@ impl Panel {
             let Some(p) = weak.upgrade() else { return Proceed };
             let mods = state & gtk::accelerator_get_default_mod_mask();
             let place = p.place();
-            let last = if p.is_kit() { SLOTS } else { p.items.borrow().len() as i64 };
+            let last = if p.is_kit() { SLOT_COUNT } else { p.items.borrow().len() as i64 };
             match key {
                 gdk::Key::Up | gdk::Key::Down if mods == gdk::ModifierType::ALT_MASK => {
                     let Some(from) = place else { return Stop };

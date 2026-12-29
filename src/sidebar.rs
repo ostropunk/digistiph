@@ -7,7 +7,7 @@ use adw::prelude::*;
 
 use crate::rows::{Contents, OnPick, Pick, Row, Rows};
 use digistiph_core::browse::Facet;
-use digistiph_core::library::{Collection, Kind};
+use digistiph_core::library::{Collection, CollectionKind};
 use digistiph_core::names;
 
 /// The groups here. (The rest are only among the filters.)
@@ -63,9 +63,13 @@ impl Sidebar {
         let of = |k: &Collection| Row {
             pick: Pick::Open(k.id),
             name: k.name.clone(),
-            count: Some(k.count),
+            count: Some(k.sound_count),
             is_on: open == Some(k.id),
-            icon: Some(if k.kind == Kind::Kit { "view-grid-symbolic" } else { "view-list-symbolic" }),
+            icon: Some(if k.kind == CollectionKind::Kit {
+                "view-grid-symbolic"
+            } else {
+                "view-list-symbolic"
+            }),
         };
         self.collections.rows.fill(all.iter().map(of).collect());
         self.collections.expander.set_visible(!all.is_empty());
@@ -85,7 +89,7 @@ impl Sidebar {
                 pick: Pick::Favourites,
                 name: t!("sidebar.favourites"),
                 count: Some(c.favourites),
-                is_on: f.favourites,
+                is_on: f.is_favourites_only,
                 icon: Some("starred-symbolic"),
             },
         ]);

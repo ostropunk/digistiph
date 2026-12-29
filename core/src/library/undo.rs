@@ -4,13 +4,13 @@
 
 use rusqlite::Connection;
 
-use super::begin;
+use super::begin_transaction;
 
 /// The SQL statements that undo one change, in the order to run them.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Undo(Vec<String>);
+pub struct UndoSteps(Vec<String>);
 
-impl Undo {
+impl UndoSteps {
     /// Whether there is nothing to undo, because the change changed nothing.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -21,13 +21,13 @@ impl Undo {
 struct Table {
     name: &'static str,
     /// The columns that say which row it is.
-    key: &'static [&'static str],
+    key_columns: &'static [&'static str],
     /// The columns that the user's changes go into, and that are put back.
     columns: &'static [&'static str],
 }
 
 const fn table(name: &'static str, key: &'static [&'static str], columns: &'static [&'static str]) -> Table {
-    Table { name, key, columns }
+    Table { name, key_columns: key, columns }
 }
 
 const TABLES: &[Table] = &[
@@ -42,75 +42,80 @@ const TABLES: &[Table] = &[
 ];
 
 /// Makes a piece of SQL from each column with `sql_of`, and joins them with `separator`.
-fn joined(columns: &[&str], by: &str, f: impl Fn(&str) -> String) -> String {
-    columns.iter().map(|c| f(c)).collect::<Vec<_>>().join(by)
+fn join_columns(columns: &[&str], separator: &str, sql_of: impl Fn(&str) -> String) -> String {
+    columns.iter().map(|column| sql_of(column)).collect::<Vec<_>>().join(separator)
 }
 
 /// Sets up the triggers that write down how to undo each change, on this connection only.
-fn watch(conn: &Connection) -> rusqlite::Result<()> {
+fn add_undo_triggers(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS undo_steps (nr INTEGER PRIMARY KEY, sql TEXT NOT NULL)",
     )?;
-    for Table { name: table, key, columns } in TABLES {
+    for Table { name: table, key_columns: key, columns } in TABLES {
         // (In a trigger, SQLite calls the row `old` as it was before the change, and `new` as it is after.)
-        let is_row = |row: &str| joined(key, " || ' AND ", |c| format!("{c} = ' || quote({row}.{c})"));
-        let set = joined(columns, " || ', ", |c| format!("{c} = ' || quote(old.{c})"));
-        let values = joined(columns, " || ', ' || ", |c| format!("quote(old.{c})"));
-        let names = columns.join(", ");
-        let step = |event: &str, sql: String| {
-            let name = event.split(' ').next().unwrap_or_default().to_lowercase();
+        let row_condition = |row: &str| {
+            join_columns(key, " || ' AND ", |column| format!("{column} = ' || quote({row}.{column})"))
+        };
+        let assignments =
+            join_columns(columns, " || ', ", |column| format!("{column} = ' || quote(old.{column})"));
+        let old_values = join_columns(columns, " || ', ' || ", |column| format!("quote(old.{column})"));
+        let column_names = columns.join(", ");
+        let trigger_sql = |event: &str, undo_sql: String| {
+            let event_name = event.split(' ').next().unwrap_or_default().to_lowercase();
             format!(
-                "CREATE TEMP TRIGGER IF NOT EXISTS undo_{table}_{name} AFTER {event} ON main.{table}
-                 BEGIN INSERT INTO undo_steps (sql) VALUES ({sql}); END;"
+                "CREATE TEMP TRIGGER IF NOT EXISTS undo_{table}_{event_name} AFTER {event} ON main.{table}
+                 BEGIN INSERT INTO undo_steps (sql) VALUES ({undo_sql}); END;"
             )
         };
-        let update = format!("'UPDATE main.{table} SET {set} || ' WHERE {}", is_row("new"));
-        conn.execute_batch(&step(&format!("UPDATE OF {names}"), update))?;
+        let update = format!("'UPDATE main.{table} SET {assignments} || ' WHERE {}", row_condition("new"));
+        conn.execute_batch(&trigger_sql(&format!("UPDATE OF {column_names}"), update))?;
         // (Sounds are added and deleted only by scans, so for them there are only updates to undo.)
         if *table != "sounds" {
-            conn.execute_batch(&step(
+            conn.execute_batch(&trigger_sql(
                 "INSERT",
-                format!("'DELETE FROM main.{table} WHERE {}", is_row("new")),
+                format!("'DELETE FROM main.{table} WHERE {}", row_condition("new")),
             ))?;
-            let insert =
-                format!("'INSERT OR REPLACE INTO main.{table} ({names}) VALUES (' || {values} || ')'");
-            conn.execute_batch(&step("DELETE", insert))?;
+            let insert = format!(
+                "'INSERT OR REPLACE INTO main.{table} ({column_names}) VALUES (' || {old_values} || ')'"
+            );
+            conn.execute_batch(&trigger_sql("DELETE", insert))?;
         }
     }
     Ok(())
 }
 
 /// Makes a change to the library, all of it or nothing. Gives the result of `make_change`, and what undoes the change.
-pub fn change<T>(
+pub fn make_undoable_change<T>(
     conn: &Connection,
-    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-) -> rusqlite::Result<(T, Undo)> {
+    make_change: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<(T, UndoSteps)> {
     // (Without this, no trigger runs for the rows that INSERT OR REPLACE deletes.)
     conn.pragma_update(None, "recursive_triggers", "ON")?;
-    watch(conn)?;
-    let tx = begin(conn)?;
-    tx.execute("DELETE FROM undo_steps", [])?;
-    let out = f(&tx)?;
-    let steps = tx
+    add_undo_triggers(conn)?;
+    let transaction = begin_transaction(conn)?;
+    transaction.execute("DELETE FROM undo_steps", [])?;
+    let result = make_change(&transaction)?;
+    let steps = transaction
         .prepare("SELECT sql FROM undo_steps ORDER BY nr DESC")?
-        .query_map([], |r| r.get(0))?
+        .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    tx.commit()?;
-    Ok((out, Undo(steps)))
+    transaction.commit()?;
+    Ok((result, UndoSteps(steps)))
 }
 
 /// Undoes a change.
-pub fn undo(conn: &Connection, undo: &Undo) -> rusqlite::Result<()> {
-    let tx = begin(conn)?;
+pub fn undo(conn: &Connection, undo_steps: &UndoSteps) -> rusqlite::Result<()> {
+    let transaction = begin_transaction(conn)?;
     // (A row may be put back before the row that it refers to, such as a sound in a kit before the kit. So references
     // are checked only at the end.)
-    tx.pragma_update(None, "defer_foreign_keys", "ON")?;
-    for sql in &undo.0 {
-        tx.execute(sql, [])?;
+    transaction.pragma_update(None, "defer_foreign_keys", "ON")?;
+    for sql in &undo_steps.0 {
+        transaction.execute(sql, [])?;
     }
     // A scan may have deleted sounds from the library since the change. Remove what was put back for those.
-    for table in TABLES.iter().filter(|t| t.columns.contains(&"sound")) {
-        tx.execute(&format!("DELETE FROM {} WHERE sound NOT IN (SELECT id FROM sounds)", table.name), [])?;
+    for table in TABLES.iter().filter(|table| table.columns.contains(&"sound")) {
+        transaction
+            .execute(&format!("DELETE FROM {} WHERE sound NOT IN (SELECT id FROM sounds)", table.name), [])?;
     }
-    tx.commit()
+    transaction.commit()
 }

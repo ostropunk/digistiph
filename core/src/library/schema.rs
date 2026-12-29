@@ -21,7 +21,7 @@ use rusqlite::Connection;
 /// again).
 ///
 /// `items.position`: in a kit the slot, 1 to 16; in a pack the order.
-const SCHEMA: &str = "
+const CREATE_TABLES: &str = "
     CREATE TABLE roots (path TEXT PRIMARY KEY);
     CREATE TABLE left_out (path TEXT PRIMARY KEY);
     CREATE TABLE facts (name TEXT PRIMARY KEY, value);
@@ -87,7 +87,7 @@ const SCHEMA: &str = "
 /// `missing_since`: as for sounds. The row is kept for a while, so that Digistiph remembers what the user said if the
 /// file comes back or was moved. `state`: `new` (the user hasn't been asked about it), `later` (the user has been
 /// asked), `done` (unpacked), or `no` (the user doesn't want it).
-const ZIPS: &str = "
+const ADD_ZIPS: &str = "
     CREATE TABLE zips (
         path TEXT PRIMARY KEY,
         size INTEGER NOT NULL,
@@ -104,16 +104,16 @@ const ZIPS: &str = "
 ";
 
 /// Adds which sampler a kit or pack is made for: the sampler's `key`.
-const SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
+const ADD_SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
 
 /// The version of the tables that this Digistiph works with.
-pub(super) const VERSION: i64 = STEPS.len() as i64;
+pub(super) const SCHEMA_VERSION: i64 = UPGRADES.len() as i64;
 
 /// The SQL that brings the tables from each version to the next. The first makes them in an empty file.
-const STEPS: &[&str] = &[SCHEMA, ZIPS, SAMPLER];
+const UPGRADES: &[&str] = &[CREATE_TABLES, ADD_ZIPS, ADD_SAMPLER];
 
 /// How the version of a library file's tables compares with the one that this Digistiph uses.
-pub(super) enum Age {
+pub(super) enum SchemaAge {
     /// The file has no tables yet.
     New,
     Old,
@@ -121,16 +121,16 @@ pub(super) enum Age {
     FromNewerDigistiph,
 }
 
-fn version(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
-pub(super) fn age(conn: &Connection) -> rusqlite::Result<Age> {
-    Ok(match version(conn)? {
-        ..=0 => Age::New,
-        VERSION => Age::Current,
-        v if v < VERSION => Age::Old,
-        _ => Age::FromNewerDigistiph,
+pub(super) fn schema_age(conn: &Connection) -> rusqlite::Result<SchemaAge> {
+    Ok(match schema_version(conn)? {
+        ..=0 => SchemaAge::New,
+        SCHEMA_VERSION => SchemaAge::Current,
+        version if version < SCHEMA_VERSION => SchemaAge::Old,
+        _ => SchemaAge::FromNewerDigistiph,
     })
 }
 
@@ -139,31 +139,31 @@ pub(super) fn age(conn: &Connection) -> rusqlite::Result<Age> {
 /// be doing the same just now. So the version is read again once this one has the right to write.)
 pub(super) fn bring_up_to_date(
     conn: &Connection,
-    keep: impl FnOnce() -> rusqlite::Result<()>,
+    back_up: impl FnOnce() -> rusqlite::Result<()>,
 ) -> rusqlite::Result<()> {
-    if version(conn)? >= VERSION {
+    if schema_version(conn)? >= SCHEMA_VERSION {
         return Ok(());
     }
     // (If another Digistiph is upgrading a large library, that takes a while. Wait for it.)
     conn.busy_timeout(Duration::from_secs(60))?;
-    let tx = super::begin(conn)?;
-    let from = version(&tx)?;
-    if from < VERSION {
-        if from > 0 {
-            keep()?;
+    let transaction = super::begin_transaction(conn)?;
+    let from_version = schema_version(&transaction)?;
+    if from_version < SCHEMA_VERSION {
+        if from_version > 0 {
+            back_up()?;
         }
-        upgrade(&tx, from, VERSION)?;
-        tx.commit()?;
+        upgrade(&transaction, from_version, SCHEMA_VERSION)?;
+        transaction.commit()?;
     } else {
-        drop(tx);
+        drop(transaction);
     }
-    conn.busy_timeout(super::WAIT_FOR_LOCK)
+    conn.busy_timeout(super::MAX_LOCK_WAIT)
 }
 
 /// Brings the tables from one version to another. The caller has begun the transaction, and commits it.
-pub(super) fn upgrade(tx: &Connection, from: i64, to: i64) -> rusqlite::Result<()> {
-    for step in &STEPS[from.max(0) as usize..to as usize] {
-        tx.execute_batch(step)?;
+pub(super) fn upgrade(transaction: &Connection, from_version: i64, to_version: i64) -> rusqlite::Result<()> {
+    for upgrade_sql in &UPGRADES[from_version.max(0) as usize..to_version as usize] {
+        transaction.execute_batch(upgrade_sql)?;
     }
-    tx.pragma_update(None, "user_version", to)
+    transaction.pragma_update(None, "user_version", to_version)
 }

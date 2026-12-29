@@ -48,7 +48,7 @@ pub fn sound_at_path(id: i64, path: &str) -> crate::library::Sound {
         added: 0,
         machines: vec![],
         tags: vec![],
-        search: String::new(),
+        searched_text: String::new(),
     }
 }
 

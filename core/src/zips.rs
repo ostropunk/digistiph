@@ -73,7 +73,8 @@ pub fn is_zip(path: &Path) -> bool {
 
 /// Whether a folder's name begins with one of `OTHER_SAMPLERS`, such as "Kontakt 5.6" or "MPC1000 and MPC2500".
 fn is_sampler_folder(name: &str) -> bool {
-    let words: Vec<String> = crate::classify::words(name).iter().map(|word| word.to_lowercase()).collect();
+    let words: Vec<String> =
+        crate::classify::split_words(name).iter().map(|word| word.to_lowercase()).collect();
     let begins_with = |sampler: &str| {
         let sampler_words: Vec<&str> = sampler.split(' ').collect();
         words.len() >= sampler_words.len()

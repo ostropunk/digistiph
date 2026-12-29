@@ -108,7 +108,7 @@ impl Window {
                     // (Something else may have been heard since the group was chosen.)
                     let instrument = self.instrument.borrow().clone();
                     let instrument = instrument.filter(|g| g.sounds.iter().any(|s| s.path == path));
-                    let nearest = instrument.as_ref().and_then(|g| g.nearest(note));
+                    let nearest = instrument.as_ref().and_then(|g| g.nearest_note(note));
                     let (path, of) = nearest.map_or((&path, MIDDLE_C), |(of, s)| (&s.path, *of));
                     self.bar.strike(path, KeyPress { speed: keys::speed_of_note(note, of), ..key });
                 }

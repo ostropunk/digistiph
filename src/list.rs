@@ -67,7 +67,7 @@ impl NameCell {
 
     fn show(&self, item: &gtk::ListItem, of: &Item) {
         let (name, hint, is_open) = match of {
-            Item::Group(g, is_open) => (g.name.clone(), names::group_hint(g), Some(*is_open)),
+            Item::Group(g, is_open) => (g.name.clone(), names::group_description(g), Some(*is_open)),
             Item::Sound(s) | Item::Part(s) => (s.name.clone(), String::new(), None),
             Item::Tile(_) => return,
         };
@@ -143,7 +143,7 @@ impl SoundList {
         self.add(&t!("group.kind"), Some(SortBy::Kind), 90, false, |s| names::kind(&s.kind));
         self.add(&t!("column.length"), Some(SortBy::Length), 70, false, length);
         self.add(&t!("column.folder"), Some(SortBy::Folder), 170, true, |s| s.folder.to_string());
-        self.add(&t!("column.format"), None, 180, false, names::format);
+        self.add(&t!("column.format"), None, 180, false, names::sound_format);
         self.add(&t!("column.added"), Some(SortBy::Added), 115, false, |s| format::day(s.added));
     }
 
