@@ -12,7 +12,8 @@ the sidebar and the filters share `rows`. It started from Apertiph's code: the s
 - The **scanner** watches the folders and has its own connection. It reads new files on several threads.
 - The **player** reads a file on one thread and plays on the sound card's.
 - The **shapes** on the tiles are read on two threads, those asked for last first, and only for tiles on the screen.
-  So are the **covers** in folders, which are kept small, 240 dots a side, up to 500 of them.
+  The **covers** in folders are read on two others. They are kept small, 240 dots a side, up to 500 of them. For a
+  collage up to 2,000 folders are looked in, at most four levels down.
 
 Sounds go to the Digitakt II with `elektroid-cli` (Elektroid 3.4, GPL-3.0, run as its own program and not part of
 Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/digistiph` first, and removed when sent.

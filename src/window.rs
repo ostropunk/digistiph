@@ -49,6 +49,8 @@ struct Data {
     zips: Vec<library::Zip>,
     /// The kit or pack that is open, if it is there.
     open: Option<(Collection, Vec<Item>)>,
+    /// The folders in those that the user left out.
+    left_out: Vec<PathBuf>,
 }
 
 /// `before`: the sounds as they were. What hasn't changed stays the same object, so that the list needn't be
@@ -74,6 +76,7 @@ fn read(
         tags: library::tags(&conn)?,
         collections,
         roots: library::roots(&conn)?,
+        left_out: library::left_out(&conn)?,
         previews: library::collection_previews(&conn)?,
         zips: library::waiting_zips(&conn)?,
     })
@@ -237,6 +240,7 @@ impl Window {
                     machines: vec![],
                     tags: vec![],
                     collections: vec![],
+                    left_out: vec![],
                     roots: vec![],
                     previews: HashMap::new(),
                     zips: vec![],
@@ -719,6 +723,7 @@ impl Window {
                     }
                     // (Its files may have gone.)
                     w.filter.borrow_mut().group.take_if(|id| data.groups.name(id).is_none());
+                    w.grid.shapes.leave_out(std::mem::take(&mut data.left_out));
                     w.data.replace(data);
                     if w.open.get() == open {
                         w.show_collection(read);

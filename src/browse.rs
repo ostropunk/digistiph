@@ -211,13 +211,10 @@ pub struct Tile {
     pub previews: Vec<PathBuf>,
 }
 
-/// Up to four of `paths`, as far apart as they get.
-pub fn previews<'a>(paths: impl ExactSizeIterator<Item = &'a Path> + Clone) -> Vec<PathBuf> {
-    let count = paths.len();
-    (0..count.min(4))
-        .filter_map(|i| paths.clone().nth(i * count / count.min(4)))
-        .map(Path::to_path_buf)
-        .collect()
+/// Up to `most` of `all`, as far apart as they get.
+pub fn spread<T>(all: &[T], most: usize) -> impl Iterator<Item = &T> {
+    let count = all.len().min(most);
+    (0..count).map(move |i| &all[i * all.len() / count])
 }
 
 /// What the grid shows of a folder: the folders in it with any of `sounds`, by name, and the sounds that are
@@ -265,7 +262,7 @@ pub fn in_folder(
         name: crate::fsx::name_of(&path),
         place: Place::Folder(path),
         count: sounds.len(),
-        previews: previews(sounds.iter().map(|s| s.path.as_path())),
+        previews: spread(&sounds, 4).map(|s| s.path.clone()).collect(),
     };
     folders.sort_by_cached_key(|(path, _)| (name_key(&crate::fsx::name_of(path)), path.clone()));
     let folders = folders.into_iter().map(make).collect();
@@ -298,7 +295,7 @@ pub enum SortBy {
 
 /// What a name is sorted by: big and small letters are the same, and numbers go by their size ("Kick 2"
 /// before "Kick 10").
-fn name_key(name: &str) -> String {
+pub fn name_key(name: &str) -> String {
     let mut key = String::with_capacity(name.len() + 8);
     let mut chars = name.chars().peekable();
     while let Some(c) = chars.next() {
@@ -475,9 +472,9 @@ mod tests {
         assert_eq!(show(Some("/s/A"), &roots), (folders(&[("x", 1)]), vec![2]));
         assert_eq!(show(None, &["/s/A".into(), "/s/B 2".into()]).0, folders(&[("A", 2), ("B 2", 1)]));
         assert_eq!(way_to(Path::new("/s/A/x"), &roots), ["/s", "/s/A", "/s/A/x"].map(PathBuf::from));
-        let nine: Vec<PathBuf> = (0..9).map(|i| i.to_string().into()).collect();
-        assert_eq!(previews(nine.iter().map(PathBuf::as_path)), ["0", "2", "4", "6"].map(PathBuf::from));
-        assert_eq!(previews(nine[..1].iter().map(PathBuf::as_path)), [PathBuf::from("0")]);
+        assert_eq!(spread(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 4).collect::<Vec<_>>(), [&0, &2, &4, &6]);
+        assert_eq!(spread(&[7], 4).collect::<Vec<_>>(), [&7]);
+        assert_eq!(spread(&[0; 0], 4).count(), 0);
     }
 
     #[test]

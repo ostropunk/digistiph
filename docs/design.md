@@ -43,7 +43,8 @@ computer's own sound is off; a click then turns that on.
 The **list** has one line for each sound. The **tiles** (Ctrl+G) show your kits and packs, the folders, and the sounds
 with their shapes. Open a folder to see what is in it. The line above shows the way back, and Backspace goes up one
 folder. A folder with a cover shows that instead of the shapes: a JPEG or PNG picture in the folder itself with a word
-such as "Cover" or "Artwork" in its name. A search shows the sounds it finds, whatever folder they are in below this one.
+such as "Cover" or "Artwork" in its name. A folder without one, that has packs with covers in it, shows a collage of up to
+six of those instead of a folder. A search shows the sounds it finds, whatever folder they are in below this one.
 
 ## The same sound in several files
 
