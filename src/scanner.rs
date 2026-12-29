@@ -20,8 +20,11 @@ pub enum Command {
 
 pub enum Event {
     Busy(bool),
-    /// A scan is done. False: the folders kept changing until it had to be made, so more is to come.
-    Settled(bool),
+    /// A scan is done. Not quiet: the folders kept changing until it had to be made, so more is to come.
+    Scanned {
+        is_quiet: bool,
+        has_changes: bool,
+    },
     /// So many of so many new sounds have been read.
     Progress(usize, usize),
     Changed,
@@ -167,6 +170,8 @@ impl Scanner {
                     now_away
                 };
                 let mut away = rewatch(&conn, &HashSet::new());
+                // (As the last scan found them.)
+                let mut away_before = away.clone();
                 // There is something to scan.
                 let mut pending = true;
                 let mut failures = Failures::default();
@@ -276,11 +281,11 @@ impl Scanner {
                             };
                             let result = library::scan(&conn, &progress, &mut r);
                             gtk::glib::g_debug!("digistiph", "scan in {} ms: {r:?}", t.elapsed().as_millis());
-                            let _ = etx.send_blocking(Event::Settled(is_quiet));
-                            // Also after a scan that failed: some of it may be in the library.
-                            if r.has_changes() {
-                                let _ = etx.send_blocking(Event::Changed);
-                            }
+                            // Also after a scan that failed: some of it may be in the library. And what is on
+                            // a disk that came or went can be used now, or no longer.
+                            let has_changes = r.has_changes() || away != away_before;
+                            away_before = away.clone();
+                            let _ = etx.send_blocking(Event::Scanned { is_quiet, has_changes });
                             match result {
                                 Ok(()) => failures = Failures::default(),
                                 Err(e) if library::backup::is_damage(&e) => {

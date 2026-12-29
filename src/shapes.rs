@@ -31,6 +31,8 @@ pub struct Shapes {
     known: RefCell<HashMap<PathBuf, Shape>>,
     /// The tiles that wait for each.
     waiting: RefCell<HashMap<PathBuf, Vec<glib::WeakRef<Picture>>>>,
+    /// Those on screen, and just off it.
+    showing: RefCell<Vec<glib::WeakRef<Picture>>>,
     queue: Queue,
 }
 
@@ -58,7 +60,12 @@ impl Shapes {
             };
             std::thread::Builder::new().name("digistiph-shapes".into()).spawn(work).expect("a thread");
         }
-        let shapes = Rc::new(Shapes { known: RefCell::default(), waiting: RefCell::default(), queue });
+        let shapes = Rc::new(Shapes {
+            known: RefCell::default(),
+            waiting: RefCell::default(),
+            showing: RefCell::default(),
+            queue,
+        });
         let weak = Rc::downgrade(&shapes);
         glib::spawn_future_local(async move {
             while let Ok((path, shape)) = told.recv().await {
@@ -75,6 +82,10 @@ impl Shapes {
         {
             picture.put(&path, &shape);
         }
+        // (One that couldn't be read may be another time: it isn't there, or is still being copied.)
+        if shape.is_empty() {
+            return;
+        }
         let mut known = self.known.borrow_mut();
         if known.len() >= MOST {
             known.clear();
@@ -86,26 +97,40 @@ impl Shapes {
     pub fn show(&self, picture: &Picture, look: Look, sounds: Vec<PathBuf>) {
         self.forget(picture);
         picture.begin(look, sounds.clone());
+        self.showing.borrow_mut().push(picture.downgrade());
         for path in sounds {
             let known = self.known.borrow().get(&path).cloned();
-            if let Some(shape) = known {
-                picture.put(&path, &shape);
-                continue;
+            match known {
+                Some(shape) => picture.put(&path, &shape),
+                None => self.ask(picture, path),
             }
-            self.waiting.borrow_mut().entry(path.clone()).or_default().push(picture.downgrade());
-            if let Some(todo) = lock(&self.queue.0).as_mut() {
-                todo.retain(|p| *p != path);
-                todo.push(path);
-            }
-            self.queue.1.notify_one();
+        }
+    }
+
+    fn ask(&self, picture: &Picture, path: PathBuf) {
+        self.waiting.borrow_mut().entry(path.clone()).or_default().push(picture.downgrade());
+        if let Some(todo) = lock(&self.queue.0).as_mut() {
+            todo.retain(|p| *p != path);
+            todo.push(path);
+        }
+        self.queue.1.notify_one();
+    }
+
+    /// Reads the shapes again, for files may have changed: of those on screen now, the others when they show.
+    pub fn read_again(&self) {
+        self.known.borrow_mut().clear();
+        for picture in self.showing.borrow().iter().filter_map(|p| p.upgrade()) {
+            let sounds: Vec<PathBuf> = picture.imp().sounds.borrow().iter().map(|(p, _)| p.clone()).collect();
+            sounds.into_iter().for_each(|path| self.ask(&picture, path));
         }
     }
 
     /// The picture has gone off the screen: what only it waited for needn't be read.
     pub fn forget(&self, picture: &Picture) {
+        self.showing.borrow_mut().retain(|p| p.upgrade().is_some_and(|p| p != *picture));
         let mut waiting = self.waiting.borrow_mut();
         let mut unwanted = vec![];
-        for path in picture.imp().sounds.borrow().iter() {
+        for (path, _) in picture.imp().sounds.borrow().iter() {
             let Some(all) = waiting.get_mut(path) else { continue };
             all.retain(|p| p.upgrade().is_some_and(|p| p != *picture));
             if all.is_empty() {
@@ -155,16 +180,13 @@ impl Picture {
 
     fn begin(&self, look: Look, sounds: Vec<PathBuf>) {
         self.imp().look.set(look);
-        self.imp().shapes.replace(vec![None; sounds.len()]);
-        self.imp().sounds.replace(sounds);
+        self.imp().sounds.replace(sounds.into_iter().map(|path| (path, None)).collect());
         self.queue_draw();
     }
 
     fn put(&self, path: &PathBuf, shape: &Shape) {
-        for (i, _) in self.imp().sounds.borrow().iter().enumerate().filter(|(_, p)| *p == path) {
-            if let Some(place) = self.imp().shapes.borrow_mut().get_mut(i) {
-                *place = Some(shape.clone());
-            }
+        for (_, place) in self.imp().sounds.borrow_mut().iter_mut().filter(|(p, _)| p == path) {
+            *place = Some(shape.clone());
         }
         self.queue_draw();
     }
@@ -181,8 +203,8 @@ mod picture {
     #[derive(Default)]
     pub struct Picture {
         pub look: Cell<Look>,
-        pub sounds: RefCell<Vec<PathBuf>>,
-        pub shapes: RefCell<Vec<Option<Shape>>>,
+        /// The sounds it is of, and the shapes of those that have been read.
+        pub sounds: RefCell<Vec<(PathBuf, Option<Shape>)>>,
     }
 
     #[glib::object_subclass]
@@ -234,8 +256,8 @@ mod picture {
             let (w, h) = (width.min(WIDTH as f32), height.min(HEIGHT as f32));
             let ink = widget.color();
             let faint = |alpha: f32| ink.with_alpha(alpha);
-            let shapes = self.shapes.borrow();
-            let shape = |i: usize| shapes.get(i).and_then(|s| s.as_deref()).map_or(&[][..], |s| &s[..]);
+            let sounds = self.sounds.borrow();
+            let shape = |i: usize| sounds.get(i).and_then(|(_, s)| s.as_deref()).map_or(&[][..], |s| &s[..]);
             if self.look.get() == Look::Sound {
                 let card = graphene::Rect::new(left, 0.0, w, h);
                 block(snapshot, &card, 10.0, &faint(0.07));
@@ -258,7 +280,7 @@ mod picture {
             block(snapshot, &body, 10.0, &if is_folder { accent.with_alpha(0.45) } else { faint(0.1) });
             let (gap, inner) = (6.0, body.inset_r(8.0, 8.0));
             let (cw, ch) = ((inner.width() - gap) / 2.0, (inner.height() - gap) / 2.0);
-            for i in 0..shapes.len().min(4) {
+            for i in 0..sounds.len().min(4) {
                 let (column, row) = ((i % 2) as f32, (i / 2) as f32);
                 let card = graphene::Rect::new(
                     inner.x() + column * (cw + gap),

@@ -6,7 +6,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::items::{Item, Items, Place, Tile, add_input, item_of};
+use crate::browse::{Place, Tile};
+use crate::items::{Item, Items, add_input, item_of};
 use crate::library::{Kind, Sound};
 use crate::shapes::{Look, Picture, Shapes};
 use crate::{format, names, ui};
@@ -16,7 +17,7 @@ type TileMenu = Rc<dyn Fn(&Tile, &gtk::Widget, f64, f64)>;
 pub struct Grid {
     pub items: Rc<Items>,
     pub view: gtk::GridView,
-    shapes: Rc<Shapes>,
+    pub shapes: Rc<Shapes>,
     /// The cells there are, to find the one that has the focus.
     cells: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
     on_tile_menu: RefCell<Option<TileMenu>>,

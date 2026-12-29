@@ -58,6 +58,19 @@ impl Sidebar {
         Sidebar { widget, top, collections, groups }
     }
 
+    /// The kits and packs, and which of them is open.
+    pub fn show_collections(&self, all: &[Collection], open: Option<i64>) {
+        let of = |k: &Collection| Row {
+            pick: Pick::Open(k.id),
+            name: k.name.clone(),
+            count: Some(k.count),
+            is_on: open == Some(k.id),
+            icon: Some(if k.kind == Kind::Kit { "view-grid-symbolic" } else { "view-list-symbolic" }),
+        };
+        self.collections.rows.fill(all.iter().map(of).collect());
+        self.collections.expander.set_visible(!all.is_empty());
+    }
+
     pub fn show(&self, c: &Contents) {
         let f = c.filter;
         self.top.rows.fill(vec![
@@ -76,15 +89,6 @@ impl Sidebar {
                 icon: Some("starred-symbolic"),
             },
         ]);
-        let of = |k: &Collection| Row {
-            pick: Pick::Open(k.id),
-            name: k.name.clone(),
-            count: Some(k.count),
-            is_on: c.open == Some(k.id),
-            icon: Some(if k.kind == Kind::Kit { "view-grid-symbolic" } else { "view-list-symbolic" }),
-        };
-        self.collections.rows.fill(c.collections.iter().map(of).collect());
-        self.collections.expander.set_visible(!c.collections.is_empty());
         for (facet, group) in &self.groups {
             let mut rows = c.rows(*facet, Pick::Only);
             group.expander.set_visible(!rows.is_empty() || *facet == Facet::Machine);

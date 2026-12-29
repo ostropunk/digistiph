@@ -60,7 +60,7 @@ bits = "{bits}-bit"
 khz = "{rate} kHz"
 
 [zip]
-there_already = "a folder named “{name}” is there already"
+there_already = "it is unpacked already, as “{name}”"
 look = "Unpack…"
 waiting = { one = "{count} pack in a zip file isn’t unpacked", other = "{count} packs in zip files aren’t unpacked" }
 ask_title = { one = "Unpack a New Pack?", other = "Unpack {count} New Packs?" }
@@ -162,6 +162,8 @@ folder = "Folder"
 added = "Added"
 
 [window]
+busy = "Something is being unpacked or exported. Try again when that is done."
+stopping = "Stopping…"
 library = "Library"
 grid = "Folders and packs as tiles"
 search = "Search names and folders"

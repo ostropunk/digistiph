@@ -649,10 +649,15 @@ pub async fn unpack(
     };
     update();
     for (check, _) in checks.iter() {
-        let update = update.clone();
-        check.connect_toggled(move |_| update());
+        // (Weak: it holds the ticks itself.)
+        let update = Rc::downgrade(&update);
+        check.connect_toggled(move |_| {
+            if let Some(update) = update.upgrade() {
+                update();
+            }
+        });
     }
-    let (others, setting) = (checks.clone(), is_setting);
+    let (others, setting, weak) = (checks.clone(), is_setting, Rc::downgrade(&update));
     all.connect_toggled(move |all| {
         if setting.replace(true) {
             return;
@@ -661,7 +666,9 @@ pub async fn unpack(
             check.set_active(all.is_active());
         }
         setting.set(false);
-        update();
+        if let Some(update) = weak.upgrade() {
+            update();
+        }
     });
 
     let (tell, told) = async_channel::bounded(1);
@@ -682,7 +689,9 @@ pub async fn unpack(
     // (Escape is for later too; an answer that was given stays the first.)
     dialog.connect_closed(move |_| drop(tell.try_send(None)));
     dialog.present(Some(parent));
-    told.recv().await.ok().flatten()
+    let answer = told.recv().await.ok().flatten();
+    drop(update);
+    answer
 }
 
 /// Tells of several things that went wrong, one on each line.

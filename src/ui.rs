@@ -18,6 +18,22 @@ pub fn action<T: 'static>(name: &str, this: &Rc<T>, f: impl Fn(&Rc<T>) + 'static
     action
 }
 
+/// The same for an action that is told what it is about.
+pub fn action_with<T: 'static, A: glib::variant::FromVariant + 'static>(
+    name: &str,
+    this: &Rc<T>,
+    f: impl Fn(&Rc<T>, A) + 'static,
+) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new(name, Some(&A::static_variant_type()));
+    let weak = Rc::downgrade(this);
+    action.connect_activate(move |_, about| {
+        if let (Some(this), Some(about)) = (weak.upgrade(), about.and_then(A::from_variant)) {
+            f(&this, about);
+        }
+    });
+    action
+}
+
 /// An on/off action: `on` now, and `set` told each change.
 pub fn switch_action(name: &str, on: bool, set: impl Fn(bool) + 'static) -> gio::SimpleAction {
     let action = gio::SimpleAction::new_stateful(name, None, &on.to_variant());
@@ -62,12 +78,26 @@ impl Rest {
 }
 
 /// A menu of texts and the actions they run.
-pub fn menu(items: &[(String, &str)]) -> gio::Menu {
+pub fn menu<A: AsRef<str>>(items: &[(String, A)]) -> gio::Menu {
     let menu = gio::Menu::new();
     for (text, action) in items {
-        menu.append(Some(text), Some(action));
+        menu.append(Some(text), Some(action.as_ref()));
     }
     menu
+}
+
+/// The name of an action with what it is about, for a menu.
+pub fn action_on(name: &str, on: &impl ToVariant) -> String {
+    gio::Action::print_detailed_name(name, Some(&on.to_variant())).into()
+}
+
+/// Shows that a widget stands for something that is chosen.
+pub fn mark_on(widget: &impl IsA<gtk::Widget>, on: bool) {
+    if on {
+        widget.add_css_class("digistiph-on");
+    } else {
+        widget.remove_css_class("digistiph-on");
+    }
 }
 
 /// A button with an icon that runs `action`; `label` is its tooltip and what a screen reader says.

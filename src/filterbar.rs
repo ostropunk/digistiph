@@ -1,19 +1,23 @@
 //! The filters above the list: a button for each group, with its rows to tick. In a group, any of what is
 //! ticked will do.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
 
 use crate::browse::Facet;
-use crate::names;
 use crate::rows::{Contents, OnPick, Pick, Row, Rows};
+use crate::{names, ui};
 
 struct Group {
     facet: Facet,
     button: gtk::MenuButton,
     label: gtk::Label,
+    popover: gtk::Popover,
     rows: Rc<Rows>,
+    /// What the rows are to be as soon as they show, if that is something else than now.
+    next: Rc<RefCell<Option<Vec<Row>>>>,
 }
 
 pub struct FilterBar {
@@ -50,7 +54,14 @@ impl FilterBar {
             line.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
             let button = gtk::MenuButton::builder().child(&line).popover(&popover).build();
             widget.append(&button);
-            Group { facet, button, label, rows }
+            let next = Rc::new(RefCell::new(None::<Vec<Row>>));
+            let (r, n) = (rows.clone(), next.clone());
+            popover.connect_show(move |_| {
+                if let Some(rows) = n.take() {
+                    r.fill(rows);
+                }
+            });
+            Group { facet, button, label, popover, rows, next }
         };
         let groups = Facet::ALL.map(make).into();
         widget.append(show_all);
@@ -64,11 +75,7 @@ impl FilterBar {
             let name = names::facet(g.facet);
             let is_any = on.is_empty();
             g.label.set_text(&if is_any { name } else { format!("{name}: {}", on.join(", ")) });
-            if is_any {
-                g.button.remove_css_class("digistiph-on");
-            } else {
-                g.button.add_css_class("digistiph-on");
-            }
+            ui::mark_on(&g.button, !is_any);
             // (With one row there is nothing to choose between.)
             g.button.set_visible(!is_any || rows.len() > 1);
             let any = Row {
@@ -79,7 +86,11 @@ impl FilterBar {
                 icon: None,
             };
             rows.insert(0, any);
-            g.rows.fill(rows);
+            if g.popover.is_visible() {
+                g.rows.fill(rows);
+            } else {
+                g.next.replace(Some(rows));
+            }
         }
     }
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use crate::browse::{self, Facet, Filter, Value};
-use crate::library::{Collection, Named};
+use crate::library::Named;
 use crate::{names, ui};
 
 /// What a row does.
@@ -43,8 +43,6 @@ pub struct Contents<'a> {
     pub counts: &'a std::collections::HashMap<Facet, std::collections::HashMap<Value, usize>>,
     pub all: usize,
     pub favourites: usize,
-    pub collections: &'a [Collection],
-    pub open: Option<i64>,
     pub machines: &'a [Named],
     pub tags: &'a [Named],
 }
@@ -157,11 +155,7 @@ fn update(widget: &gtk::ListBoxRow, row: &Row) {
     if let Some(c) = count {
         c.set_text(&number);
     }
-    if row.is_on {
-        widget.add_css_class("digistiph-on");
-    } else {
-        widget.remove_css_class("digistiph-on");
-    }
+    ui::mark_on(widget, row.is_on);
     let mut spoken = format!("{} {number}", row.name);
     if row.is_on {
         spoken = format!("{spoken}, {}", t!("sidebar.chosen"));

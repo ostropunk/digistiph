@@ -19,7 +19,7 @@ use rusqlite::Connection;
 use crate::browse::{self, Filter, SortBy};
 use crate::filterbar::FilterBar;
 use crate::grid::Grid;
-use crate::items::{self, Place};
+use crate::items;
 use crate::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
 use crate::list::SoundList;
 use crate::panel::Panel;
@@ -85,8 +85,6 @@ pub struct Window {
     sidebar: Sidebar,
     list: Rc<SoundList>,
     grid: Rc<Grid>,
-    /// The tile that a menu is open for.
-    menu_on: RefCell<Option<Place>>,
     /// The list, or why it is empty.
     pages: gtk::Stack,
     panel: Rc<Panel>,
@@ -100,6 +98,8 @@ pub struct Window {
     stop: RefCell<Arc<AtomicBool>>,
     /// Something is being unpacked or exported: the bar is about that, not about a scan.
     is_working: Cell<bool>,
+    /// The window is to close as soon as that has stopped.
+    is_closing: Cell<bool>,
     db: PathBuf,
     /// Only for reading.
     conn: Connection,
@@ -117,7 +117,7 @@ pub struct Window {
     is_damage_told: Cell<bool>,
     /// No more changes in the folders are to be expected right now.
     is_quiet: Cell<bool>,
-    /// The user is being asked about zip files, or the answer is being written.
+    /// The user is choosing zip files or being asked about them, or those are being unpacked.
     is_asking: Cell<bool>,
 }
 
@@ -180,7 +180,6 @@ impl Window {
                 sidebar: Sidebar::new(on_pick),
                 list: SoundList::new(),
                 grid: Grid::new(),
-                menu_on: RefCell::default(),
                 pages: gtk::Stack::new(),
                 panel: Panel::new(),
                 panel_split: adw::OverlaySplitView::builder()
@@ -200,6 +199,7 @@ impl Window {
                 work_stop,
                 stop: RefCell::default(),
                 is_working: Cell::new(false),
+                is_closing: Cell::new(false),
                 writer: Writer::start(db.clone()),
                 db,
                 conn,
@@ -407,11 +407,9 @@ impl Window {
             w.search.grab_focus();
         });
         add("show-all", |w| {
-            w.search.set_text("");
             w.set_filter(Filter::default());
+            w.search.set_text("");
         });
-        add("folder-up", |w| w.go_up());
-        add("open-tile", |w| w.open_meant());
         add("unpack-zips", |w| w.ask_about_zips());
         add("correct", |w| w.correct());
         add("favourite", |w| w.favourite());
@@ -420,30 +418,43 @@ impl Window {
         add("add-folder", |w| w.add_folder());
         add("add-zips", |w| w.add_zips());
         add("folders", |w| w.show_folders());
-        add("only-folder", |w| w.only_folder());
-        add("leave-out", |w| w.leave_out());
-        add("open-folder", |w| w.open_folder());
         add("new-kit", |w| w.new_collection(library::Kind::Kit, vec![]));
         add("new-pack", |w| w.new_collection(library::Kind::Pack, vec![]));
         add("add-to-open", |w| w.add_to_open());
         add("add-heard", |w| w.add_heard());
         add("mute", |w| w.bar.mute_or_not());
-        add("kit-from-folder", |w| w.kit_from_folder());
-        add("rename-kit", |w| w.rename_open());
-        add("delete-kit", |w| w.delete_open());
+        add("rename-open", |w| {
+            if let Some(id) = w.panel.open_id() {
+                w.rename_collection(id);
+            }
+        });
+        add("delete-open", |w| {
+            if let Some(id) = w.panel.open_id() {
+                w.delete_collection(id);
+            }
+        });
         add("close-kit", |w| w.close_collection());
         add("export", |w| w.export());
         add("stop", |w| w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
         add("heard-to-new-kit", |w| w.new_collection(library::Kind::Kit, w.heard()));
         add("heard-to-new-pack", |w| w.new_collection(library::Kind::Pack, w.heard()));
-        let to = gio::SimpleAction::new("heard-to", Some(glib::VariantTy::INT64));
-        let weak = Rc::downgrade(self);
-        to.connect_activate(move |_, id| {
-            if let (Some(w), Some(id)) = (weak.upgrade(), id.and_then(|v| v.get())) {
-                w.add_to(id, w.heard());
-            }
-        });
-        self.window.add_action(&to);
+        // What a menu is about goes with its actions: a folder, or the id of a kit or pack.
+        let on_folder = |name: &str, f: fn(&This, PathBuf)| {
+            self.window.add_action(&ui::action_with(name, self, move |w, path: String| f(w, path.into())))
+        };
+        on_folder("go-to", |w, folder| w.go_to(Some(folder)));
+        on_folder("only-folder", |w, folder| w.only_folder(folder));
+        on_folder("leave-out", |w, folder| w.leave_out(folder));
+        on_folder("open-folder", |w, folder| w.launch_folder(&folder));
+        on_folder("show-in-files", |w, path| w.show_in_files(&path));
+        on_folder("kit-from-folder", |w, folder| w.kit_from_folder(&folder));
+        let on_collection = |name: &str, f: fn(&This, i64)| {
+            self.window.add_action(&ui::action_with(name, self, move |w, id: i64| f(w, id)))
+        };
+        on_collection("open-kit", |w, id| w.open_collection(id));
+        on_collection("rename-kit", |w, id| w.rename_collection(id));
+        on_collection("delete-kit", |w, id| w.delete_collection(id));
+        on_collection("heard-to", |w, id| w.add_sounds(id, w.heard(), 1));
         add("shortcuts", |w| keys::shortcuts_dialog().present(Some(&w.window)));
         add("about", |w| w.about());
         add("close", |w| w.window.close());
@@ -468,6 +479,17 @@ impl Window {
     }
 
     fn connect(self: &This) {
+        // What is being unpacked or exported is stopped first, so nothing half done stays on the disk. (Asked
+        // to close again, the window does so at once.)
+        let weak = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| match weak.upgrade() {
+            Some(w) if w.is_working.get() && !w.is_closing.replace(true) => {
+                w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed);
+                w.work_text.set_text(&t!("window.stopping"));
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
         let weak = Rc::downgrade(self);
         self.search.connect_search_changed(move |s| {
             let Some(w) = weak.upgrade() else { return };
@@ -639,9 +661,19 @@ impl Window {
                     }
                     let names = data.machines.iter().map(|m| (m.id, m.name.clone())).collect();
                     w.list.machine_names.replace(names);
-                    let open = data.open.take();
+                    let read = data.open.take();
+                    for (facet, there) in
+                        [(browse::Facet::Machine, &data.machines), (browse::Facet::Tag, &data.tags)]
+                    {
+                        w.filter.borrow_mut().forget_all_but(facet, there);
+                    }
                     w.data.replace(data);
-                    w.show_collection(open);
+                    if w.open.get() == open {
+                        w.show_collection(read);
+                    } else {
+                        // Another was opened meanwhile.
+                        w.read_open();
+                    }
                     w.show();
                     w.tell_of_zips();
                 }
@@ -674,17 +706,14 @@ impl Window {
         self.count_line.set_visible(page != "empty");
         self.show_all.set_visible(!filter.is_empty());
         self.enable("undo", !self.undo.borrow().is_empty());
-        self.bar.show_add(self.panel.open.borrow().as_ref().map(|c| c.name.as_str()));
         self.enable("add-heard", self.bar.current().is_some());
-        self.enable("export", !self.panel.items.borrow().is_empty());
+        self.show_open(&data.collections);
         self.show_way(filter.folder.as_deref(), &data.roots);
         let contents = Contents {
             filter: &filter,
             counts: &shown.counts,
             all,
             favourites: data.sounds.iter().filter(|s| s.is_favourite).count(),
-            collections: &data.collections,
-            open: self.panel.open_id(),
             machines: &data.machines,
             tags: &data.tags,
         };
@@ -883,47 +912,42 @@ impl Window {
 
     /// The menu of the chosen sounds.
     fn show_menu(self: &This, x: f64, y: f64) {
-        if self.items().first_chosen().0 == 0 {
+        let Some(sound) = self.items().first_chosen().1 else { return };
+        let (Some(path), Some(folder)) = (sound.path.to_str(), sound.path.parent().and_then(Path::to_str))
+        else {
             return;
-        }
+        };
         let menu = gio::Menu::new();
-        let section = |items: &[(String, &str)]| menu.append_section(None, &ui::menu(items));
-        section(&[(t!("menu.correct"), "win.correct"), (t!("menu.favourite"), "win.favourite")]);
+        let section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
+        section(&[
+            (t!("menu.correct"), "win.correct".into()),
+            (t!("menu.favourite"), "win.favourite".into()),
+        ]);
         if self.panel.open_id().is_some() {
-            section(&[(t!("menu.add_to_open"), "win.add-to-open")]);
+            section(&[(t!("menu.add_to_open"), "win.add-to-open".into())]);
         }
         section(&[
-            (t!("menu.kit_from_folder"), "win.kit-from-folder"),
-            (t!("menu.only_folder"), "win.only-folder"),
-            (t!("menu.open_folder"), "win.open-folder"),
-            (t!("menu.leave_out"), "win.leave-out"),
+            (t!("menu.kit_from_folder"), ui::action_on("win.kit-from-folder", &folder)),
+            (t!("menu.only_folder"), ui::action_on("win.only-folder", &folder)),
+            (t!("menu.open_folder"), ui::action_on("win.show-in-files", &path)),
+            (t!("menu.leave_out"), ui::action_on("win.leave-out", &folder)),
         ]);
-        self.pop_up(&menu, &self.items().view, x, y, None);
+        self.pop_up(&menu, &self.items().view, x, y);
     }
 
-    fn only_folder(self: &This) {
-        let Some(folder) = self.meant_folder() else { return };
+    fn only_folder(self: &This, folder: PathBuf) {
+        self.set_filter(Filter { folder: Some(folder), ..Filter::default() });
         self.search.set_text("");
-        self.filter.replace(Filter::default());
-        self.go_to(Some(folder));
+        self.items().focus_first();
     }
 
-    fn leave_out(self: &This) {
-        let Some(folder) = self.meant_folder() else { return };
+    fn leave_out(self: &This, folder: PathBuf) {
         // (The library's own folder is removed, not left out.)
         if self.data.borrow().roots.contains(&folder) {
             return self.show_folders();
         }
         self.tell(&t!("folders.was_left_out", name = fsx::name_of(&folder)));
         self.scanner.send(Command::LeaveOut(folder));
-    }
-
-    fn open_folder(&self) {
-        if let Some(Place::Folder(folder)) = &*self.menu_on.borrow() {
-            return self.launch_folder(folder);
-        }
-        let Some(sound) = self.items().first_chosen().1 else { return };
-        self.show_in_files(&sound.path);
     }
 
     fn show_in_files(&self, path: &Path) {
@@ -955,9 +979,15 @@ impl Window {
                     self.work_bar.set_reveal_child(total > 500);
                 }
             }
-            Event::Settled(is_quiet) => {
+            Event::Scanned { is_quiet, has_changes } => {
                 self.is_quiet.set(is_quiet);
-                self.tell_of_zips();
+                if has_changes {
+                    self.grid.shapes.read_again();
+                    // (Which tells of zip files once it is done.)
+                    self.reload();
+                } else {
+                    self.tell_of_zips();
+                }
             }
             Event::Changed => self.reload(),
             Event::Error(e) => self.tell(&t!("error.library", error = e)),

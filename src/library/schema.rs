@@ -73,8 +73,10 @@ const SCHEMA: &str = "
     CREATE INDEX sound_machines_machine ON sound_machines(machine);
 ";
 
-/// The zip files in the library's folders. `folder`: the name that the pack's own folder gets. `sounds` and
-/// `bytes`: what unpacking it gives; 0 for one without sounds, or that can't be read. `state`: `new`,
+/// The zip files in the library's folders. `folder`: the name that the pack has inside. `first` and `original`:
+/// where its first sound goes in the pack's folder, and where it is in the zip file; `first_size`: how large that
+/// is. `sounds` and `bytes`: what unpacking it gives. `missing_since`: as with sounds, so that what the user said
+/// is known when it comes back or was moved. `state`: `new`,
 /// `later` (the user has been asked), `done` (unpacked), or `no` (the user doesn't want it).
 const ZIPS: &str = "
     CREATE TABLE zips (
@@ -82,9 +84,13 @@ const ZIPS: &str = "
         size INTEGER NOT NULL,
         mtime INTEGER NOT NULL,
         folder TEXT NOT NULL,
+        first TEXT NOT NULL,
+        original TEXT NOT NULL,
+        first_size INTEGER NOT NULL,
         sounds INTEGER NOT NULL,
         bytes INTEGER NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('new', 'later', 'done', 'no'))
+        state TEXT NOT NULL CHECK (state IN ('new', 'later', 'done', 'no')),
+        missing_since INTEGER
     ) WITHOUT ROWID;
 ";
 

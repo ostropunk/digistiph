@@ -19,8 +19,14 @@ Whether the computer's sound is off is heard from `pactl subscribe`. Without `pa
 
 A scan also lists the zip files in the folders (table `zips`) and looks into new ones: only their lists of files are
 read. The window asks about those that are new once the folders have been quiet for a moment, so a large copy that is
-still going on isn't asked about bit by bit. Three are unpacked at a time, each into a hidden folder that gets its name
-when it is whole.
+still going on isn't asked about bit by bit. A zip file without its list of files, as while it is copied, is looked at
+again by the next scan.
+
+A pack counts as unpacked when its first sound is where it would go, with the right size. What the user said about a zip
+file is kept with its size and date, so it is known where it was moved, and for 30 days after it is gone.
+
+Three are unpacked at a time, each into a hidden folder that gets its name when it is whole. Each reserves its room on
+the disk first. A hidden folder that a stopped Digistiph left is removed by a scan after a day.
 
 Undo: while a change is made, triggers write down the SQL that takes it back.
 
@@ -44,7 +50,7 @@ is gone is forgotten after 30 days, unless it is marked or in a kit or pack.
 ## Speed
 
 `cargo test --release speed -- --ignored --nocapture` makes a library of 180 000 sounds and fails if it is slow. On an
-SSD: first scan 5.4 s, scan again 0.6 s, reading the library 0.4 s, search 21 ms, sorting 150 ms, tiles 30 ms.
+SSD: first scan 5.3 s, scan again 0.6 s, reading the library 0.3 s, search 19 ms, sorting 130 ms, tiles 30 ms.
 
 With `real_zips` instead of `speed`, and `DIGISTIPH_ZIPS=folder`, it only looks into the zip files in that folder and
 below: 93 with 160 000 sounds take 2.7 s.

@@ -102,29 +102,37 @@ pub fn make_folder(dir: &Path) -> io::Result<()> {
 /// How long a `.digistiph-….part` file is left alone, whoever wrote it.
 const KEEP_PART_SECS: i64 = 24 * 3600;
 
-/// Removes the file if it is what an Digistiph that was stopped in the middle left behind: a hidden file
-/// with a [`Part`]'s name, untouched for a day, of an Digistiph that isn't running. (What it was to be a
+/// The hidden name of a folder that something is being unpacked in.
+pub fn name_of_unfinished() -> String {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!(".digistiph-{}-{n}.unpacking", std::process::id())
+}
+
+/// Removes what a Digistiph that was stopped in the middle left behind: a hidden file with a [`Part`]'s name, or
+/// a folder with that of [`name_of_unfinished`], untouched for a day, of a Digistiph that isn't running. (What it was to be a
 /// copy of is where it was: a part never had a picture's name.)
-fn remove_if_left_over(path: &Path) {
+pub fn remove_if_left_over(path: &Path) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
     remove_if_left_over_at(path, now);
 }
 
 fn remove_if_left_over_at(path: &Path, now: i64) {
-    let Some(process) = process_of_part(&name_of(path)) else { return };
     let Ok(meta) = path.symlink_metadata() else { return };
+    let end = if meta.is_dir() { ".unpacking" } else { ".part" };
+    let Some(process) = process_of_part(&name_of(path), end) else { return };
     // (Not its date: a copy is given that of the original. And a process with that number that isn't
     // an Digistiph only puts it off.)
     let is_old = meta.ctime() < now - KEEP_PART_SECS;
     let is_in_use = Path::new("/proc").join(process.to_string()).exists();
-    if meta.is_file() && is_old && !is_in_use {
-        let _ = fs::remove_file(path);
+    if is_old && !is_in_use {
+        let _ = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
     }
 }
 
-/// The number of the process that wrote a file with this name, if it is a [`Part`]'s.
-fn process_of_part(name: &str) -> Option<u32> {
-    let numbers = name.strip_prefix(".digistiph-")?.strip_suffix(".part")?;
+/// The number of the process that made something with this name, if it is one of these two. `end`: how it ends.
+fn process_of_part(name: &str, end: &str) -> Option<u32> {
+    let numbers = name.strip_prefix(".digistiph-")?.strip_suffix(end)?;
     let (process, count) = numbers.split_once('-')?;
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     (is_number(process) && is_number(count)).then(|| process.parse().ok())?
@@ -187,7 +195,7 @@ type NewName = fn(from: &Path, to: &Path) -> io::Result<()>;
 
 /// The best first. Some file systems (network and FUSE ones) can't do the first, or neither of the
 /// first two.
-const NEW_NAME: [NewName; 3] = [rename_no_replace, link_then_remove, copy_then_remove];
+const NEW_NAME: [NewName; 4] = [rename_no_replace, rename_folder, link_then_remove, copy_then_remove];
 
 /// Renames `from` to `to`, unless something has that name.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
@@ -223,6 +231,17 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         libc::renameat2(libc::AT_FDCWD, cf.as_ptr(), libc::AT_FDCWD, ct.as_ptr(), libc::RENAME_NOREPLACE)
     };
     if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// For a folder, which can't be linked or copied over. (A folder only ever takes the place of an empty one.)
+fn rename_folder(from: &Path, to: &Path) -> io::Result<()> {
+    if name_taken(to) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if !from.symlink_metadata()?.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    fs::rename(from, to)
 }
 
 fn link_then_remove(from: &Path, to: &Path) -> io::Result<()> {
@@ -360,6 +379,22 @@ mod tests {
             }
             assert_eq!(fs::read_dir(d.path()).unwrap().count(), 40, "way {nr}: no part is left");
         }
+    }
+
+    /// Where a folder can't be renamed the best way, it still gets a name that is free, and only that.
+    #[test]
+    fn a_folder_gets_a_free_name() {
+        let d = TempDir::new("fsx-folder");
+        let at = |name: &str| d.path().join(name);
+        for name in ["a", "b"] {
+            fs::create_dir(at(name)).unwrap();
+            fs::write(at(name).join(name), name).unwrap();
+        }
+        let ways: &[NewName] = &[unsupported, rename_folder, link_then_remove, copy_then_remove];
+        let taken = first_that_works(ways, &at("a"), &at("b")).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        first_that_works(ways, &at("a"), &at("c")).unwrap();
+        assert!(at("c/a").is_file() && at("b/b").is_file() && !at("a").exists());
     }
 
     /// Nor over a link, and nothing is left if the disk fills up.

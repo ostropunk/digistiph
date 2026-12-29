@@ -4,7 +4,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -12,26 +11,9 @@ use adw::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gdk, gio, glib};
 
-use crate::library::{Kind, Sound};
+use crate::browse::Tile;
+use crate::library::Sound;
 use crate::ui;
-
-/// Where a tile of the grid leads.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Place {
-    Folder(PathBuf),
-    Collection(i64, Kind),
-}
-
-/// A folder, kit or pack in the grid.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tile {
-    pub place: Place,
-    pub name: String,
-    /// How many sounds it has.
-    pub count: usize,
-    /// Up to four of them, whose shapes are on it.
-    pub previews: Vec<PathBuf>,
-}
 
 /// What is in one place of the list or the grid.
 #[derive(Clone, Debug)]
@@ -269,6 +251,16 @@ impl Items {
         let is_sound = self.at(0).is_some_and(|i| i.sound().is_some());
         let select = if is_sound { gtk::ListScrollFlags::SELECT } else { gtk::ListScrollFlags::NONE };
         (self.scroll)(0, gtk::ListScrollFlags::FOCUS | select);
+    }
+
+    /// Puts the focus back here after a menu, without choosing anything.
+    pub fn focus_again(&self) {
+        let set = self.selection.selection();
+        if set.is_empty() {
+            self.view.grab_focus();
+        } else {
+            self.focus_at(set.minimum());
+        }
     }
 
     /// Asks for the menu at a place in `widget`.

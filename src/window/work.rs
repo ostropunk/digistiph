@@ -53,9 +53,10 @@ impl Window {
         self: &This,
         work: impl FnOnce(&AtomicBool, &(dyn Fn(Progress) + Sync)) -> T + Send + 'static,
     ) -> Option<T> {
-        if self.is_working.replace(true) {
+        if self.tells_busy() {
             return None;
         }
+        self.is_working.set(true);
         let stop = Arc::new(AtomicBool::new(false));
         self.stop.replace(stop.clone());
         self.work_text.set_text("");
@@ -73,7 +74,21 @@ impl Window {
         let out = done.await;
         self.is_working.set(false);
         self.work_bar.set_reveal_child(false);
+        if self.is_closing.get() {
+            self.window.close();
+            return None;
+        }
+        self.tell_of_zips();
         out.ok()
+    }
+
+    /// Whether something is being unpacked or exported; says so, for another has to wait.
+    fn tells_busy(&self) -> bool {
+        let is_busy = self.is_working.get();
+        if is_busy {
+            self.tell(&t!("window.busy"));
+        }
+        is_busy
     }
 
     pub(super) fn add_folder(self: &This) {
@@ -134,31 +149,40 @@ impl Window {
     }
 
     pub(super) fn add_zips(self: &This) {
+        if self.tells_busy() || self.is_asking.replace(true) {
+            return;
+        }
         let w = self.clone();
         glib::spawn_future_local(async move {
-            let filter = gtk::FileFilter::new();
-            filter.set_name(Some(&t!("zip.files")));
-            filter.add_suffix("zip");
-            let filters = gio::ListStore::new::<gtk::FileFilter>();
-            filters.append(&filter);
-            let dialog =
-                gtk::FileDialog::builder().title(t!("zip.choose")).modal(true).filters(&filters).build();
-            if let Some(downloads) = glib::user_special_dir(glib::UserDirectory::Downloads) {
-                dialog.set_initial_folder(Some(&gio::File::for_path(downloads)));
-            }
-            let Ok(files) = dialog.open_multiple_future(Some(&w.window)).await else { return };
-            let zips: Vec<PathBuf> = files.iter::<gio::File>().flatten().filter_map(|f| f.path()).collect();
-            if zips.is_empty() {
-                return;
-            }
-            let Some(packs) = w.packs_folder().await else { return };
-            let known = library::roots(&w.conn).is_ok_and(|all| all.iter().any(|r| packs.starts_with(r)));
-            let all = zips.into_iter().map(|zip| (zip, packs.clone())).collect();
-            let count = w.unpack(all).await;
-            if count > 0 && !known {
-                w.scanner.send(Command::AddRoot(packs));
-            }
+            w.choose_zips().await;
+            w.is_asking.set(false);
+            w.tell_of_zips();
         });
+    }
+
+    /// Lets the user choose zip files, and unpacks them. None: nothing was chosen.
+    async fn choose_zips(self: &This) -> Option<()> {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some(&t!("zip.files")));
+        filter.add_suffix("zip");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk::FileDialog::builder().title(t!("zip.choose")).modal(true).filters(&filters).build();
+        if let Some(downloads) = glib::user_special_dir(glib::UserDirectory::Downloads) {
+            dialog.set_initial_folder(Some(&gio::File::for_path(downloads)));
+        }
+        let files = dialog.open_multiple_future(Some(&self.window)).await.ok()?;
+        let zips: Vec<PathBuf> = files.iter::<gio::File>().flatten().filter_map(|f| f.path()).collect();
+        if zips.is_empty() {
+            return None;
+        }
+        let packs = self.packs_folder().await?;
+        let known = library::roots(&self.conn).is_ok_and(|all| all.iter().any(|r| packs.starts_with(r)));
+        let all = zips.into_iter().map(|zip| (zip, packs.clone())).collect();
+        if self.unpack(all).await > 0 && !known {
+            self.scanner.send(Command::AddRoot(packs));
+        }
+        Some(())
     }
 
     /// Tells of packs in zip files in the library's folders, and asks about those that are new.
@@ -241,6 +265,9 @@ impl Window {
 
     pub(super) fn export(self: &This) {
         let Some(open) = self.panel.open.borrow().clone() else { return };
+        if self.tells_busy() {
+            return;
+        }
         let sounds: Vec<(i64, PathBuf)> =
             self.panel.items.borrow().iter().map(|i| (i.position, i.path.clone())).collect();
         if sounds.is_empty() {

@@ -10,8 +10,12 @@ Digistiph never moves, changes or deletes your files. Everything you do is kept 
 ### Packs in zip files
 
 When zip files with sounds come into your folders, Digistiph asks whether to unpack them. It shows how much room they
-need and how much is free. Take the tick off a pack that you don't want: Digistiph doesn't ask about it again. With
-**Later**, a line above the sounds reminds you. Each pack is unpacked into a folder beside its zip file.
+need and how much is free. Take the tick off a pack that you don't want: Digistiph doesn't ask about it again, even if
+you move the zip file. With **Later**, a line above the sounds reminds you. Each pack is unpacked into a folder beside
+its zip file.
+
+The folder is named as the pack is inside the zip file. If that says nothing, such as "WAV", or something else has the
+name, it is named after the zip file.
 
 **Add Packs from Zip…** unpacks zip files from anywhere into your pack folder. The first time, it asks where that
 should be.
@@ -22,7 +26,8 @@ Either way, Digistiph leaves out what you don't need:
 - copies for other samplers, such as Kontakt or Maschine, if the pack has plain WAV files too;
 - Apple Loops that the pack also has as WAV files.
 
-A pack whose folder is there already isn't unpacked again. The zip files stay as they are.
+A pack that is unpacked already isn't unpacked again. The zip files stay as they are. If you close the window while
+packs are being unpacked, those that aren't finished are removed again.
 
 ## Listening
 

@@ -46,7 +46,7 @@ impl Panel {
             .build();
         header.pack_start(&ui::icon_button("window-close-symbolic", &t!("kit.close"), "win.close-kit"));
         let menu =
-            ui::menu(&[(t!("common.rename"), "win.rename-kit"), (t!("common.delete"), "win.delete-kit")]);
+            ui::menu(&[(t!("common.rename"), "win.rename-open"), (t!("common.delete"), "win.delete-open")]);
         let more = ui::menu_button("view-more-symbolic", &t!("kit.more"), &menu);
         header.pack_end(&more);
         let rows = gtk::ListBox::builder()

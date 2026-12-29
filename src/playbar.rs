@@ -276,11 +276,7 @@ impl PlayBar {
         };
         ui::set_label(&self.mute, &label);
         // (The icon stands out, and the slider steps back.)
-        if is_silent {
-            self.mute.add_css_class("digistiph-on");
-        } else {
-            self.mute.remove_css_class("digistiph-on");
-        }
+        ui::mark_on(&self.mute, is_silent);
         self.volume.set_opacity(if is_silent { 0.4 } else { 1.0 });
     }
 
@@ -407,11 +403,17 @@ impl PlayBar {
             cr.rectangle(0.0, middle - 0.5, w, 1.0);
             let _ = cr.fill();
             let outline = outlines.get(nr).map_or(&[][..], |o| &o[..]);
-            for (x, (lo, hi)) in narrowed(outline, w as usize).enumerate() {
-                let (x, up, down) = (x as f64, f64::from(hi) * lane / 2.0, f64::from(-lo) * lane / 2.0);
-                // What has been played is drawn fully, the rest fainter.
-                set(if position.is_none_or(|p| x <= p * w) { 0.85 } else { 0.4 });
-                cr.rectangle(x, middle - up, 1.0, (up + down).max(1.0));
+            let bars: Vec<(f64, f64, f64)> = narrowed(outline, w as usize)
+                .enumerate()
+                .map(|(x, (lo, hi))| (x as f64, f64::from(hi) * lane / 2.0, f64::from(-lo) * lane / 2.0))
+                .collect();
+            // What has been played is drawn fully, the rest fainter.
+            let played = position.map_or(bars.len(), |p| bars.partition_point(|(x, ..)| *x <= p * w));
+            for (bars, alpha) in [(&bars[..played], 0.85), (&bars[played..], 0.4)] {
+                set(alpha);
+                for (x, up, down) in bars {
+                    cr.rectangle(*x, middle - up, 1.0, (up + down).max(1.0));
+                }
                 let _ = cr.fill();
             }
         }

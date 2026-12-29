@@ -39,12 +39,6 @@ fn channels(count: u32) -> String {
     }
 }
 
-/// "24-bit · stereo", of a sound's `format`.
-fn bits_and_channels(key: &str) -> String {
-    let Some((bits, count)) = key.split_once(' ') else { return key.into() };
-    format!("{} · {}", t!("sound.bits", bits = bits), channels(count.parse().unwrap_or_default()))
-}
-
 pub fn facet(f: Facet) -> String {
     match f {
         Facet::Instrument => t!("group.instrument"),
@@ -59,8 +53,10 @@ pub fn facet(f: Facet) -> String {
 /// `id`: the name of a machine or tag.
 pub fn value(f: Facet, v: &Value, id: impl Fn(i64) -> Option<String>) -> String {
     match (f, v) {
-        (Facet::Format, Value::Text(t)) if t.is_empty() => t!("group.unknown"),
-        (Facet::Format, Value::Text(t)) => bits_and_channels(t),
+        (_, Value::Format(bits, count)) => {
+            format!("{} · {}", t!("sound.bits", bits = bits), channels(*count))
+        }
+        (Facet::Format, Value::None) => t!("group.unknown"),
         (_, Value::Text(t)) if t.is_empty() => t!("group.unsorted"),
         (Facet::Instrument, Value::Text(t)) => instrument(t),
         (Facet::Kind, Value::Text(t)) => kind(t),

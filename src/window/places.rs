@@ -8,8 +8,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use super::{Data, This, Window};
-use crate::browse::{self, Filter};
-use crate::items::{Item, Items, Place, Tile};
+use crate::browse::{self, Filter, Place, Tile};
+use crate::items::{Item, Items};
 use crate::library::{Collection, Sound};
 use crate::{fsx, settings, ui};
 
@@ -47,12 +47,6 @@ impl Window {
             previews: data.previews.get(&c.id).cloned().unwrap_or_default(),
         };
         let collections = data.collections.iter().filter(|_| filter.is_empty()).map(of_collection);
-        let folders = folders.into_iter().map(|f| Tile {
-            place: Place::Folder(f.path),
-            name: f.name,
-            count: f.count,
-            previews: f.previews,
-        });
         let tiles = collections.chain(folders).map(|t| Item::Tile(Rc::new(t)));
         tiles.chain(own.into_iter().map(Item::Sound)).collect()
     }
@@ -129,65 +123,39 @@ impl Window {
         }
     }
 
-    /// The kit or pack that a menu or key is about: the tile whose menu is open, or the open one.
-    pub(super) fn meant_collection(&self) -> Option<Collection> {
-        match &*self.menu_on.borrow() {
-            Some(Place::Collection(id, _)) => {
-                self.data.borrow().collections.iter().find(|c| c.id == *id).cloned()
-            }
-            _ => self.panel.open.borrow().clone(),
-        }
-    }
-
-    /// The folder that a menu is about: the tile's, or that of the first chosen sound.
-    pub(super) fn meant_folder(&self) -> Option<PathBuf> {
-        if let Some(Place::Folder(path)) = &*self.menu_on.borrow() {
-            return Some(path.clone());
-        }
-        self.items().first_chosen().1.and_then(|s| s.path.parent().map(Path::to_path_buf))
-    }
-
-    pub(super) fn open_meant(self: &This) {
-        let place = self.menu_on.borrow().clone();
-        if let Some(place) = place {
-            self.open_place(&place);
-        }
-    }
-
     /// The menu of a folder, kit or pack in the grid.
     pub(super) fn show_tile_menu(self: &This, tile: &Tile, at: &gtk::Widget, x: f64, y: f64) {
         let menu = gio::Menu::new();
-        let section = |items: &[(String, &str)]| menu.append_section(None, &ui::menu(items));
-        section(&[(t!("menu.open"), "win.open-tile")]);
+        let section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
         match &tile.place {
             Place::Folder(path) => {
+                let Some(folder) = path.to_str() else { return };
+                let on = |action: &str| ui::action_on(action, &folder);
+                section(&[(t!("menu.open"), on("win.go-to"))]);
                 let has_sounds =
                     self.data.borrow().sounds.iter().any(|s| s.path.parent() == Some(path.as_path()));
                 if has_sounds {
-                    section(&[(t!("menu.kit_of_this"), "win.kit-from-folder")]);
+                    section(&[(t!("menu.kit_of_this"), on("win.kit-from-folder"))]);
                 }
                 section(&[
-                    (t!("menu.open_this"), "win.open-folder"),
-                    (t!("menu.leave_this_out"), "win.leave-out"),
+                    (t!("menu.open_this"), on("win.open-folder")),
+                    (t!("menu.leave_this_out"), on("win.leave-out")),
                 ]);
             }
-            Place::Collection(..) => {
-                section(&[(t!("menu.rename"), "win.rename-kit"), (t!("menu.delete"), "win.delete-kit")])
+            Place::Collection(id, _) => {
+                let on = |action: &str| ui::action_on(action, id);
+                section(&[(t!("menu.open"), on("win.open-kit"))]);
+                section(&[
+                    (t!("menu.rename"), on("win.rename-kit")),
+                    (t!("menu.delete"), on("win.delete-kit")),
+                ]);
             }
         }
-        self.pop_up(&menu, at, x, y, Some(tile.place.clone()));
+        self.pop_up(&menu, at, x, y);
     }
 
-    /// Opens a menu at a place in `widget`. `on`: the tile it is about.
-    pub(super) fn pop_up(
-        self: &This,
-        menu: &gio::Menu,
-        widget: &gtk::Widget,
-        x: f64,
-        y: f64,
-        on: Option<Place>,
-    ) {
-        self.menu_on.replace(on);
+    /// Opens a menu at a place in `widget`.
+    pub(super) fn pop_up(self: &This, menu: &gio::Menu, widget: &gtk::Widget, x: f64, y: f64) {
         let popover = gtk::PopoverMenu::from_model(Some(menu));
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
@@ -196,21 +164,21 @@ impl Window {
             .compute_point(&self.pages, &gtk::graphene::Point::new(x as f32, y as f32))
             .unwrap_or_else(|| gtk::graphene::Point::new(40.0, 40.0));
         popover.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1)));
-        // Gone once its action has run; the focus goes back to where it was, unless the action asks something.
-        let before = ui::focus_in(&self.pages).map(|f| f.downgrade());
+        // Gone once its action has run; the focus goes back to where it was, unless the action asks something or
+        // shows another place. (A row or tile may stand for something else by then.)
+        let before = gtk::prelude::GtkWindowExt::focus(&self.window).map(|f| f.downgrade());
+        let filter = self.filter.borrow().clone();
         let weak = Rc::downgrade(self);
         popover.connect_closed(move |p| {
-            let (p, weak, before) = (p.clone(), weak.clone(), before.clone());
+            let (p, weak, before, filter) = (p.clone(), weak.clone(), before.clone(), filter.clone());
             glib::idle_add_local_once(move || {
                 p.unparent();
                 let Some(w) = weak.upgrade() else { return };
-                let is_tile = w.menu_on.take().is_some();
-                if w.window.visible_dialog().is_some() {
+                if w.window.visible_dialog().is_some() || *w.filter.borrow() != filter {
                     return;
                 }
-                let is_back = is_tile && before.and_then(|b| b.upgrade()).is_some_and(|b| b.grab_focus());
-                if !is_back {
-                    w.items().focus();
+                if !before.and_then(|b| b.upgrade()).is_some_and(|b| b.is_mapped() && b.grab_focus()) {
+                    w.items().focus_again();
                 }
             });
         });

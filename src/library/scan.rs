@@ -110,6 +110,8 @@ pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
             if kind.is_dir() {
                 if !audio::is_skipped_folder(&entry.file_name().to_string_lossy()) {
                     dirs.push(path);
+                } else {
+                    crate::fsx::remove_if_left_over(&path);
                 }
                 continue;
             }
@@ -302,6 +304,7 @@ pub fn scan(
     let guesser = Guesser::new(conn)?;
     let left_out: HashSet<PathBuf> = left_out(conn)?.into_iter().collect();
     let away: Vec<&PathBuf> = guesser.roots.iter().filter(|r| is_away(r)).collect();
+    let is_in_away = |path: &str| away.iter().any(|a| Path::new(path).starts_with(a));
     let mut files = Files::default();
     for root in guesser.roots.iter().filter(|r| !away.contains(r)) {
         walk(root, &left_out, &mut files);
@@ -330,9 +333,7 @@ pub fn scan(
     let is_there = |path: &str| found.contains_key(path);
     let mut gone: Vec<(i64, String)> = known
         .iter()
-        .filter(|(path, k)| {
-            !k.is_missing && !is_there(path) && !away.iter().any(|a| Path::new(path).starts_with(a))
-        })
+        .filter(|(path, k)| !k.is_missing && !is_there(path) && !is_in_away(path))
         .map(|(path, k)| (k.id, path.clone()))
         .collect();
     gone.sort();
@@ -368,8 +369,7 @@ pub fn scan(
         tx.commit()?;
     }
     guess_again(conn, &guesser, r)?;
-    let is_away = |path: &str| away.iter().any(|a| Path::new(path).starts_with(a));
-    look_at_zips(conn, zips, &is_away, r)?;
+    look_at_zips(conn, zips, &is_in_away, r)?;
     forget_old(conn)
 }
 
@@ -377,33 +377,72 @@ pub fn scan(
 pub(super) fn look_at_zips(
     conn: &Connection,
     found: HashMap<String, Found>,
-    is_away: &dyn Fn(&str) -> bool,
+    is_in_away: &dyn Fn(&str) -> bool,
     r: &mut ScanReport,
 ) -> rusqlite::Result<()> {
-    let known: HashMap<String, (i64, i64)> = conn
-        .prepare("SELECT path, size, mtime FROM zips")?
-        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-        .collect::<Result<_, _>>()?;
-    let gone: Vec<&String> = known.keys().filter(|p| !found.contains_key(*p) && !is_away(p)).collect();
-    let new: Vec<(&String, &Found)> =
-        found.iter().filter(|(path, f)| known.get(*path) != Some(&(f.size, f.mtime))).collect();
-    if gone.is_empty() && new.is_empty() {
-        return Ok(());
+    struct Known {
+        as_it_was: (i64, i64),
+        state: String,
+        is_missing: bool,
     }
-    r.zips += gone.len() + new.len();
-    // (One that can't be read may still be on its way here: it has changed at a later scan then.)
-    let look = |_, (path, _): &(&String, &Found)| zips::look(Path::new(path)).unwrap_or_default();
+    let known: HashMap<String, Known> = conn
+        .prepare("SELECT path, size, mtime, state, missing_since IS NOT NULL FROM zips")?
+        .query_map([], |r| {
+            let as_it_was = (r.get(1)?, r.get(2)?);
+            Ok((r.get(0)?, Known { as_it_was, state: r.get(3)?, is_missing: r.get(4)? }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let gone = known.iter().filter(|(p, k)| !k.is_missing && !found.contains_key(*p) && !is_in_away(p));
+    let gone: Vec<&String> = gone.map(|(p, _)| p).collect();
+    let is_known = |path: &String, f: &Found| known.get(path).filter(|k| k.as_it_was == (f.size, f.mtime));
+    let back = found.iter().filter(|(p, f)| is_known(p, f).is_some_and(|k| k.is_missing));
+    let back: Vec<&String> = back.map(|(p, _)| p).collect();
+    let new: Vec<(&String, &Found)> = found.iter().filter(|(p, f)| is_known(p, f).is_none()).collect();
+    // What the user said about one that is now somewhere else.
+    let moved: HashMap<(i64, i64), &str> = known
+        .iter()
+        .filter(|(p, k)| k.is_missing || !found.contains_key(*p))
+        .map(|(_, k)| (k.as_it_was, k.state.as_str()))
+        .collect();
+    let look = |_, (path, _): &(&String, &Found)| match zips::look(Path::new(path)) {
+        Err(zips::Error::NoSounds) => Some(zips::Contents::default()),
+        // It may still be on its way here, or be readable another time: looked at again by the next scan.
+        other => other.ok(),
+    };
     let contents = threads::for_all(&new, 8, || false, look);
     let tx = begin(conn)?;
-    for path in gone {
-        tx.execute("DELETE FROM zips WHERE path = ?1", [path])?;
+    for path in &gone {
+        tx.execute("UPDATE zips SET missing_since = ?2 WHERE path = ?1", params![path, super::now()])?;
     }
-    for ((path, f), c) in new.into_iter().zip(contents) {
-        tx.execute(
-            "INSERT OR REPLACE INTO zips VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'new')",
-            params![path, f.size, f.mtime, c.folder, c.sounds as i64, c.bytes as i64],
+    for path in &back {
+        tx.execute("UPDATE zips SET missing_since = NULL WHERE path = ?1", [path])?;
+    }
+    r.zips += gone.len() + back.len();
+    for ((path, f), contents) in new.into_iter().zip(contents) {
+        let Some(c) = contents else {
+            r.zips += tx.execute("DELETE FROM zips WHERE path = ?1", [path])?;
+            continue;
+        };
+        let state =
+            if known.contains_key(path) { "new" } else { moved.get(&(f.size, f.mtime)).unwrap_or(&"new") };
+        r.zips += tx.execute(
+            "INSERT OR REPLACE INTO zips (path, size, mtime, folder, first, original, first_size, sounds, bytes,
+             state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                path,
+                f.size,
+                f.mtime,
+                c.folder,
+                text(&c.first),
+                text(&c.original),
+                c.first_size as i64,
+                c.sounds as i64,
+                c.bytes as i64,
+                state
+            ],
         )?;
     }
+    tx.execute("DELETE FROM zips WHERE missing_since < ?1", [super::now() - super::KEEP_MISSING_SECS])?;
     tx.commit()
 }
 
@@ -411,7 +450,7 @@ pub(super) fn look_at_zips(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zip {
     pub path: PathBuf,
-    /// The name of the pack, and of the folder it gets beside the zip file.
+    /// The name of the pack, and of the folder it is to get beside the zip file.
     pub name: String,
     pub sounds: usize,
     pub bytes: u64,
@@ -426,18 +465,37 @@ impl Zip {
     }
 }
 
-/// The zip files with sounds that are neither unpacked nor unwanted, and whose folder isn't there.
+/// The zip files with sounds that are there, and neither unpacked nor unwanted.
 pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
-    let mut all: Vec<Zip> = conn
-        .prepare("SELECT path, folder, sounds, bytes, state = 'new' FROM zips WHERE state IN ('new', 'later') AND sounds > 0")?
+    let all: Vec<(PathBuf, zips::Contents, bool)> = conn
+        .prepare(
+            "SELECT path, folder, first, original, first_size, sounds, bytes, state = 'new' FROM zips
+             WHERE state IN ('new', 'later') AND sounds > 0 AND missing_since IS NULL",
+        )?
         .query_map([], |r| {
-            let path = PathBuf::from(r.get::<_, String>(0)?);
-            Ok(Zip { path, name: r.get(1)?, sounds: r.get::<_, i64>(2)? as usize, bytes: r.get::<_, i64>(3)? as u64, is_new: r.get(4)? })
+            let path = |nr: usize| r.get::<_, String>(nr).map(PathBuf::from);
+            let contents = zips::Contents {
+                folder: r.get(1)?,
+                first: path(2)?,
+                original: path(3)?,
+                first_size: r.get::<_, i64>(4)? as u64,
+                sounds: r.get::<_, i64>(5)? as usize,
+                bytes: r.get::<_, i64>(6)? as u64,
+            };
+            Ok((path(0)?, contents, r.get(7)?))
         })?
         .collect::<Result<_, _>>()?;
-    all.retain(|z| !crate::fsx::name_taken(&z.place().join(&z.name)));
-    all.sort_by_cached_key(|z| (z.name.to_lowercase(), z.path.clone()));
-    Ok(all)
+    let mut waiting: Vec<Zip> = all
+        .into_iter()
+        // (Its disk may be away.)
+        .filter(|(path, ..)| path.is_file())
+        .filter_map(|(path, c, is_new)| {
+            let name = c.free_name(&path, path.parent()?).ok()?;
+            Some(Zip { path, name, sounds: c.sounds, bytes: c.bytes, is_new })
+        })
+        .collect();
+    waiting.sort_by_cached_key(|z| (z.name.to_lowercase(), z.path.clone()));
+    Ok(waiting)
 }
 
 /// What has become of a zip file.

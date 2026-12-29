@@ -3,11 +3,12 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::classify;
-use crate::library::{Named, Sound};
+use crate::library::{Kind, Named, Sound};
 
 /// The groups that sounds are filtered by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,11 +26,14 @@ impl Facet {
         [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag, Facet::Format];
 }
 
-/// A row in one of them. (`Text("")`: unsorted; `None`: from no machine, or without a tag.)
+/// A row in one of them. (`Text("")`: unsorted; `None`: from no machine, without a tag, or of a
+/// format that isn't known.)
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Text(Arc<str>),
     Id(i64),
+    /// How many bits, and channels.
+    Format(u32, u32),
     None,
 }
 
@@ -51,6 +55,15 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// Takes off what is chosen of machines or tags that are gone: it would have no row to be seen in.
+    pub fn forget_all_but(&mut self, facet: Facet, there: &[Named]) {
+        let Some(all) = self.chosen.get_mut(&facet) else { return };
+        all.retain(|v| !matches!(v, Value::Id(id) if !there.iter().any(|n| n.id == *id)));
+        if all.is_empty() {
+            self.chosen.remove(&facet);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Filter::default()
     }
@@ -88,7 +101,7 @@ fn values(s: &Sound, facet: Facet) -> Vec<Value> {
         Facet::Instrument => vec![Value::Text(s.instrument.clone())],
         Facet::Genre => vec![Value::Text(s.genre.clone())],
         Facet::Kind => vec![Value::Text(s.kind.clone())],
-        Facet::Format => vec![Value::Text(s.format.clone())],
+        Facet::Format => vec![s.bits.zip(s.channels).map_or(Value::None, |(b, c)| Value::Format(b, c))],
         Facet::Machine => ids(&s.machines),
         Facet::Tag => ids(&s.tags),
     }
@@ -113,14 +126,18 @@ pub fn rows(
             let mut all: Vec<Value> =
                 counts.keys().chain(chosen.into_iter().flatten().filter(is_other)).cloned().collect();
             all.retain(|v| !v.is_none());
-            all.sort_by_cached_key(|v| if let Value::Text(t) = v { name_key(t) } else { String::new() });
+            all.sort_by_cached_key(|v| match v {
+                Value::Text(t) => name_key(t),
+                Value::Format(bits, channels) => format!("{bits:04} {channels:04}"),
+                _ => String::new(),
+            });
             all
         }
     };
     rows.retain(|v| counts.contains_key(v) || is_chosen(v) || facet == Facet::Machine);
     // Where nothing is sorted there is nothing to choose between.
-    let none =
-        if matches!(facet, Facet::Machine | Facet::Tag) { Value::None } else { Value::Text("".into()) };
+    let has_text = matches!(facet, Facet::Instrument | Facet::Genre | Facet::Kind);
+    let none = if has_text { Value::Text("".into()) } else { Value::None };
     if is_chosen(&none) || (!rows.is_empty() && counts.contains_key(&none)) {
         rows.push(none);
     }
@@ -139,7 +156,7 @@ pub fn show(all: &[Arc<Sound>], filter: &Filter) -> Shown {
     let mut shown = Shown { sounds: vec![], counts: HashMap::new() };
     for s in all {
         let fits = (!filter.favourites || s.is_favourite)
-            && filter.folder.as_ref().is_none_or(|f| s.path.starts_with(f))
+            && filter.folder.as_ref().is_none_or(|f| is_below(&s.path, f))
             && words.iter().all(|w| s.search.contains(w));
         if !fits {
             continue;
@@ -166,14 +183,28 @@ pub fn show(all: &[Arc<Sound>], filter: &Filter) -> Shown {
     shown
 }
 
-/// A folder in the grid.
+/// Whether `path` is somewhere in `folder`. (By their text: part by part takes longer, for so many.)
+fn is_below(path: &Path, folder: &Path) -> bool {
+    let folder = folder.as_os_str().as_bytes();
+    let rest = path.as_os_str().as_bytes().strip_prefix(folder);
+    rest.is_some_and(|r| r.starts_with(b"/") || folder.ends_with(b"/"))
+}
+
+/// Where a tile of the grid leads.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Folder {
-    pub path: PathBuf,
+pub enum Place {
+    Folder(PathBuf),
+    Collection(i64, Kind),
+}
+
+/// A folder, kit or pack in the grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub place: Place,
     pub name: String,
-    /// How many of the sounds that show are in it and below.
+    /// How many of the sounds that show are in it, and below.
     pub count: usize,
-    /// Four of these, from all over the folder.
+    /// Up to four of them, whose shapes are on it.
     pub previews: Vec<PathBuf>,
 }
 
@@ -192,7 +223,7 @@ pub fn in_folder(
     sounds: &[Arc<Sound>],
     folder: Option<&Path>,
     roots: &[PathBuf],
-) -> (Vec<Folder>, Vec<Arc<Sound>>) {
+) -> (Vec<Tile>, Vec<Arc<Sound>>) {
     let folder = folder.or(if let [only] = roots { Some(only) } else { None });
     let mut folders: Vec<(PathBuf, Vec<&Arc<Sound>>)> = vec![];
     let mut own = vec![];
@@ -227,14 +258,14 @@ pub fn in_folder(
     for (at, s) in below {
         folders[at].1.push(s);
     }
-    let make = |(path, sounds): (PathBuf, Vec<&Arc<Sound>>)| Folder {
+    let make = |(path, sounds): (PathBuf, Vec<&Arc<Sound>>)| Tile {
         name: crate::fsx::name_of(&path),
-        path,
+        place: Place::Folder(path),
         count: sounds.len(),
         previews: previews(sounds.iter().map(|s| s.path.as_path())),
     };
-    let mut folders: Vec<Folder> = folders.into_iter().map(make).collect();
-    folders.sort_by_cached_key(|f| (name_key(&f.name), f.path.clone()));
+    folders.sort_by_cached_key(|(path, _)| (name_key(&crate::fsx::name_of(path)), path.clone()));
+    let folders = folders.into_iter().map(make).collect();
     (folders, own)
 }
 
@@ -337,7 +368,6 @@ mod tests {
             rate: None,
             channels: None,
             bits: None,
-            format: "".into(),
             instrument: instrument.into(),
             genre: genre.into(),
             kind: "".into(),
@@ -474,5 +504,31 @@ mod tests {
         assert_eq!(sorted(SortBy::Instrument, true), [2, 1, 3, 4]);
         assert_eq!(by_name("a01b", "a1b"), Ordering::Equal);
         assert_eq!(by_name("a99999999999999999999999", "a100000000000000000000000"), Ordering::Less);
+    }
+
+    #[test]
+    fn a_folder_is_not_one_that_begins_the_same() {
+        let is = |path: &str, folder: &str| is_below(Path::new(path), Path::new(folder));
+        assert!(is("/s/Drums/a.wav", "/s/Drums") && is("/s/Drums/x/a.wav", "/s") && is("/a.wav", "/"));
+        assert!(!is("/s/Drums 2/a.wav", "/s/Drums") && !is("/s/a.wav", "/s/Drums"));
+    }
+
+    #[test]
+    fn formats_go_by_their_size_and_a_tag_that_is_gone_is_taken_off() {
+        let format = |b, c| Value::Format(b, c);
+        let counts = [(format(24, 1), 1), (format(8, 2), 1), (format(16, 2), 1), (Value::None, 1)].into();
+        let shown = rows(Facet::Format, &counts, None, &[]);
+        assert_eq!(shown, [format(8, 2), format(16, 2), format(24, 1), Value::None]);
+
+        let mut filter = Filter::default();
+        filter.toggle(Facet::Tag, Value::Id(1));
+        filter.toggle(Facet::Tag, Value::None);
+        let there = [Named { id: 2, name: String::new() }];
+        filter.forget_all_but(Facet::Tag, &there);
+        assert!(!filter.is_on(Facet::Tag, &Value::Id(1)) && filter.is_on(Facet::Tag, &Value::None));
+        filter.toggle(Facet::Tag, Value::None);
+        filter.toggle(Facet::Tag, Value::Id(1));
+        filter.forget_all_but(Facet::Tag, &there);
+        assert!(filter.is_empty());
     }
 }

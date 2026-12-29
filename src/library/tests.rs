@@ -342,7 +342,7 @@ fn zips_in_the_folders() {
     put_zip(&at("text.zip"), &["read me.txt"]);
     std::fs::write(at("half.zip"), b"PK, and the rest is on its way").unwrap();
     let names = || waiting_zips(&s.conn).unwrap().iter().map(|z| z.name.clone()).collect::<Vec<_>>();
-    assert_eq!(s.scan().zips, 4);
+    assert_eq!(s.scan().zips, 3);
     assert_eq!(names(), ["Pack One", "two"]);
     let one = waiting_zips(&s.conn).unwrap()[0].clone();
     assert_eq!((one.sounds, one.place(), one.is_new), (2, &*at("New"), true));
@@ -352,16 +352,31 @@ fn zips_in_the_folders() {
     assert_eq!(s.scan().zips, 1);
     assert_eq!(names(), ["half", "Pack One", "two"]);
     // Unpacked, by us or by another program: no longer waiting, also once the folder is gone.
-    crate::zips::unpack(&one.path, one.place(), &Default::default(), &mut |_, _| {}).unwrap();
+    crate::zips::unpack(&one.path, one.place(), &Default::default(), &Default::default(), &mut |_, _| {})
+        .unwrap();
     std::fs::create_dir(at("two")).unwrap();
+    std::fs::write(at("two/Kick.wav"), wav_16(&tone(48000, 1, 0.1, 50.0))).unwrap();
     assert_eq!(names(), ["half"]);
     // Asked about, and put off: it still waits, but isn't new.
     let settle = |all: &[(PathBuf, ZipState)]| settle_zips(&s.conn, all).unwrap();
     settle(&[(at("half.zip"), ZipState::Later)]);
     assert!(waiting_zips(&s.conn).unwrap().iter().all(|z| !z.is_new && z.name == "half"));
     settle(&[(one.path, ZipState::Done), (at("half.zip"), ZipState::Unwanted)]);
+    // That stays so when it is moved, or its folder is away for a while.
+    std::fs::create_dir(at("Moved")).unwrap();
+    std::fs::rename(at("half.zip"), at("Moved/half.zip")).unwrap();
+    assert_eq!(s.scan().zips, 2);
     assert!(names().is_empty());
-    assert_eq!(s.scan().added, 2);
+    std::fs::rename(at("Moved"), s.d.path().join("away")).unwrap();
+    s.scan();
+    std::fs::rename(s.d.path().join("away"), at("Moved")).unwrap();
+    s.scan();
+    assert!(names().is_empty());
+    std::fs::rename(at("Moved/half.zip"), at("half.zip")).unwrap();
+    s.scan();
+    assert!(names().is_empty());
+    assert!(names().is_empty());
+    assert_eq!(s.scan().added, 0);
     std::fs::remove_dir_all(at("New/Pack One")).unwrap();
     s.scan();
     assert!(names().is_empty());
@@ -370,6 +385,10 @@ fn zips_in_the_folders() {
     std::fs::remove_file(at("text.zip")).unwrap();
     assert_eq!(s.scan().zips, 2);
     assert_eq!(names(), ["half"]);
+    // Nobody can unpack what isn't there.
+    std::fs::rename(s.root(), s.d.path().join("unplugged")).unwrap();
+    s.scan();
+    assert!(names().is_empty());
 }
 
 /// Everything in the tables that the user changes.
@@ -536,7 +555,7 @@ fn real_packs() {
     all.sort();
     let t = Instant::now();
     for zip in &all {
-        match crate::zips::unpack(zip, &packs, &Default::default(), &mut |_, _| {}) {
+        match crate::zips::unpack(zip, &packs, &Default::default(), &Default::default(), &mut |_, _| {}) {
             Ok(p) => println!("{} sounds, {} left out: {}", p.sounds, p.left_out, p.folder.display()),
             Err(e) => println!("{}: {e}", zip.display()),
         }

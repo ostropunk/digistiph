@@ -60,7 +60,7 @@ bits = "{bits} bitar"
 khz = "{rate} kHz"
 
 [zip]
-there_already = "det finns redan en mapp som heter ”{name}”"
+there_already = "det är redan uppackat, som ”{name}”"
 look = "Packa upp…"
 waiting = { one = "{count} paket i en zip-fil är inte uppackat", other = "{count} paket i zip-filer är inte uppackade" }
 ask_title = { one = "Packa upp ett nytt paket?", other = "Packa upp {count} nya paket?" }
@@ -163,6 +163,8 @@ folder = "Mapp"
 added = "Tillagt"
 
 [window]
+busy = "Något håller på att packas upp eller exporteras. Försök igen när det är klart."
+stopping = "Stoppar…"
 library = "Bibliotek"
 grid = "Mappar och paket som rutor"
 search = "Sök bland namn och mappar"
