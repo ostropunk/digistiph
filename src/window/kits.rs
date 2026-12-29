@@ -65,6 +65,7 @@ impl Window {
         self.open.set(None);
         self.panel.open.replace(None);
         self.panel.items.borrow_mut().clear();
+        self.prepare_kit();
         self.panel_split.set_show_sidebar(false);
         self.show_open(&self.data.borrow().collections);
         self.items().focus();
@@ -80,6 +81,7 @@ impl Window {
                 if !is_same {
                     self.panel.show(c, items);
                 }
+                self.prepare_kit();
                 if is_new {
                     self.panel_split.set_show_sidebar(true);
                 }

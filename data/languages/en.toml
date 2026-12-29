@@ -104,6 +104,13 @@ nothing = "Choose a sound to hear it"
 wave = "The sound's shape; click to play from there"
 cut = "only the first 10 minutes"
 
+[midi]
+title = "MIDI Keyboards"
+listen_to = "Listen to"
+plays = "The Keys Play"
+plays_sound = "The Sound in the Player, at Their Pitch"
+plays_kit = "The Slots of the Open Kit"
+
 [instrument]
 kick = "Kick"
 snare = "Snare"
@@ -332,7 +339,7 @@ new_kit = "New kit"
 new_pack = "New pack"
 add_to_open = "Add to the open kit or pack"
 put_in_slot = "Put in the chosen slot, in place of what is there"
-play_slots = "In a kit: play slots, four on each row of keys"
+play_slots = "With a kit open: play its slots, four on each row of keys"
 move_slot = "Move a sound up or down"
 empty_slot = "Take a sound out"
 send = "Send the open kit or pack to the Digitakt II"

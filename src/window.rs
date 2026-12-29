@@ -1,6 +1,7 @@
 //! The window: the sidebar, the list, the open kit or pack, and the bar that plays. It holds all sounds in
 //! memory; what the user changes is written on a thread, and then everything is read anew, on another.
 
+mod keyboard;
 mod kits;
 mod places;
 mod work;
@@ -22,6 +23,7 @@ use crate::grid::Grid;
 use crate::items;
 use crate::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
 use crate::list::SoundList;
+use crate::midi::Midi;
 use crate::panel::Panel;
 use crate::playbar::PlayBar;
 use crate::rows::{Contents, OnPick, Pick};
@@ -90,6 +92,12 @@ pub struct Window {
     panel: Rc<Panel>,
     panel_split: adw::OverlaySplitView,
     bar: Rc<PlayBar>,
+    /// None: the computer has no MIDI.
+    midi: std::cell::OnceCell<Rc<Midi>>,
+    /// Whether its keys play the slots of the open kit, not the sound in the player.
+    midi_plays_kit: Cell<bool>,
+    /// The computer's keys that are down and play slots, by their place on the keyboard.
+    slot_keys: RefCell<HashSet<u32>>,
     work_bar: gtk::Revealer,
     work_text: gtk::Label,
     work_progress: gtk::ProgressBar,
@@ -191,6 +199,9 @@ impl Window {
                     .max_sidebar_width(360.0)
                     .build(),
                 bar: PlayBar::new(),
+                midi: Default::default(),
+                midi_plays_kit: Cell::new(settings::midi_plays_kit()),
+                slot_keys: RefCell::default(),
                 work_bar: gtk::Revealer::builder()
                     .transition_type(gtk::RevealerTransitionType::SlideUp)
                     .build(),
@@ -550,6 +561,7 @@ impl Window {
                 w.tell(&text);
             }
         })));
+        self.connect_keyboards();
     }
 
     /// What the list and the grid do alike.

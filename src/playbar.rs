@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::audio::{Outline, narrowed};
-use crate::player::{Event, Player};
+use crate::player::{Event, Key, Player};
 use crate::system_sound::SystemSound;
 use crate::{format, fsx, settings, ui};
 
@@ -21,6 +21,8 @@ pub struct PlayBar {
     time: gtk::Label,
     /// Of each channel.
     outlines: RefCell<Vec<Outline>>,
+    /// Which MIDI keyboards are heard, and what they play. Shown when there are any.
+    pub midi: gtk::MenuButton,
     mute: gtk::Button,
     volume: gtk::Scale,
     system: Rc<SystemSound>,
@@ -92,6 +94,15 @@ impl PlayBar {
             w.set_valign(gtk::Align::Center);
             widget.append(w);
         }
+        let midi = gtk::MenuButton::builder()
+            .icon_name("input-keyboard-symbolic")
+            .valign(gtk::Align::Center)
+            .direction(gtk::ArrowType::Up)
+            .visible(false)
+            .css_classes(["flat"])
+            .build();
+        ui::set_label(&midi, &t!("midi.title"));
+        widget.append(&midi);
         widget.append(&middle);
         let mute = gtk::Button::builder()
             .action_name("win.mute")
@@ -145,6 +156,7 @@ impl PlayBar {
                 name,
                 time,
                 outlines: RefCell::default(),
+                midi,
                 mute,
                 volume,
                 system,
@@ -187,9 +199,7 @@ impl PlayBar {
         click.connect_pressed(move |_, _, x, _| {
             let Some(b) = weak.upgrade() else { return };
             let position = x / f64::from(b.wave.width().max(1));
-            if b.player.position().is_some() {
-                b.player.go_to(position);
-            } else {
+            if !b.current().is_some_and(|c| b.player.go_to(&c, position)) {
                 b.play_current(position);
             }
         });
@@ -280,6 +290,11 @@ impl PlayBar {
         self.volume.set_opacity(if is_silent { 0.4 } else { 1.0 });
     }
 
+    /// How far that has come, 0 to 1. None: it doesn't play.
+    fn position(&self) -> Option<f64> {
+        self.player.position(self.current.borrow().as_deref()?)
+    }
+
     /// The sound that the bar is about.
     pub fn current(&self) -> Option<PathBuf> {
         self.current.borrow().clone()
@@ -322,7 +337,8 @@ impl PlayBar {
         self.wave.add_tick_callback(move |wave, _| {
             let Some(b) = weak.upgrade() else { return glib::ControlFlow::Break };
             wave.queue_draw();
-            if b.is_playing.get() && (b.is_waiting.get() || b.player.position().is_some()) {
+            if b.is_playing.get() && (b.is_waiting.get() || b.player.is_starting() || b.position().is_some())
+            {
                 return glib::ControlFlow::Continue;
             }
             b.is_ticking.set(false);
@@ -356,8 +372,31 @@ impl PlayBar {
     /// Shows a sound without playing it.
     pub fn show(&self, path: &Path) {
         self.set_current(path);
-        self.player.show(path);
+        self.player.stop();
+        self.player.look_at(path);
         self.set_playing(false);
+    }
+
+    /// The sounds of the open kit are read, so that its keys are heard at once.
+    pub fn set_kit(&self, sounds: Vec<PathBuf>) {
+        self.player.set_kit(sounds);
+    }
+
+    /// A key goes down that plays this sound, along with those of the other keys.
+    pub fn strike(self: &Rc<Self>, path: &Path, key: Key) {
+        let is_same = self.current.borrow().as_deref() == Some(path);
+        let is_read = self.player.strike(path, key);
+        // (It may have been stopped before it was read.)
+        if !is_same || !is_read || self.outlines.borrow().is_empty() && !self.is_waiting.get() {
+            self.set_current(path);
+            self.player.look_at(path);
+        }
+        self.set_playing(true);
+        self.follow();
+    }
+
+    pub fn release(&self, is_let_go: impl Fn(u32) -> bool) {
+        self.player.release(is_let_go);
     }
 
     pub fn play_again(self: &Rc<Self>) {
@@ -388,7 +427,7 @@ impl PlayBar {
     fn draw(&self, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64) {
         let outlines = self.outlines.borrow();
         let colour = area.color();
-        let position = self.player.position().filter(|_| self.is_playing.get());
+        let position = self.position().filter(|_| self.is_playing.get());
         let set = |alpha: f64| {
             let c = |v: f32| f64::from(v);
             cr.set_source_rgba(c(colour.red()), c(colour.green()), c(colour.blue()), alpha);

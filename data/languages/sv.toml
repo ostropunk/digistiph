@@ -104,6 +104,13 @@ nothing = "Välj ett ljud för att höra det"
 wave = "Ljudets form; klicka för att spela därifrån"
 cut = "bara de första 10 minuterna"
 
+[midi]
+title = "MIDI-klaviatur"
+listen_to = "Lyssna på"
+plays = "Tangenterna spelar"
+plays_sound = "Ljudet i spelaren, i olika tonhöjd"
+plays_kit = "Platserna i det öppna kitet"
+
 [instrument]
 # Musicians' words stay in English here and in [kind], as they are used.
 kick = "Kick"
@@ -333,7 +340,7 @@ new_kit = "Nytt kit"
 new_pack = "Nytt paket"
 add_to_open = "Lägg till i det öppna kitet eller paketet"
 put_in_slot = "Lägg på den valda platsen, i stället för det som finns där"
-play_slots = "I ett kit: spela platser, fyra på varje tangentrad"
+play_slots = "Med ett kit öppet: spela dess platser, fyra på varje tangentrad"
 move_slot = "Flytta ett ljud uppåt eller nedåt"
 empty_slot = "Ta ut ett ljud"
 send = "Skicka det öppna kitet eller paketet till Digitakt II"

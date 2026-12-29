@@ -110,6 +110,27 @@ pub fn set_muted(on: bool) {
     set_flag("muted", on)
 }
 
+/// The names of the MIDI devices that aren't listened to.
+pub fn midi_left_out() -> Vec<String> {
+    let names = read().get("midi-left-out").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()
+}
+
+pub fn set_midi_left_out(names: &[String]) {
+    change(|t| {
+        t.insert("midi-left-out".into(), names.to_vec().into());
+    });
+}
+
+/// Whether MIDI keys play the slots of the open kit, not the sound in the player.
+pub fn midi_plays_kit() -> bool {
+    flag("midi-plays-kit", false)
+}
+
+pub fn set_midi_plays_kit(on: bool) {
+    set_flag("midi-plays-kit", on)
+}
+
 /// The folder packs from zip files are unpacked into.
 pub fn packs_folder() -> Option<PathBuf> {
     word("packs-folder").map(PathBuf::from)

@@ -39,6 +39,29 @@ const WINDOW: &str = "keys.section.window";
 /// The keys that play a kit's slots, as four rows of the keyboard: 1 to 16.
 pub const SLOT_KEYS: &str = "1234qwerasdfzxcv";
 
+/// The slot, 1 to 16, that a key plays.
+pub fn slot_of_key(key: gtk::gdk::Key) -> Option<i64> {
+    let c = key.to_unicode()?.to_ascii_lowercase();
+    SLOT_KEYS.find(c).map(|at| at as i64 + 1)
+}
+
+/// Middle C on a MIDI keyboard, where a sound plays as it is.
+pub const MIDDLE_C: u8 = 60;
+
+/// The slot, 1 to 16, that a MIDI key plays: from the C two octaves below middle C, where pads usually begin, and
+/// from middle C.
+pub fn slot_of_note(note: u8) -> Option<i64> {
+    [36, MIDDLE_C]
+        .iter()
+        .find_map(|first| note.checked_sub(*first).filter(|n| *n < 16))
+        .map(|n| i64::from(n) + 1)
+}
+
+/// How fast a sound plays at a MIDI key.
+pub fn speed_of_note(note: u8) -> f64 {
+    ((f64::from(note) - f64::from(MIDDLE_C)) / 12.0).exp2()
+}
+
 #[rustfmt::skip]
 pub const KEYS: &[Key] = &[
     listed(LISTENING, "keys.next_sound", "Down Up"),
@@ -133,5 +156,14 @@ mod tests {
         all.dedup();
         assert_eq!(all.len(), count);
         assert_eq!(SLOT_KEYS.len() as i64, crate::library::SLOTS);
+    }
+
+    #[test]
+    fn midi_notes() {
+        let slots = [35, 36, 51, 52, 59, 60, 75, 76].map(slot_of_note);
+        assert_eq!(slots, [None, Some(1), Some(16), None, None, Some(1), Some(16), None]);
+        assert_eq!([48, 60, 72].map(speed_of_note), [0.5, 1.0, 2.0]);
+        assert_eq!(slot_of_key(gtk::gdk::Key::Q), Some(5));
+        assert_eq!(slot_of_key(gtk::gdk::Key::p), None);
     }
 }

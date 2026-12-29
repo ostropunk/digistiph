@@ -83,13 +83,28 @@ With a kit open:
 | Return on a sound in the list | put it in the next empty slot |
 | Ctrl+Return | put it in the chosen slot, in place of what is there |
 | drag a sound to a slot | the same |
-| 1234 / QWER / ASDF / ZXCV in the kit | play slots 1–16 |
+| 1234 / QWER / ASDF / ZXCV with a kit open | play slots 1–16, several at once |
 | Alt+Up, Alt+Down, or drag | move a sound |
 | Delete | take a sound out |
 
 **Make a Kit from Its Folder** makes a kit of the first 16 sounds in the folder of the chosen sound.
 
 Ctrl+Z takes back a change to sorting, machines, kits and packs, up to 100 steps.
+
+## Playing from a keyboard
+
+**The computer's keyboard:** with a kit open, its 16 keys play the slots wherever you are in the window, but not while
+you type in a field.
+
+**A MIDI keyboard** plays the sound in the player at different pitches: middle C (note 60) plays it as it is, the C above an
+octave up. The keyboard button in the player shows when there is a MIDI keyboard. There you choose which keyboards
+Digistiph listens to, and whether the keys play the slots of the open kit instead: from note 36, where pads usually
+begin, and from middle C.
+
+- Several keys sound at once, and a light touch is softer.
+- A sound of up to two seconds plays to its end. A longer one ends when you let the key go, and so does any with
+  **Repeat** on.
+- Digistiph only listens while its window is in use, and not while it sends to the Digitakt.
 
 ## Exporting
 
@@ -116,4 +131,4 @@ Digistiph backs up its library once a day when something has changed. `digistiph
 
 ## What it doesn't do
 
-It doesn't trim sounds, level their volume, find their tempo or key, make slice chains, or send anything to the Digitakt.
+It doesn't trim sounds, level their volume, find their tempo or key, make slice chains, or make the Digitakt's own kits.

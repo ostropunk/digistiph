@@ -16,6 +16,13 @@ the sidebar and the filters share `rows`. It started from Apertiph's code: the s
 Sounds go to the Digitakt II with `elektroid-cli` (Elektroid 3.4, GPL-3.0, run as its own program and not part of
 Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/digistiph` first, and removed when sent.
 
+MIDI comes through ALSA's sequencer, on the window's thread. A device is connected to only while the window is active and
+nothing is sent: a program such as Elektroid needs the Digitakt's port alone, and gets "device busy" otherwise.
+
+What the keys play is mixed from memory: a kit's sounds are read when it is opened, up to 160 MB of them, and as much
+again is kept of other sounds that played last. Other
+pitches are made by reading along a cubic curve between the samples.
+
 Whether the computer's sound is off is heard from `pactl subscribe`. Without `pactl` it counts as on.
 
 ## Zip files
@@ -69,6 +76,7 @@ how each sound was sorted.
 | rusqlite, with SQLite built in | the library file | MIT, public domain |
 | symphonia | reading sound files | MPL-2.0 |
 | cpal | playing | Apache-2.0 |
+| alsa, glib-unix | MIDI keyboards | MIT (alsa: or Apache-2.0) |
 | rubato | another sample rate | MIT |
 | zip | packs | MIT |
 | notify | seeing changes in folders | CC0-1.0 |

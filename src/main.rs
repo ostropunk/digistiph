@@ -16,6 +16,7 @@ mod items;
 mod keys;
 mod library;
 mod list;
+mod midi;
 mod names;
 mod panel;
 mod playbar;

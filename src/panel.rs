@@ -120,6 +120,11 @@ impl Panel {
         self.open.borrow().as_ref().map(|c| c.id)
     }
 
+    /// The sound in a slot of the open kit.
+    pub fn slot(&self, slot: i64) -> Option<PathBuf> {
+        self.path_at(slot).filter(|_| self.is_kit())
+    }
+
     pub fn is_kit(&self) -> bool {
         self.open.borrow().as_ref().is_some_and(|c| c.kind == Kind::Kit)
     }
@@ -283,14 +288,7 @@ impl Panel {
                     p.act(Act::PlayOrStop);
                     Stop
                 }
-                _ => {
-                    let slot = key.to_unicode().and_then(|c| keys::SLOT_KEYS.find(c.to_ascii_lowercase()));
-                    let Some(slot) = slot.filter(|_| p.is_kit()) else { return Proceed };
-                    if let Some(path) = p.path_at(slot as i64 + 1) {
-                        p.act(Act::Play(path));
-                    }
-                    Stop
-                }
+                _ => Proceed,
             }
         });
         self.rows.add_controller(hears);

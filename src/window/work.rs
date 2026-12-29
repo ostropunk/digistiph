@@ -317,6 +317,8 @@ impl Window {
         }
         let w = self.clone();
         glib::spawn_future_local(async move {
+            // (Elektroid needs the Digitakt alone.)
+            let _pause = w.midi.get().map(|m| m.pause());
             let e = elektroid.clone();
             if let Ok(Err(e)) = gio::spawn_blocking(move || e.digitakt()).await {
                 return w.tell(&e.to_string());
