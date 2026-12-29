@@ -13,7 +13,7 @@ use super::{Device, Heard};
 pub type Error = String;
 pub type Port = Source;
 
-/// The driver for MIDI between programs.
+/// The driver that sends MIDI from one program to another. What it offers aren't keyboards.
 const BETWEEN_PROGRAMS: &str = "com.apple.AppleMIDIIACDriver";
 
 /// What CoreMIDI's threads tell the window's.
@@ -23,19 +23,20 @@ enum Told {
 }
 
 pub struct System {
-    /// Where all that is connected is heard.
+    /// Digistiph's own port. The keyboards are connected to it.
     port: RefCell<InputPortWithContext<()>>,
-    /// (What tells of devices that come and go.)
+    /// Never read, but it must be kept: CoreMIDI tells of devices that come and go only while it exists.
     _client: Client,
     told: async_channel::Receiver<Told>,
 }
 
-/// The keys and controllers among the words of a packet. Each message says in its first word how many it has.
+/// Picks out the messages about keys and controllers from a packet. A packet is a row of 32-bit words, and the first
+/// word of each message shows how many words the message has.
 fn messages(mut words: &[u32]) -> Vec<[u8; 3]> {
     let mut found = vec![];
     while let [first, ..] = words {
         let kind = first >> 28;
-        // (2: what a cable carries for one channel.)
+        // (Kind 2 is an ordinary MIDI message for one channel, such as a key or a controller.)
         if kind == 2 {
             let [_, bytes @ ..] = first.to_be_bytes();
             found.push(bytes);
@@ -56,7 +57,7 @@ impl System {
         let failed = |status| format!("CoreMIDI says {status}");
         let (tell, told) = async_channel::unbounded();
         let tell_changes = tell.clone();
-        // (It comes last, after all that has changed.)
+        // (CoreMIDI sends this one last, after those about each thing that has changed.)
         let on_change = move |n: &Notification| {
             if *n == Notification::SetupChanged {
                 let _ = tell_changes.try_send(Told::Changed);
@@ -87,7 +88,8 @@ impl System {
     }
 
     pub fn devices(&self) -> Vec<Device> {
-        // (What a program offers has no driver. A device that was there before stays, as offline.)
+        // (Ports that belong to a program have no driver. CoreMIDI still lists a device that has been unplugged, but as
+        // offline.)
         let is_there = |s: &Source| {
             let driver = s.get_property(&Properties::driver_owner());
             driver.is_ok_and(|d: String| d != BETWEEN_PROGRAMS)

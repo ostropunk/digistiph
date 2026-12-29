@@ -15,11 +15,12 @@ use digistiph_core::library::Sound;
 use digistiph_core::player::KeyPress;
 use digistiph_core::settings;
 
-/// The numbers of the computer's keys come after those of MIDI, 0 to 127.
+/// Each held key has a number in the player. MIDI keys have 0 to 127; keys on the computer's keyboard have this
+/// number plus their hardware key code.
 const FIRST_SLOT_KEY: u32 = 1000;
-/// How long a group has to stay chosen before its notes are read.
+/// How long a group has to stay chosen before the sounds of its notes are read into memory.
 const INSTRUMENT_RESTS_MS: u64 = 300;
-/// How much of a group is read into memory: some 80 MB.
+/// The most seconds of sound that are read into memory from one group: about 80 MB.
 const MOST_INSTRUMENT_SECS: f64 = 200.0;
 
 impl Window {
@@ -36,7 +37,7 @@ impl Window {
             // (There is nothing the user could do about it, and all else works.)
             Err(e) => glib::g_message!("digistiph", "no MIDI: {e}"),
         }
-        // (Those that were there already.)
+        // (Shows the keyboards that were connected before Digistiph started.)
         self.hear_midi(midi::Event::Devices);
         let weak = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |window| {
@@ -44,7 +45,7 @@ impl Window {
             if let Some(midi) = w.midi.get() {
                 midi.set_listening(window.is_active());
             }
-            // (Keys let go in another window aren't told of.)
+            // (Digistiph isn't told when a key is let go in another window, so all keys count as let go.)
             if !window.is_active() {
                 w.slot_keys.borrow_mut().clear();
                 w.bar.release(|_| true);
@@ -58,7 +59,7 @@ impl Window {
         });
     }
 
-    /// With a kit open its keys play its slots, wherever the focus is but where one types.
+    /// While a kit is open, 16 keys on the computer's keyboard play its slots, unless the user types in a field.
     fn connect_slot_keys(self: &This) {
         let hears = gtk::EventControllerKey::new();
         hears.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -72,7 +73,7 @@ impl Window {
                 return Proceed;
             }
             let Some(slot) = keys::slot_of_key(key) else { return Proceed };
-            // (A key held down is told again and again.)
+            // (A key that is held down gives this event again and again; only the first one counts.)
             if w.slot_keys.borrow_mut().insert(code) {
                 w.strike_slot(slot, KeyPress { id: FIRST_SLOT_KEY + code, speed: 1.0, level: 1.0 });
             }
@@ -97,7 +98,7 @@ impl Window {
     fn hear_midi(self: &This, event: midi::Event) {
         match event {
             midi::Event::Down(note, force) => {
-                // (A light touch is to be heard too.)
+                // (At least a tenth of full level, so that a light touch can be heard too.)
                 let level = 0.1 + 0.9 * (f32::from(force) / 127.0).powi(2);
                 let key = KeyPress { id: note.into(), speed: 1.0, level };
                 if self.midi_plays_kit.get() && self.panel.is_kit() {
@@ -105,7 +106,7 @@ impl Window {
                         self.strike_slot(slot, key);
                     }
                 } else if let Some(path) = self.bar.current() {
-                    // (Something else may have been heard since the group was chosen.)
+                    // (The player may have got another sound since the group was chosen; then that one plays.)
                     let instrument = self.instrument.borrow().clone();
                     let instrument = instrument.filter(|g| g.sounds.iter().any(|s| s.path == path));
                     let nearest = instrument.as_ref().and_then(|g| g.nearest_note(note));
@@ -123,7 +124,8 @@ impl Window {
         }
     }
 
-    /// What the MIDI keys play instead of the sound in the player: the notes of a group, if it has any.
+    /// Makes the MIDI keys play the notes of this group. If it has no notes, or is None, they play the sound in
+    /// the player at different pitches.
     pub(super) fn set_instrument(self: &This, group: Option<Rc<Group>>) {
         let new = group.filter(|g| !g.notes.is_empty());
         if self.instrument.replace(new.clone()) == new {
@@ -137,8 +139,8 @@ impl Window {
         });
     }
 
-    /// What the keys play is kept in memory, as the files are now: the open kit's sounds, and if a MIDI keyboard
-    /// plays them the notes of the chosen group, from middle C outwards, as many as there is room for.
+    /// Reads into memory what the keys play: the sounds of the open kit, and, if a MIDI keyboard is to play them, the
+    /// notes of the chosen group. The notes nearest middle C come first, up to `MAX_NOTES_SECS`.
     pub(super) fn prepare_keys(&self) {
         let is_kit = self.panel.is_kit();
         let items = self.panel.items.borrow();
@@ -159,7 +161,7 @@ impl Window {
         self.bar.set_keys(kit, instrument);
     }
 
-    /// Which keyboards are listened to, and what they play.
+    /// The popover where the user chooses which MIDI keyboards Digistiph listens to, and what they play.
     fn midi_popover(self: &This) -> gtk::Popover {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)

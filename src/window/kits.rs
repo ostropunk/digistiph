@@ -12,7 +12,8 @@ use crate::{dialogs, items, ui};
 use digistiph_core::library::{self, Collection, CollectionItem, CollectionKind, SLOT_COUNT};
 use digistiph_core::{browse, fsx, settings};
 
-/// A folder's name as a kit's: "01. Clean Kit" is "Clean Kit".
+/// The name for a kit made from this folder: the folder's name without a number before it. "01. Clean Kit" gives
+/// "Clean Kit", but "909 Kit" stays.
 fn kit_name(folder: &Path) -> String {
     let name = fsx::name_of(folder);
     let short =
@@ -39,7 +40,7 @@ impl Window {
                 open.map(|c| library::collection_items(&conn, id).map(|items| (c, items))).transpose()
             };
             let read = gio::spawn_blocking(read).await;
-            // Another was opened meanwhile, or this one closed.
+            // The user has opened another kit or pack in the meantime, or closed this one.
             let Some(w) = weak.upgrade().filter(|w| w.open.get() == Some(id)) else { return };
             match read {
                 Ok(Ok(read)) => {
@@ -52,7 +53,8 @@ impl Window {
         });
     }
 
-    /// Shows which kit or pack is open, everywhere but in the panel. `all`: those there are.
+    /// Shows which kit or pack is open in the player, the sidebar and the actions, but not in the panel.
+    /// `collections`: all kits and packs in the library.
     pub(super) fn show_open(&self, all: &[Collection]) {
         self.bar.show_add(self.panel.open.borrow().as_ref().map(|c| c.name.as_str()));
         let has_sounds = !self.panel.items.borrow().is_empty();
@@ -71,7 +73,7 @@ impl Window {
         self.items().focus();
     }
 
-    /// Shows the open one as it has been read.
+    /// Shows this kit or pack in the panel, as it was read from the library. None: it is gone, and is closed.
     pub(super) fn show_collection(self: &This, read: Option<(Collection, Vec<CollectionItem>)>) {
         match read {
             Some((c, items)) => {
@@ -86,13 +88,13 @@ impl Window {
                     self.panel_split.set_show_sidebar(true);
                 }
             }
-            // Deleted, or its making was taken back.
+            // It was deleted, or the user undid the making of it.
             None if self.open.get().is_some() => self.close_collection(),
             None => {}
         }
     }
 
-    /// Asks for the name of a new one, with these sounds in it.
+    /// Asks for a name, and then makes a kit or pack with these sounds in it.
     pub(super) fn new_collection(self: &This, kind: CollectionKind, sounds: Vec<i64>) {
         let (heading, name) = match kind {
             CollectionKind::Kit => (t!("kit.new_kit"), t!("kit.kit")),
@@ -107,7 +109,7 @@ impl Window {
         });
     }
 
-    /// Makes one with these sounds, and opens it.
+    /// Makes a kit or pack with these sounds in it, and opens it.
     fn make_collection(self: &This, name: String, kind: CollectionKind, sounds: Vec<i64>) {
         let (asked, sampler) = (sounds.len(), settings::last_sampler());
         let write = move |c: &rusqlite::Connection| {
@@ -115,7 +117,7 @@ impl Window {
             Ok(Some((id, library::add_items(c, id, &sounds, 1)?.0)))
         };
         self.change(t!("done.collection"), write, move |w, made| match made {
-            // (What a change makes is read right after this.)
+            // (The library is read again right after this, and then the new kit or pack shows.)
             Some((id, count)) => {
                 w.open.set(Some(id));
                 w.tell_added(kind == CollectionKind::Kit, asked, count);
@@ -124,7 +126,7 @@ impl Window {
         });
     }
 
-    /// Says so if not all of the sounds that were to be added have got a place.
+    /// Tells the user if some of the sounds weren't added: a kit was full, or a pack had all of them already.
     fn tell_added(self: &This, is_kit: bool, asked: usize, count: usize) {
         match count {
             n if n == asked => {}
@@ -139,7 +141,7 @@ impl Window {
         let mut sounds: Vec<_> =
             self.data.borrow().sounds.iter().filter(|s| s.path.parent() == Some(folder)).cloned().collect();
         browse::sort_sounds(&mut sounds, browse::SortBy::Name, false);
-        // (Of a group the one that stands for it.)
+        // (From a group only one sound is added: the one that plays for the group.)
         let mut rows = self.rows(&self.data.borrow(), &browse::Filter::default(), sounds);
         rows.retain(|row| !matches!(row, items::Item::Part(_)));
         let ids: Vec<i64> =
@@ -208,7 +210,8 @@ impl Window {
         self.data.borrow().sounds.iter().filter(|s| s.path == path).map(|s| s.id).collect()
     }
 
-    /// Adds what is heard to the open kit or pack, or asks for one.
+    /// Adds the chosen sounds, or the one in the player, to the open kit or pack. If none is open, a menu asks
+    /// which one, or whether to make a new one.
     pub(super) fn add_heard(self: &This) {
         if let Some(id) = self.panel.open_id() {
             return self.add_sounds(id, self.heard(), self.panel.place().unwrap_or(1));
@@ -230,7 +233,8 @@ impl Window {
         self.pop_up(&menu, button.upcast_ref(), 0.0, 0.0);
     }
 
-    /// Adds sounds to a kit or pack, in a kit from slot `from` on, where there is room; and opens it, if it isn't.
+    /// Adds sounds to a kit or pack, and opens it if it isn't open. In a kit they go into the empty slots, first
+    /// those from slot `from` on and then those before it. In a pack they go last.
     pub(super) fn add_sounds(self: &This, id: i64, sounds: Vec<i64>, from: i64) {
         let Some(is_kit) = self.collection(id).map(|c| c.kind == CollectionKind::Kit) else { return };
         if sounds.is_empty() {
@@ -247,7 +251,8 @@ impl Window {
         });
     }
 
-    /// Puts the chosen sound in the kit's chosen slot, in place of what is in it.
+    /// Puts the chosen sound in the kit's chosen slot, in place of what is there. If a pack is open, adds the
+    /// chosen sounds to it instead.
     pub(super) fn put_in_slot(self: &This) {
         let Some(sound) = self.chosen_ids().first().copied() else { return };
         if self.panel.open_id().is_none() {
@@ -280,11 +285,12 @@ impl Window {
             }
             Act::Swap(..) => {}
             Act::For(sampler) => {
-                // (At once, for an export may come right after. If it can't be saved, it is shown as it was.)
+                // (Shown at once, for the user may export right after this. If it can't be saved, the panel goes
+                // back to the old sampler when the library is read again.)
                 self.panel.show_sampler(sampler);
                 self.show_open(&self.data.borrow().collections);
                 let write = move |c: &rusqlite::Connection| library::set_collection_sampler(c, id, sampler);
-                // The next one is for it too.
+                // The next new kit or pack is for this sampler too.
                 self.change(t!("done.sampler"), write, move |_, ()| settings::set_last_sampler(sampler));
             }
             // One sound dropped on a slot goes there, whatever is in it; several where there is room.

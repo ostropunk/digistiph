@@ -1,5 +1,6 @@
-//! Every key Digistiph answers to, in one table. The keys of actions (`win.…`) are bound from it, and the
-//! shortcuts window (`?`) lists it; keys handled in code (arrows, space, a kit's slots) are only listed.
+//! The keyboard shortcuts, in one table. The keys for actions (`win.…`) are set from the table, and the shortcuts
+//! window (Ctrl+?) shows it. Other keys, such as the arrows, space and those that play a kit's slots, are handled
+//! elsewhere in the code, and are in the table only so that the shortcuts window shows them.
 
 use std::borrow::Cow;
 
@@ -9,9 +10,9 @@ use gtk::gdk;
 use digistiph_core::groups::MIDDLE_C;
 
 pub struct Key {
-    /// The shortcuts window's section (the key of its text).
+    /// The section of the shortcuts window that it is in: the key of the heading in the language files.
     pub section: &'static str,
-    /// What it does, the key of its text in the shortcuts window.
+    /// What it does: the key of the text in the language files.
     pub what: &'static str,
     /// The action it triggers, or "" for a key handled in code.
     pub action: &'static str,
@@ -31,7 +32,7 @@ const fn key(
     Key { section, what, action, keys, shown }
 }
 
-/// Listed only: handled in code.
+/// A key that is handled elsewhere in the code, and is here only for the shortcuts window.
 const fn listed(section: &'static str, what: &'static str, shown: &'static str) -> Key {
     Key { section, what, action: "", keys: &[], shown }
 }
@@ -45,9 +46,9 @@ const WINDOW: &str = "keys.section.window";
 pub const MAIN: gdk::ModifierType =
     if cfg!(target_os = "macos") { gdk::ModifierType::META_MASK } else { gdk::ModifierType::CONTROL_MASK };
 
-/// Keys as the table has them, with [`MAIN`] for Ctrl.
+/// Takes keys as they are written in the table, and puts Cmd in place of Ctrl on a Mac.
 fn of_system(keys: &str) -> Cow<'_, str> {
-    // (Cmd+M hides the window in every program on a Mac.)
+    // (Cmd+M minimizes the window in every program on a Mac, so that shortcut keeps Ctrl.)
     if MAIN == gdk::ModifierType::CONTROL_MASK || keys == "<Ctrl>m" {
         return keys.into();
     }
@@ -72,7 +73,8 @@ pub fn slot_of_note(note: u8) -> Option<i64> {
         .map(|n| i64::from(n) + 1)
 }
 
-/// How fast a sound of the note `of` plays at a MIDI key.
+/// How fast to play a sound, recorded at the note `sound_note`, so that it gets the pitch of the MIDI key `note`.
+/// 1 is its own speed.
 pub fn speed_of_note(note: u8, of: u8) -> f64 {
     ((f64::from(note) - f64::from(of)) / 12.0).exp2()
 }
@@ -116,7 +118,8 @@ pub const KEYS: &[Key] = &[
     key(WINDOW, "keys.close", "win.close", &["<Ctrl>w", "<Ctrl>q"], "<Ctrl>q"),
 ];
 
-/// The window's keys go to the application: GTK reaches window actions that way.
+/// Binds the keys in the table to their actions. GTK wants this done on the application, also for actions of the
+/// window.
 pub fn bind_window_keys(app: &adw::Application) {
     for k in KEYS.iter().filter(|k| !k.action.is_empty()) {
         let keys: Vec<Cow<str>> = k.keys.iter().map(|k| of_system(k)).collect();

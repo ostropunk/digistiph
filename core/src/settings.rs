@@ -52,7 +52,7 @@ fn read_text(key: &str) -> Option<String> {
     read_settings().get(key).and_then(|value| value.as_str()).map(str::to_string)
 }
 
-fn set_text(key: &str, value: &str) {
+fn store_text(key: &str, value: &str) {
     save_change(|settings| {
         settings.insert(key.into(), toml::Value::String(value.into()));
     });
@@ -151,7 +151,7 @@ pub fn packs_folder() -> Option<PathBuf> {
 }
 
 pub fn set_packs_folder(dir: &Path) {
-    set_text("packs-folder", &dir.to_string_lossy())
+    store_text("packs-folder", &dir.to_string_lossy())
 }
 
 /// The sampler that the user chose last for a kit or pack. A new one is for the same.
@@ -160,7 +160,7 @@ pub fn last_sampler() -> Sampler {
 }
 
 pub fn set_last_sampler(sampler: Sampler) {
-    set_text("sampler", sampler.saved_name())
+    store_text("sampler", sampler.saved_name())
 }
 
 fn export_folder_key(sampler: Sampler) -> String {
@@ -178,7 +178,7 @@ pub fn export_folder(sampler: Sampler) -> Option<PathBuf> {
 }
 
 pub fn set_export_folder(sampler: Sampler, dir: &Path) {
-    set_text(&export_folder_key(sampler), &dir.to_string_lossy())
+    store_text(&export_folder_key(sampler), &dir.to_string_lossy())
 }
 
 /// Whether exported sounds keep their channels, or become mono or stereo.
@@ -189,7 +189,7 @@ pub fn export_channels() -> crate::audio::ChannelMode {
 }
 
 pub fn set_export_channels(channels: crate::audio::ChannelMode) {
-    set_text("export-channels", channels.saved_name())
+    store_text("export-channels", channels.saved_name())
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ pub type Port = Addr;
 
 pub struct System {
     seq: Seq,
-    /// Where all that is connected is heard.
+    /// Digistiph's own port. The keyboards are connected to it.
     port: Addr,
 }
 
@@ -49,7 +49,7 @@ impl System {
     }
 
     pub fn listen(self: &Rc<Self>, tell: impl Fn(Heard) + 'static) -> Result<(), Error> {
-        // It tells of what comes and goes.
+        // This port of ALSA's own says when devices come and go.
         self.subscribe(Addr::system_announce())?;
         let tell = Rc::new(tell);
         for fd in (&self.seq, Some(Direction::Capture)).get()? {
@@ -70,11 +70,12 @@ impl System {
     fn hear(&self, tell: &impl Fn(Heard)) {
         let mut has_changed = false;
         let mut input = self.seq.input();
-        // (An error here: there is no more, or some was lost.)
+        // (An error means that there are no more events for now, or that some were lost.)
         while let Ok(e) = input.event_input() {
             match e.get_type() {
                 EventType::ClientStart | EventType::PortStart | EventType::PortChange => has_changed = true,
-                // (Its connection is gone too. It can be back before the devices are looked at anew.)
+                // (Its connection is gone too. That is told at once, for the device can be back before the list of
+                // devices is read again, and would then seem to be connected still.)
                 kind @ (EventType::ClientExit | EventType::PortExit) => {
                     has_changed = true;
                     if let Some(gone) = e.get_data::<Addr>() {

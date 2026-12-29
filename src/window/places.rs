@@ -1,4 +1,5 @@
-//! What the window shows of where things are: the way to the folder, the grid's tiles, and the menus of both.
+//! Where the user is in the library: the path of folders above the sounds, the tiles of folders, kits and packs in
+//! the grid, opening and closing groups, and the pop-up menus.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -14,7 +15,7 @@ use digistiph_core::browse::{self, Filter, SortBy, Tile, TileTarget};
 use digistiph_core::library::{Collection, Sound};
 use digistiph_core::{fsx, groups, settings};
 
-/// The names on the way get no longer than this.
+/// The most characters of a folder's or group's name in the path above the sounds. A longer name is shortened.
 const LONGEST_NAME: i32 = 28;
 
 impl Window {
@@ -27,7 +28,7 @@ impl Window {
         settings::set_shows_grid(on);
         let (now, before) =
             if on { (&self.grid.items, &self.list.items) } else { (&self.list.items, &self.grid.items) };
-        // (A group that is open as a place in the grid is open below its name in the list.)
+        // (A group that was opened in the grid is also open in the list, where its sounds are below its name.)
         if let Some(id) = self.filter.borrow_mut().group.take() {
             self.open_groups.borrow_mut().insert(id);
         }
@@ -48,8 +49,8 @@ impl Window {
         }
     }
 
-    /// The rows for these sounds, with the notes and formats of a sound in one. In the list the sounds of an open
-    /// group follow it; in the grid it is a place of its own.
+    /// The items that show these sounds. Files that are notes or formats of the same sound become one group, unless
+    /// the user shows every file. In the list, the sounds of an open group follow it.
     pub(super) fn rows(&self, data: &Data, filter: &Filter, sounds: Vec<Arc<Sound>>) -> Vec<Item> {
         if filter.group.is_some() || !self.is_on("groups") {
             return sounds.into_iter().map(Item::Sound).collect();
@@ -76,7 +77,8 @@ impl Window {
         items
     }
 
-    /// Puts the sounds of a group in the order that the list has. (They come by note, which is better than by name.)
+    /// Puts the sounds of a group in the order that the user has chosen for the list. If that is by name, they stay
+    /// in the group's own order, which is by note.
     pub(super) fn sort_parts(&self, sounds: &mut [Arc<Sound>]) {
         match self.list.sort() {
             (SortBy::Name, false) => {}
@@ -98,8 +100,8 @@ impl Window {
         self.set_instrument(self.list.items.chosen_group());
     }
 
-    /// Opens the chosen group in the list, or closes it; from one of its sounds, goes back to it. False: there is
-    /// nothing to open or close.
+    /// For the right and left arrow keys in the list: opens or closes the chosen group. If one of its sounds is
+    /// chosen, the left key goes up to the group. Gives false if the key had nothing to do.
     pub(super) fn fold_by_key(self: &This, opens: bool) -> bool {
         if self.is_on("grid") {
             return false;
@@ -112,8 +114,8 @@ impl Window {
         true
     }
 
-    /// The grid's items: the folders in the one that shows, the kits and packs, and its sounds. A search finds
-    /// sounds, wherever they are.
+    /// The items in the grid: the kits and packs, the folders inside the open folder, and the sounds directly in it.
+    /// With a search, only sounds show, also those in folders further down.
     pub(super) fn grid_items(&self, data: &Data, filter: &Filter, sounds: Vec<Arc<Sound>>) -> Vec<Item> {
         if !filter.search_text.is_empty() || filter.group.is_some() {
             return self.rows(data, filter, sounds);
@@ -130,10 +132,10 @@ impl Window {
         tiles.chain(self.rows(data, filter, own)).collect()
     }
 
-    /// Shows the way to the folder, and to the group that is open: each step is a button, but for the last.
+    /// Shows the path from the library to the open folder or group. Each step is a button, except the last.
     pub(super) fn show_way(self: &This, folder: Option<&Path>, roots: &[PathBuf], group: Option<&str>) {
         let way = folder.map(|f| browse::folders_down_to(f, roots)).unwrap_or_default();
-        // (An only library folder is where the library begins.)
+        // (If the library has only one folder, the step "Library" stands for it.)
         let way = if roots.len() == 1 && !way.is_empty() { &way[1..] } else { &way[..] };
         let new = Some((way.to_vec(), group.map(str::to_owned)));
         if *self.way.borrow() == new {
@@ -173,8 +175,8 @@ impl Window {
         }
     }
 
-    /// Shows this folder, or the whole library, and puts the focus in it: on the folder it came from, if that
-    /// is in it.
+    /// Shows this folder, or the whole library if None. The focus goes to the folder that the user came from, if
+    /// that is inside this one, and else to the first item.
     pub(super) fn go_to(self: &This, folder: Option<PathBuf>) {
         let from = self.filter.borrow().folder.clone();
         let filter = Filter { folder: folder.clone(), group: None, ..self.filter.borrow().clone() };
@@ -190,7 +192,8 @@ impl Window {
         }
     }
 
-    /// Shows the sounds of a group: in the list below it, or takes them away again; in the grid one by one.
+    /// Opens a group. In the list its sounds show below it, and if it was open already it is closed. In the grid its
+    /// sounds show instead of the folder.
     pub(super) fn open_group(self: &This, id: groups::GroupId) {
         if !self.is_on("grid") {
             return self.fold(&id);
@@ -200,7 +203,7 @@ impl Window {
         self.items().focus();
     }
 
-    /// Goes back from the group that is open, or to the folder that this one is in.
+    /// Closes the open group in the grid. If none is open, goes to the folder that this one is in.
     pub(super) fn go_up(self: &This) {
         let filter = self.filter.borrow().clone();
         if let Some(id) = filter.group {
@@ -252,7 +255,7 @@ impl Window {
         self.pop_up(&menu, at, x, y);
     }
 
-    /// Opens a menu at a place in `widget`.
+    /// Opens a pop-up menu at the point `x`, `y` in `widget`.
     pub(super) fn pop_up(self: &This, menu: &gio::Menu, widget: &gtk::Widget, x: f64, y: f64) {
         let popover = gtk::PopoverMenu::from_model(Some(menu));
         popover.set_has_arrow(false);
@@ -262,8 +265,8 @@ impl Window {
             .compute_point(&self.pages, &gtk::graphene::Point::new(x as f32, y as f32))
             .unwrap_or_else(|| gtk::graphene::Point::new(40.0, 40.0));
         popover.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1)));
-        // Gone once its action has run; the focus goes back to where it was, unless the action asks something or
-        // shows another place. (A row or tile may stand for something else by then.)
+        // The menu is removed once its action has run. The focus then goes back to where it was, unless the action
+        // has opened a dialog or shows another folder.
         let before = gtk::prelude::GtkWindowExt::focus(&self.window).map(|f| f.downgrade());
         let filter = self.filter.borrow().clone();
         let weak = Rc::downgrade(self);
@@ -275,7 +278,8 @@ impl Window {
                 if w.window.visible_dialog().is_some() || *w.filter.borrow() != filter {
                     return;
                 }
-                // (The row may have been opened or closed: its widget can stand for another now.)
+                // (The list may have changed, and then the old row's widget shows another item. So the focus goes to
+                // the chosen item and not to the widget.)
                 let in_items = |b: &gtk::Widget| b.is_ancestor(&w.items().view);
                 let before = before.and_then(|b| b.upgrade());
                 let is_row = before.as_ref().is_some_and(in_items) && w.items().only_chosen().is_some();
@@ -285,7 +289,7 @@ impl Window {
             });
         });
         popover.popup();
-        // (Its first size is a little too small for all of its rows.)
+        // (GTK first makes the menu a little too small for all of its rows.)
         let p = popover.downgrade();
         glib::idle_add_local_once(move || {
             if let Some(p) = p.upgrade() {

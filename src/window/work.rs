@@ -1,4 +1,5 @@
-//! What takes a while: folders and zip files into the library, exports, and what goes to a sampler. All of it off the window's thread.
+//! Work that takes a while: adding folders, unpacking zip files, exporting, and sending to a sampler. The slow parts
+//! run on other threads, so that the window doesn't freeze.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,13 +18,13 @@ use digistiph_core::samplers::{Fault, Sampler, SendResult};
 use digistiph_core::scanner::ScannerCommand;
 use digistiph_core::{export, fsx, library, settings, zips};
 
-/// How far something has come: what it is about, and how much is done, 0 to 1.
+/// How far the work has come: the text to show, and how much is done, from 0 to 1.
 type Progress = (String, f64);
 
-/// The disks that packs are to be unpacked on.
+/// The disks that packs would be unpacked on, and how much room they have.
 #[derive(Default)]
 struct Disks {
-    /// By the zip file.
+    /// The number of the disk that each zip file's pack goes to.
     of: HashMap<PathBuf, u64>,
     free: HashMap<u64, u64>,
 }
@@ -52,7 +53,8 @@ impl Disks {
     }
 }
 
-/// The folder that exports for it went to last, or its card if that is in the computer, or the music.
+/// The folder to suggest for an export for this sampler: the one that was chosen last, or else the sampler's memory
+/// card if it is in the computer, or else the user's music folder.
 async fn export_folder(sampler: Sampler) -> PathBuf {
     let mounts = gio::VolumeMonitor::get().mounts();
     let mounts: Vec<PathBuf> = mounts.iter().filter_map(|m| m.root().path()).collect();
@@ -66,7 +68,8 @@ async fn export_folder(sampler: Sampler) -> PathBuf {
 }
 
 impl Window {
-    /// Runs `work` on another thread, with the bar showing how far it has come. One at a time.
+    /// Runs `work` on another thread, and shows in the work bar how far it has come. Gives None if other work is
+    /// going on, or if the user closes the window before it is done.
     async fn work<T: Send + 'static>(
         self: &This,
         work: impl FnOnce(&AtomicBool, &(dyn Fn(Progress) + Sync)) -> T + Send + 'static,
@@ -82,7 +85,7 @@ impl Window {
         self.work_progress.set_visible(true);
         self.work_stop.set_visible(true);
         self.work_bar.set_reveal_child(true);
-        // (Only the latest matters: what there is no room for is left out.)
+        // (If progress comes faster than it can be shown, some of it is skipped.)
         let (tell, told) = async_channel::bounded::<Progress>(4);
         let done = gio::spawn_blocking(move || work(&stop, &|p| drop(tell.try_send(p))));
         while let Ok((text, fraction)) = told.recv().await {
@@ -100,7 +103,7 @@ impl Window {
         out.ok()
     }
 
-    /// Whether something is being unpacked or exported; says so, for another has to wait.
+    /// Whether other work is going on. If it is, tells the user, for only one can run at a time.
     fn tells_busy(&self) -> bool {
         let is_busy = self.is_working.get();
         if is_busy {
@@ -152,7 +155,8 @@ impl Window {
         });
     }
 
-    /// The folder for packs; asked for the first time.
+    /// The folder where packs are unpacked. Asks the user if it isn't chosen yet or is gone. None: the user
+    /// cancelled.
     async fn packs_folder(self: &This) -> Option<PathBuf> {
         if let Some(there) = settings::packs_folder().filter(|p| p.is_dir()) {
             return Some(there);
@@ -178,7 +182,7 @@ impl Window {
         });
     }
 
-    /// Lets the user choose zip files, and unpacks them. None: nothing was chosen.
+    /// Lets the user choose zip files, and unpacks them. None: the user cancelled.
     async fn choose_zips(self: &This) -> Option<()> {
         let dialog = dialogs::file_chooser(&t!("zip.choose"), &t!("zip.files"), "zip");
         if let Some(downloads) = glib::user_special_dir(glib::UserDirectory::Downloads) {
@@ -198,7 +202,7 @@ impl Window {
         Some(())
     }
 
-    /// Tells of packs in zip files in the library's folders, and asks about those that are new.
+    /// Shows a line above the sounds if there are packs in zip files to unpack, and asks about those that are new.
     pub(super) fn tell_of_zips(self: &This) {
         let (count, has_new) = {
             let zips = &self.data.borrow().zips;
@@ -228,7 +232,7 @@ impl Window {
             let wanted = dialogs::unpack(&w.window, &zips, move |on| disks.room(on)).await;
             let state = |z: &library::WaitingZip| match &wanted {
                 None => ZipState::Later,
-                // (Until it is unpacked.)
+                // (It counts as put off until it has been unpacked.)
                 Some(wanted) if wanted.contains(&z.path) => ZipState::Later,
                 Some(_) => ZipState::Unwanted,
             };
@@ -252,7 +256,8 @@ impl Window {
         }
     }
 
-    /// Unpacks zip files, each into a folder in the one beside it here. Gives how many could be.
+    /// Unpacks packs. Each job is a zip file, and the folder where the pack's own folder is made. Gives how many
+    /// packs were unpacked.
     async fn unpack(self: &This, all: Vec<(PathBuf, PathBuf)>) -> usize {
         self.zip_banner.set_revealed(false);
         let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
@@ -300,7 +305,8 @@ impl Window {
                 library: &w.db,
             };
             let Some((into, channels)) = dialogs::export(&w.window, ask).await else { return };
-            // (What was only suggested isn't a choice: the card may be there another time.)
+            // (The suggested folder isn't saved as the user's choice: next time the sampler's card may be in the
+            // computer, and is then suggested.)
             if into != folder {
                 settings::set_export_folder(sampler, &into);
             }
@@ -313,7 +319,8 @@ impl Window {
                 Err(_) => return,
             };
             let folder = place.folder.clone();
-            // Before anything is in it: its sounds are in the library already.
+            // An export inside a library folder is left out of the library, for its sounds are there already. That is
+            // done before any file is written, so that the scanner doesn't find them.
             let roots = library::roots(&w.conn).unwrap_or_default();
             let left_out = export::path_in_library(&folder, &roots);
             if let Some(folder) = &left_out {
@@ -343,7 +350,7 @@ impl Window {
         self.panel.items.borrow().iter().map(|i| (i.position, i.path.clone())).collect()
     }
 
-    /// Sends the open kit or pack to the sampler it is for, if there is one and the user says yes.
+    /// Sends the sounds of the open kit or pack to its sampler, if that can receive them and the user says yes.
     pub(super) fn send(self: &This) {
         let Some(open) = self.panel.open.borrow().clone() else { return };
         let Some(link) = open.sampler.connection() else { return };
@@ -354,7 +361,7 @@ impl Window {
         let w = self.clone();
         glib::spawn_future_local(async move {
             let sampler = open.sampler;
-            // (What sends may need the sampler alone.)
+            // (The program that sends may need the sampler's MIDI port for itself, so Digistiph lets go of it.)
             let _pause = w.midi.get().map(|m| m.pause());
             let check = move || sampler.connection().map_or(Ok(()), |link| link.check_connected());
             if let Ok(Err(e)) = gio::spawn_blocking(check).await {

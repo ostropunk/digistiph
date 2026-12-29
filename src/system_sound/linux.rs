@@ -1,5 +1,5 @@
-//! The system's sound on Linux. Heard from `pactl`, which comes with PulseAudio and works with PipeWire too;
-//! without it nothing is known.
+//! Whether the computer's sound is off, on Linux. The program `pactl` tells; it belongs to PulseAudio and works with
+//! PipeWire too. Without it, the sound counts as on.
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -11,15 +11,16 @@ use gtk::{gio, glib};
 
 use crate::ui;
 
-/// Wait this long before listening again, once there was nothing to hear; twice as long after each time.
+/// If `pactl subscribe` ends, it is started again after this long. The wait is doubled each time that it ends without
+/// having said anything, up to [`MAX_RETRY_DELAY`].
 const TRY_AGAIN: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
 
 pub struct System {
-    /// Tells of every change; ends when it is dropped.
+    /// The running `pactl subscribe`, which writes a line for every change. It is stopped when `System` is dropped.
     listener: RefCell<Option<gio::Subprocess>>,
     tell: Box<dyn Fn(bool)>,
-    /// Many changes come at once while the volume is turned.
+    /// Waits for a moment without changes before asking, for turning the volume gives many changes in a row.
     rest: ui::Rest,
 }
 
@@ -35,13 +36,13 @@ fn run(args: &[&str]) -> Result<gio::Subprocess, glib::Error> {
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
     );
-    // (What it says is in the user's language else.)
+    // (Otherwise `pactl` answers in the user's language.)
     launcher.setenv("LC_ALL", "C", true);
     let all: Vec<&OsStr> = std::iter::once("pactl").chain(args.iter().copied()).map(OsStr::new).collect();
     launcher.spawn(&all)
 }
 
-/// What `pactl get-sink-mute` says.
+/// Whether the sound is off, by the answer of `pactl get-sink-mute`. None: the answer isn't understood.
 fn says_muted(text: &str) -> Option<bool> {
     match text.trim().strip_prefix("Mute:")?.trim() {
         "yes" => Some(true),
@@ -87,7 +88,7 @@ impl System {
         s
     }
 
-    /// Asks how it is now.
+    /// Asks `pactl` whether the sound is off now, and passes the answer on.
     fn look(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.rest.after(40, move || {

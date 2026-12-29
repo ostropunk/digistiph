@@ -1,5 +1,5 @@
-//! The system's sound on a Mac: CoreAudio. Some outputs can't be muted (a screen's, some audio interfaces);
-//! those count as on.
+//! Whether the computer's sound is off, on a Mac. CoreAudio tells. Some outputs can't be muted, such as those of
+//! screens and some audio interfaces; they count as on.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -15,13 +15,13 @@ use objc2_core_audio::{
     kAudioObjectSystemObject,
 };
 
-/// All that is asked for here is a number of this size.
+/// The size in bytes of every value that is read or set here.
 const SIZE: u32 = size_of::<u32>() as u32;
 const COMPUTER: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
-/// Which output is used. 0: none.
+/// The property that says which output the computer uses. Its value is 0 if there is none.
 const OUTPUT: AudioObjectPropertyAddress =
     address(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
-/// Of an output: 1 is off.
+/// The property of an output that says whether it is muted: 1 is muted, 0 isn't.
 const MUTE: AudioObjectPropertyAddress = address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput);
 
 const fn address(
@@ -35,7 +35,7 @@ const fn address(
     }
 }
 
-/// None: the object doesn't have it.
+/// Reads the value of a property. None: the object doesn't have that property.
 fn read(object: AudioObjectID, what: &AudioObjectPropertyAddress) -> Option<u32> {
     let (mut value, mut size) = (0_u32, SIZE);
     // SAFETY: all of it lives through the call, and `size` says how much room there is.
@@ -48,7 +48,7 @@ fn read(object: AudioObjectID, what: &AudioObjectPropertyAddress) -> Option<u32>
 
 type Changes = async_channel::Sender<()>;
 
-/// Called in a thread of CoreAudio's.
+/// CoreAudio calls this on a thread of its own when a property has changed.
 unsafe extern "C-unwind" fn on_change(
     _: AudioObjectID,
     _: u32,
@@ -57,7 +57,7 @@ unsafe extern "C-unwind" fn on_change(
 ) -> i32 {
     // SAFETY: what `System::start` gave, which is there for as long as the program.
     let changes = unsafe { &*changes.cast::<Changes>() };
-    // (Full: it is to be looked at already.)
+    // (If the channel is full, a check is waiting already.)
     let _ = changes.try_send(());
     0
 }
@@ -65,14 +65,14 @@ unsafe extern "C-unwind" fn on_change(
 pub struct System {
     /// The output that is listened to. 0: none.
     output: Cell<AudioObjectID>,
-    /// Never freed: a last call can come after the listening has ended.
+    /// Never freed, for CoreAudio can call `on_change` one last time after the listening has ended.
     changes: &'static Changes,
 }
 
 impl System {
     pub fn start(tell: impl Fn(bool) + 'static) -> Rc<System> {
         let (changes, changed) = async_channel::bounded(1);
-        // (To look at how it is now.)
+        // (Makes the loop below check once at the start.)
         let _ = changes.try_send(());
         let system = Rc::new(System { output: Cell::new(0), changes: Box::leak(Box::new(changes)) });
         system.listen(COMPUTER, &OUTPUT, true);
@@ -86,7 +86,7 @@ impl System {
         system
     }
 
-    /// Begins to hear of changes, or ends it.
+    /// Starts or stops listening for changes of a property.
     fn listen(&self, object: AudioObjectID, what: &AudioObjectPropertyAddress, on: bool) {
         let changes = std::ptr::from_ref(self.changes).cast_mut().cast();
         // SAFETY: `on_change` gets what it expects, and that is never freed. (An error, for an output that is gone or
@@ -100,7 +100,7 @@ impl System {
         }
     }
 
-    /// Whether the sound is off now, on the output that is used now.
+    /// Whether the sound is off now. If the computer has changed to another output, listens to that one from now on.
     fn look(&self) -> bool {
         let output = read(COMPUTER, &OUTPUT).unwrap_or(0);
         let before = self.output.replace(output);

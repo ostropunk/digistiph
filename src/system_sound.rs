@@ -1,9 +1,10 @@
-//! Whether the computer's sound is off, for all programs.
+//! Whether the sound of the whole computer is off (muted), and turning it on.
 //!
-//! How a system tells is in a file of its own, with a `System`:
-//! - `System::start`: tells whether the sound is off, soon after the start and whenever it may have changed, in the
-//!   window's thread. Never before it has returned. Where it can't be known, the sound counts as on.
-//! - `unmute`: turns it on. That it is on is told as any other change.
+//! Linux and Mac have a file each for how to find this out. Each file has a `System`:
+//! - `System::start`: calls the function it is given with whether the sound is off, soon after the start and each time
+//!   it may have changed. The call is made in the window's thread, and never before `start` itself has returned. Where
+//!   it can't be known, the sound counts as on.
+//! - `unmute`: turns the sound on. The function is then called as after any other change.
 
 use std::cell::Cell;
 use std::rc::Rc;

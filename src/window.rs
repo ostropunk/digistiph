@@ -1,5 +1,6 @@
-//! The window: the sidebar, the list, the open kit or pack, and the bar that plays. It holds all sounds in
-//! memory; what the user changes is written on a thread, and then everything is read anew, on another.
+//! The main window: the sidebar, the list or grid of sounds, the open kit or pack, and the player. It holds all
+//! sounds in memory. When the user changes something, one thread writes it to the library, and then another
+//! thread reads the whole library again.
 
 mod keyboard;
 mod kits;
@@ -36,7 +37,7 @@ use digistiph_core::{fsx, settings};
 /// The most changes that can be taken back.
 const MOST_UNDO: usize = 100;
 
-/// Everything the window shows of the library, read at one time.
+/// Everything that the window shows from the library, all read at the same time.
 struct Data {
     sounds: Vec<Arc<Sound>>,
     groups: Arc<Groups>,
@@ -44,18 +45,18 @@ struct Data {
     tags: Vec<NamedId>,
     collections: Vec<Collection>,
     roots: Vec<PathBuf>,
-    /// The first sounds of each kit and pack.
+    /// The files of the first sounds in each kit and pack, by its id. Their shapes are drawn on its tile.
     previews: HashMap<i64, Vec<PathBuf>>,
     /// Packs in zip files that could be unpacked.
     zips: Vec<library::WaitingZip>,
-    /// The kit or pack that is open, if it is there.
+    /// The open kit or pack with its contents. None: nothing is open, or it has been deleted.
     open: Option<(Collection, Vec<CollectionItem>)>,
-    /// The folders in those that the user left out.
+    /// Folders inside the library's folders that the user has left out of the library.
     left_out: Vec<PathBuf>,
 }
 
-/// `before`: the sounds as they were. What hasn't changed stays the same object, so that the list needn't be
-/// made anew.
+/// Reads the library file. `old_sounds`: the sounds from the last reading. A sound that hasn't changed keeps its
+/// old object, so that its row in the list needn't be made again.
 fn read(
     db: &Path,
     sort: (SortBy, bool),
@@ -90,13 +91,13 @@ pub struct Window {
     search: gtk::SearchEntry,
     filters: FilterBar,
     show_all: gtk::Button,
-    /// The filters, the way to the folder, and how many sounds there are.
+    /// The filters, the path of folders to the one that shows, and the number of sounds.
     count_line: gtk::Box,
-    /// The folder that shows and those it is in, from the library's own on, and the name of the group that is
-    /// open; none before the first time.
+    /// What the path above the sounds shows: the folders from the library's own folder down to the one that is
+    /// open, and the name of the open group. None until it is first shown.
     way: RefCell<Option<(Vec<PathBuf>, Option<String>)>>,
     way_box: adw::WrapBox,
-    /// Tells of packs in zip files.
+    /// Says that there are packs in zip files to unpack.
     zip_banner: adw::Banner,
     sidebar: Sidebar,
     list: Rc<SoundList>,
@@ -108,28 +109,28 @@ pub struct Window {
     bar: Rc<PlayBar>,
     /// None: the computer has no MIDI.
     midi: std::cell::OnceCell<Rc<Midi>>,
-    /// Whether its keys play the slots of the open kit, not the sound in the player.
+    /// Whether the MIDI keyboard's keys play the slots of the open kit instead of the sound in the player.
     midi_plays_kit: Cell<bool>,
     /// The groups that are open in the list.
     open_groups: RefCell<HashSet<GroupId>>,
-    /// The group that was chosen last, if it has notes: each MIDI key plays the nearest one.
+    /// The chosen group, if it has a file for each of several notes: each MIDI key then plays the nearest note.
     instrument: RefCell<Option<Rc<Group>>>,
-    /// Puts off reading its notes until the choice rests.
+    /// Waits to read the group's notes until the user has stopped going from one group to another.
     resting: ui::Rest,
-    /// The computer's keys that are down and play slots, by their place on the keyboard.
+    /// The keys on the computer's keyboard that are held down and play slots, by their hardware key codes.
     slot_keys: RefCell<HashSet<u32>>,
     work_bar: gtk::Revealer,
     work_text: gtk::Label,
     work_progress: gtk::ProgressBar,
     work_stop: gtk::Button,
-    /// Stops what is being unpacked or exported.
+    /// Set to true to stop the unpacking, export or sending that is going on.
     stop: RefCell<Arc<AtomicBool>>,
-    /// Something is being unpacked or exported: the bar is about that, not about a scan.
+    /// Something is being unpacked, exported or sent: the work bar shows that, and not a scan.
     is_working: Cell<bool>,
-    /// The window is to close as soon as that has stopped.
+    /// The user has closed the window while such work was going on: the window closes once the work has stopped.
     is_closing: Cell<bool>,
     db: PathBuf,
-    /// Only for reading.
+    /// The window's own connection to the library. It only reads.
     conn: Connection,
     writer: Writer,
     scanner: Scanner,
@@ -137,13 +138,13 @@ pub struct Window {
     filter: RefCell<Filter>,
     /// What the list or grid was last filled by.
     shown_filter: RefCell<Filter>,
-    /// The kit or pack that is to be open. (The panel has what has been read of it.)
+    /// The id of the kit or pack that the user has opened. The panel shows it once it has been read.
     open: Cell<Option<i64>>,
     undo: RefCell<Vec<(String, UndoSteps)>>,
-    /// The number of the latest reading: one that is overtaken isn't shown.
+    /// The number of the latest reading of the library. The result of an earlier one that ends later isn't shown.
     reading: Cell<u64>,
     is_damage_told: Cell<bool>,
-    /// No more changes in the folders are to be expected right now.
+    /// The scanner has seen no changes in the folders for a moment, so no large copying seems to be going on.
     is_quiet: Cell<bool>,
     /// The user is choosing zip files or being asked about them, or those are being unpacked.
     is_asking: Cell<bool>,
@@ -213,7 +214,7 @@ impl Window {
                 panel_split: adw::OverlaySplitView::builder()
                     .sidebar_position(gtk::PackType::End)
                     .show_sidebar(false)
-                    // (Else it shows by itself when the window gets wider.)
+                    // (Without this, the panel opens by itself when the window gets wider.)
                     .pin_sidebar(true)
                     .min_sidebar_width(270.0)
                     .max_sidebar_width(360.0)
@@ -270,12 +271,12 @@ impl Window {
                 w.hear(event);
             }
         });
-        // (Of a damaged one the scanner tells.)
+        // (If the library is damaged, the scanner says so.)
         if let Some(e) = failed.filter(|e| !backup::is_damage(e)) {
             w.tell(&t!("library.couldnt_open", error = e));
         }
         w.reload();
-        // The program ends with the window, which nothing else holds.
+        // Nothing else keeps the window's object alive, so it is kept here until the window is destroyed.
         let held = RefCell::new(Some(w.clone()));
         w.window.connect_destroy(move |_| drop(held.take()));
         w
@@ -307,7 +308,7 @@ impl Window {
             ]),
         );
         let menu_button = ui::menu_button("open-menu-symbolic", &t!("common.menu"), &all);
-        // (F10.)
+        // F10 opens this menu.
         menu_button.set_primary(true);
 
         let side_header =
@@ -480,7 +481,7 @@ impl Window {
         add("stop", |w| w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
         add("heard-to-new-kit", |w| w.new_collection(library::CollectionKind::Kit, w.heard()));
         add("heard-to-new-pack", |w| w.new_collection(library::CollectionKind::Pack, w.heard()));
-        // What a menu is about goes with its actions: a folder, or the id of a kit or pack.
+        // These actions take a value from the menu they are in: a path, or the id of a kit or pack.
         let on_folder = |name: &str, f: fn(&This, PathBuf)| {
             self.window.add_action(&ui::action_with(name, self, move |w, path: String| f(w, path.into())))
         };
@@ -528,8 +529,8 @@ impl Window {
     }
 
     fn connect(self: &This) {
-        // What is being unpacked or exported is stopped first, so nothing half done stays on the disk. (Asked
-        // to close again, the window does so at once.)
+        // Unpacking, exporting and sending are stopped first, so that nothing half done stays on the disk. If the
+        // user closes the window a second time, it closes at once.
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| match weak.upgrade() {
             Some(w) if w.is_working.get() && !w.is_closing.replace(true) => {
@@ -547,7 +548,7 @@ impl Window {
                 w.set_filter(Filter { group: None, ..filter });
             }
         });
-        // From the search on to what it found.
+        // Down or Return in the search field moves the focus to the sounds that were found.
         let down = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
         down.connect_key_pressed(move |_, key, _, _| {
@@ -603,12 +604,12 @@ impl Window {
         self.connect_keyboards();
     }
 
-    /// What the list and the grid do alike.
+    /// Connects the signals that the list and the grid both have.
     fn connect_items(self: &This, items: &Rc<items::Items>) {
         let weak = Rc::downgrade(self);
         items.connect_chosen(move || {
             let Some(w) = weak.upgrade() else { return };
-            // (Choosing many plays none.)
+            // (Nothing plays when several sounds are chosen.)
             if let (1, Some(sound)) = w.items().first_chosen() {
                 w.hear_sound(&sound.path, w.is_on("play-at-once"));
             }
@@ -643,7 +644,7 @@ impl Window {
         items.view.add_controller(hears);
     }
 
-    /// Return, or a double click, on what is at a place of the list or grid.
+    /// Does what Return or a double click does on the item at this position in the list or grid.
     fn activate(self: &This, at: u32) {
         match self.items().at(at) {
             Some(items::Item::Tile(tile)) => self.open_place(&tile.target),
@@ -653,7 +654,7 @@ impl Window {
         }
     }
 
-    /// An action that has nothing to do can't be chosen.
+    /// Turns an action on or off. Buttons and menu rows for an action that is off are grey.
     fn enable(&self, action: &str, on: bool) {
         if let Some(a) = self.window.lookup_action(action).and_downcast::<gio::SimpleAction>() {
             a.set_enabled(on);
@@ -664,7 +665,7 @@ impl Window {
         self.window.action_state(action).and_then(|s| s.get::<bool>()).unwrap_or(false)
     }
 
-    /// Plays a sound, or only shows it.
+    /// Puts a sound in the player, and plays it if `plays` is true.
     fn hear_sound(&self, path: &Path, plays: bool) {
         if plays {
             self.bar.play(path)
@@ -682,7 +683,7 @@ impl Window {
         self.toast(text, None);
     }
 
-    /// Says something for a while, with a button that runs `action`.
+    /// Shows a message for six seconds. `button`: the text of a button in it, and the action that the button runs.
     fn toast(&self, text: &str, button: Option<(&str, &str)>) {
         let toast = adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(6).build();
         if let Some((label, action)) = button {
@@ -714,7 +715,7 @@ impl Window {
             let Some(w) = weak.upgrade().filter(|w| w.reading.get() == nr) else { return };
             match read {
                 Ok(Ok(mut data)) => {
-                    // Another order was chosen meanwhile.
+                    // The user has chosen another order in the meantime.
                     let now = w.list.sort();
                     if now != sort {
                         browse::sort_sounds(&mut data.sounds, now.0, now.1);
@@ -727,14 +728,14 @@ impl Window {
                     {
                         w.filter.borrow_mut().drop_missing_choices(facet, there);
                     }
-                    // (Its files may have gone.)
+                    // (The open group is closed if its files are gone.)
                     w.filter.borrow_mut().group.take_if(|id| data.groups.group_name(id).is_none());
                     w.grid.shapes.leave_out(std::mem::take(&mut data.left_out));
                     w.data.replace(data);
                     if w.open.get() == open {
                         w.show_collection(read);
                     } else {
-                        // Another was opened meanwhile.
+                        // The user has opened another kit or pack in the meantime.
                         w.read_open();
                     }
                     w.show();
@@ -822,7 +823,8 @@ impl Window {
         self.set_filter(filter);
     }
 
-    /// Changes something in the library, so that it can be taken back. `then` gets what came of it.
+    /// Changes something in the library with `write`, in a way that can be undone. `description` is what the user
+    /// is told was undone. `on_success` gets what `write` returned.
     fn change<T: Send + 'static>(
         self: &This,
         what: String,
@@ -917,7 +919,7 @@ impl Window {
                 Ok(())
             };
             w.change(t!("done.correct"), write, move |w, ()| {
-                // A new genre may be in other names too.
+                // A genre that the user has just made up may also be in the names of other files.
                 if has_genre {
                     w.scanner.send(ScannerCommand::Scan);
                 }
@@ -1088,7 +1090,7 @@ impl Window {
         }
     }
 
-    /// Asks what to do about a library that can't be read. Nothing is written before the user has said.
+    /// Asks what to do about a damaged library. Nothing is written until the user has answered.
     fn library_is_damaged(self: &This, error: &str) {
         glib::g_warning!("digistiph", "library: {error}");
         if self.is_damage_told.replace(true) {
@@ -1120,7 +1122,7 @@ impl Window {
                 _ => return,
             };
             match done {
-                // What has the old file open doesn't see the new one: a new window opens everything anew.
+                // This window still has the old library file open, so a new window takes its place.
                 Ok(r) => {
                     let Some(app) = w.window.application().and_downcast::<adw::Application>() else { return };
                     let new = Window::new(&app);
@@ -1149,7 +1151,7 @@ impl Window {
     }
 }
 
-/// Puts the sounds that are as they were in place of their new copies. (They are often in the same order.)
+/// Replaces each new sound that is equal to the old one with the same id by the old object.
 fn keep_same(before: &[Arc<Sound>], now: &mut [Arc<Sound>]) {
     let by_id: std::collections::HashMap<i64, &Arc<Sound>> = before.iter().map(|s| (s.id, s)).collect();
     for s in now {

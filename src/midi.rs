@@ -1,11 +1,12 @@
-//! Hears MIDI keyboards. They are found by themselves, also when they are connected later. Only while it is to
-//! listen does it hold on to them: another program may need them alone, as Elektroid does.
+//! Listens to MIDI keyboards. It finds them by itself, also those that are plugged in later. It is connected to them
+//! only while it listens, for another program, such as Elektroid, may need a device for itself.
 //!
-//! How a system does MIDI is in a file of its own, with a `System` and its `Port`:
+//! Linux and Mac have a file each for how they do MIDI. Each file has a `System`, a `Port` and an `Error`:
 //! - `System::open`: an error if the computer has no MIDI.
-//! - `listen`: tells what is [`Heard`], in the window's thread, never before it has returned.
+//! - `listen`: calls the function it is given with each [`SystemEvent`], in the window's thread, and never before
+//!   `listen` itself has returned.
 //! - `devices`: the keyboards and other instruments there are now. Not programs that send notes.
-//! - `connect` and `disconnect`: whether a port is heard. `connect` says if it could.
+//! - `connect` and `disconnect`: start and stop listening to a port. `connect` gives false if it couldn't.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,30 +19,31 @@ mod system;
 
 use system::{Port, System};
 
-/// What a keyboard does.
+/// What the window is told: keys that are pressed and let go, and keyboards that come and go.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    /// The key, 60 is middle C, and how hard, 1 to 127.
+    /// A key was pressed: its note, where 60 is middle C, and how hard, 1 to 127.
     Down(u8, u8),
     Up(u8),
-    /// No key is held any more, or none that can be heard.
+    /// All keys count as let go, for example because a keyboard is no longer listened to.
     AllUp,
-    /// Another keyboard is there, or one is gone.
+    /// A keyboard was connected or disconnected.
     Devices,
 }
 
-/// What a system tells.
+/// What `midi/linux.rs` or `midi/mac.rs` tells this part.
 enum Heard {
     /// The three bytes of a MIDI message.
     Message([u8; 3]),
-    /// The ports for which this is true are gone, and what connected them too.
+    /// Some ports are gone, and so are Digistiph's connections to them. The function says whether a port is one of
+    /// them.
     #[cfg_attr(target_os = "macos", expect(dead_code, reason = "there `Changed` says it all"))]
     Gone(Box<dyn Fn(&Port) -> bool>),
     /// Devices came or went.
     Changed,
 }
 
-/// A keyboard, or something else that has one.
+/// A MIDI keyboard or another instrument that sends notes, with the ports it sends them from.
 struct Device {
     name: String,
     ports: Vec<Port>,
@@ -52,16 +54,16 @@ pub struct Midi {
     devices: RefCell<Vec<Device>>,
     /// The ports it is connected to.
     heard: RefCell<Vec<Port>>,
-    /// The window is the one in use.
+    /// The user is working in Digistiph's window, so keyboards are to be listened to.
     is_wanted: Cell<bool>,
-    /// The names of those that aren't to be heard.
+    /// The names of the devices that the user has chosen not to listen to.
     left_out: RefCell<Vec<String>>,
-    /// How many need the devices alone now.
+    /// How many [`ListeningPause`]s there are. Nothing is listened to until there are none.
     pauses: Cell<usize>,
     on_event: Box<dyn Fn(Event)>,
 }
 
-/// As long as it is kept, no device is held on to.
+/// While this value exists, Digistiph isn't connected to any MIDI device. Dropping it connects to them again.
 pub struct Pause(Rc<Midi>);
 
 impl Drop for Pause {
@@ -71,10 +73,10 @@ impl Drop for Pause {
     }
 }
 
-/// The key and what it does; none for all else that comes by MIDI.
+/// What a MIDI message says about the keys. None: it is about something else.
 fn event_of([status, first, second]: [u8; 3]) -> Option<Event> {
     match status & 0xF0 {
-        // (Many send a key that goes up as one that is hit with no force.)
+        // (Many keyboards send "key pressed" with no force when a key is let go.)
         0x90 if second > 0 => Some(Event::Down(first, second)),
         0x80 | 0x90 => Some(Event::Up(first)),
         // All sound off, and all notes off.
@@ -117,27 +119,27 @@ impl Midi {
         }
     }
 
-    /// These connections are gone.
+    /// Takes ports off the list of connected ones: those for which `is_gone` is true.
     fn forget(&self, is_gone: impl Fn(&Port) -> bool) {
         let mut heard = self.heard.borrow_mut();
         let before = heard.len();
         heard.retain(|a| !is_gone(a));
         let has_lost = heard.len() < before;
         drop(heard);
-        // (Their keys going up won't be heard.)
+        // (Keys that are held on a lost keyboard won't be heard when they are let go.)
         if has_lost {
             (self.on_event)(Event::AllUp);
         }
     }
 
-    /// Sees which devices there are.
+    /// Reads the list of devices again, and connects to those that are to be listened to.
     fn find(&self) {
         self.devices.replace(self.system.devices());
         self.connect();
         (self.on_event)(Event::Devices);
     }
 
-    /// Connects to those it is to hear now, and lets go of the others.
+    /// Connects to the devices that are to be listened to now, and disconnects from the others.
     fn connect(&self) {
         let (is_listening, left_out) = (self.is_listening(), self.left_out.borrow());
         let devices = self.devices.borrow();
@@ -156,7 +158,8 @@ impl Midi {
         });
         let mut heard = self.heard.borrow_mut();
         for a in wanted {
-            // (Refused: another program has it alone. It is tried again when the window is used again.)
+            // (If it can't connect, another program has the device for itself. It tries again the next time the user
+            // comes back to the window.)
             if !heard.contains(&a) && self.system.connect(&a) {
                 heard.push(a);
             }
@@ -178,7 +181,7 @@ impl Midi {
         Pause(self.clone())
     }
 
-    /// The names of those there are, and whether they are listened to.
+    /// The names of the connected devices, and for each whether the user wants it listened to.
     pub fn devices(&self) -> Vec<(String, bool)> {
         let left_out = self.left_out.borrow();
         let mut names: Vec<String> = self.devices.borrow().iter().map(|d| d.name.clone()).collect();

@@ -1,5 +1,6 @@
-//! Started from the Finder, a program on a Mac isn't told the language or where Homebrew's programs are, and what
-//! GTK needs is in the app itself (`packaging/mac/app.sh` puts it there). In a terminal, what is set already stays.
+//! Sets environment variables at the start on a Mac. A program that is started from the Finder isn't told the
+//! language or where Homebrew's programs are. GTK must also be told that its files are inside the app, where
+//! `packaging/mac/app.sh` puts them. A language that is already set, as in a terminal, is kept.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -11,7 +12,7 @@ use gtk::gio;
 /// Where Homebrew and MacPorts put programs, such as Elektroid.
 const PROGRAMS: &str = "/opt/homebrew/bin:/opt/local/bin:/usr/local/bin";
 
-/// To be called first of all in `main`.
+/// Has to be called first in `main`: setting environment variables is only safe before there are other threads.
 pub fn prepare() {
     let set = |name: &str, value: OsString| {
         // SAFETY: there are no other threads yet.
@@ -31,14 +32,15 @@ pub fn prepare() {
     set("PATH", path);
     if let Some(share) = share_of(std::env::current_exe().ok().as_deref()) {
         set("GSETTINGS_SCHEMA_DIR", share.join("glib-2.0/schemas").into());
-        // (Neither is there: else the libraries look for add-ons in Homebrew's folders, made for its own libraries.)
+        // (These two don't exist, and that is on purpose: without them, GTK's libraries would load Homebrew's
+        // add-ons, which may not fit the libraries in the app.)
         set("GIO_MODULE_DIR", share.join("no-modules").into());
         set("GDK_PIXBUF_MODULE_FILE", share.join("no-modules.cache").into());
         set("XDG_DATA_DIRS", share.into());
     }
 }
 
-/// The app's own folder for what GTK needs. None: this isn't in an app.
+/// The folder inside the app with the files that GTK needs. None: the program isn't run from an app.
 fn share_of(program: Option<&Path>) -> Option<std::path::PathBuf> {
     let share = program?.parent()?.parent()?.join("Resources/share");
     share.is_dir().then_some(share)
@@ -50,7 +52,8 @@ fn chosen() -> Option<String> {
     String::from_utf8(said.stdout).ok()
 }
 
-/// The locales that programs can use. Not each choice has one: English in Sweden doesn't.
+/// The locales that are installed on the Mac, sorted. The user can choose a language and region that have none
+/// together, such as English in Sweden.
 fn known() -> Vec<String> {
     let folders = std::fs::read_dir("/usr/share/locale").into_iter().flatten().flatten();
     let mut known: Vec<String> = folders.filter_map(|f| f.file_name().into_string().ok()).collect();
@@ -58,10 +61,11 @@ fn known() -> Vec<String> {
     known
 }
 
-/// Of the known ones, that for the language and that for how numbers are written.
+/// Picks two of the `known` locales for the user's choice: one for the language, and one for how numbers are written
+/// in the region. None: there is no locale for the language.
 fn locales(chosen: &str, known: &[String]) -> Option<(String, String)> {
     let name = chosen.trim().split('@').next()?.replace('-', "_");
-    // (There may be a script between them: "zh_Hans_CN".)
+    // (There may be a writing system between the language and the region, as in "zh_Hans_CN".)
     let language = name.split('_').next().filter(|l| !l.is_empty())?;
     let region = name.split('_').skip(1).last().unwrap_or_default();
     let is_known = |name: &String| known.contains(name);
@@ -75,7 +79,7 @@ fn locales(chosen: &str, known: &[String]) -> Option<(String, String)> {
     Some((words.clone(), numbers.unwrap_or(words)))
 }
 
-/// What "Quit" in the Mac's menu does.
+/// Adds the action that "Quit" in the Mac's menu runs: it closes the window, and that ends the program.
 pub fn add_quit(app: &adw::Application) {
     let quit = gio::SimpleAction::new("quit", None);
     let weak = app.downgrade();
