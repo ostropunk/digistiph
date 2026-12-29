@@ -2,10 +2,11 @@
 //! memory; what the user changes is written on a thread, and then everything is read anew, on another.
 
 mod kits;
+mod places;
 mod work;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,12 +17,16 @@ use gtk::{gdk, gio, glib};
 use rusqlite::Connection;
 
 use crate::browse::{self, Filter, SortBy};
+use crate::filterbar::FilterBar;
+use crate::grid::Grid;
+use crate::items::{self, Place};
 use crate::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
 use crate::list::SoundList;
 use crate::panel::Panel;
 use crate::playbar::PlayBar;
+use crate::rows::{Contents, OnPick, Pick};
 use crate::scanner::{Command, Event, Scanner};
-use crate::sidebar::{Contents, Pick, Sidebar};
+use crate::sidebar::Sidebar;
 use crate::{dialogs, fsx, keys, settings, ui};
 
 /// The most changes that can be taken back.
@@ -34,6 +39,10 @@ struct Data {
     tags: Vec<Named>,
     collections: Vec<Collection>,
     roots: Vec<PathBuf>,
+    /// The first sounds of each kit and pack.
+    previews: HashMap<i64, Vec<PathBuf>>,
+    /// Packs in zip files that could be unpacked.
+    zips: Vec<library::Zip>,
     /// The kit or pack that is open, if it is there.
     open: Option<(Collection, Vec<Item>)>,
 }
@@ -54,20 +63,30 @@ fn read(db: &Path, sort: (SortBy, bool), open: Option<i64>, before: &[Arc<Sound>
         tags: library::tags(&conn)?,
         collections,
         roots: library::roots(&conn)?,
+        previews: library::collection_previews(&conn)?,
+        zips: library::waiting_zips(&conn)?,
     })
 }
 
 pub struct Window {
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
-    title: adw::WindowTitle,
+    title: gtk::Label,
     search: gtk::SearchEntry,
-    folder_button: gtk::Button,
+    filters: FilterBar,
     show_all: gtk::Button,
-    /// How many there are, and what they are narrowed down to.
+    /// The filters, the way to the folder, and how many sounds there are.
     count_line: gtk::Box,
-    sidebar: Rc<Sidebar>,
+    /// The folder that shows and those it is in, from the library's own on; none before the first time.
+    way: RefCell<Option<Vec<PathBuf>>>,
+    way_box: adw::WrapBox,
+    /// Tells of packs in zip files.
+    zip_banner: adw::Banner,
+    sidebar: Sidebar,
     list: Rc<SoundList>,
+    grid: Rc<Grid>,
+    /// The tile that a menu is open for.
+    menu_on: RefCell<Option<Place>>,
     /// The list, or why it is empty.
     pages: gtk::Stack,
     panel: Rc<Panel>,
@@ -88,12 +107,18 @@ pub struct Window {
     scanner: Scanner,
     data: RefCell<Data>,
     filter: RefCell<Filter>,
+    /// What the list or grid was last filled by.
+    shown_filter: RefCell<Filter>,
     /// The kit or pack that is to be open. (The panel has what has been read of it.)
     open: Cell<Option<i64>>,
     undo: RefCell<Vec<(String, Undo)>>,
     /// The number of the latest reading: one that is overtaken isn't shown.
     reading: Cell<u64>,
     is_damage_told: Cell<bool>,
+    /// No more changes in the folders are to be expected right now.
+    is_quiet: Cell<bool>,
+    /// The user is being asked about zip files, or the answer is being written.
+    is_asking: Cell<bool>,
 }
 
 type This = Rc<Window>;
@@ -113,73 +138,91 @@ impl Window {
             .default_height(820)
             .build();
         window.set_size_request(360, 360);
-        let title = adw::WindowTitle::new("Digistiph", "");
         let search = gtk::SearchEntry::builder()
             .placeholder_text(t!("window.search"))
             .hexpand(true)
             .search_delay(80)
             .build();
         search.update_property(&[gtk::accessible::Property::Label(&t!("window.search"))]);
-        let folder_button = gtk::Button::builder().visible(false).css_classes(["flat"]).build();
-        folder_button.set_action_name(Some("win.any-folder"));
+        let show_all = gtk::Button::builder()
+            .label(t!("window.show_all"))
+            .action_name("win.show-all")
+            .css_classes(["flat"])
+            .build();
         let work_text =
             gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).build();
         let work_progress = gtk::ProgressBar::builder().hexpand(true).valign(gtk::Align::Center).build();
         let work_stop = gtk::Button::builder().label(t!("common.stop")).action_name("win.stop").build();
-        let w = Rc::new(Window {
-            window,
-            toasts: adw::ToastOverlay::new(),
-            title,
-            search,
-            folder_button,
-            show_all: gtk::Button::builder()
-                .label(t!("window.show_all"))
-                .action_name("win.show-all")
-                .css_classes(["flat"])
-                .build(),
-            count_line: gtk::Box::builder()
-                .spacing(8)
-                .margin_start(12)
-                .margin_end(12)
-                .margin_top(4)
-                .margin_bottom(4)
-                .height_request(34)
-                .visible(false)
-                .build(),
-            sidebar: Sidebar::new(),
-            list: SoundList::new(),
-            pages: gtk::Stack::new(),
-            panel: Panel::new(),
-            panel_split: adw::OverlaySplitView::builder()
-                .sidebar_position(gtk::PackType::End)
-                .show_sidebar(false)
-                .min_sidebar_width(270.0)
-                .max_sidebar_width(360.0)
-                .build(),
-            bar: PlayBar::new(),
-            work_bar: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(),
-            work_text,
-            work_progress,
-            work_stop,
-            stop: RefCell::default(),
-            is_working: Cell::new(false),
-            writer: Writer::start(db.clone()),
-            db,
-            conn,
-            scanner,
-            data: RefCell::new(Data {
-                sounds: vec![],
-                machines: vec![],
-                tags: vec![],
-                collections: vec![],
-                roots: vec![],
-                open: None,
-            }),
-            filter: RefCell::default(),
-            open: Cell::new(None),
-            undo: RefCell::default(),
-            reading: Cell::new(0),
-            is_damage_told: Cell::new(false),
+        let w = Rc::new_cyclic(|weak: &std::rc::Weak<Window>| {
+            let weak = weak.clone();
+            let on_pick: OnPick = Rc::new(move |pick| {
+                if let Some(w) = weak.upgrade() {
+                    w.pick(pick);
+                }
+            });
+            Window {
+                window,
+                toasts: adw::ToastOverlay::new(),
+                title: gtk::Label::builder().css_classes(["dim-label", "numeric"]).build(),
+                search,
+                filters: FilterBar::new(on_pick.clone(), &show_all),
+                show_all,
+                way: RefCell::default(),
+                way_box: adw::WrapBox::builder().child_spacing(2).hexpand(true).build(),
+                zip_banner: adw::Banner::builder()
+                    .button_label(t!("zip.look"))
+                    .action_name("win.unpack-zips")
+                    .build(),
+                count_line: gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .visible(false)
+                    .build(),
+                sidebar: Sidebar::new(on_pick),
+                list: SoundList::new(),
+                grid: Grid::new(),
+                menu_on: RefCell::default(),
+                pages: gtk::Stack::new(),
+                panel: Panel::new(),
+                panel_split: adw::OverlaySplitView::builder()
+                    .sidebar_position(gtk::PackType::End)
+                    .show_sidebar(false)
+                    // (Else it shows by itself when the window gets wider.)
+                    .pin_sidebar(true)
+                    .min_sidebar_width(270.0)
+                    .max_sidebar_width(360.0)
+                    .build(),
+                bar: PlayBar::new(),
+                work_bar: gtk::Revealer::builder()
+                    .transition_type(gtk::RevealerTransitionType::SlideUp)
+                    .build(),
+                work_text,
+                work_progress,
+                work_stop,
+                stop: RefCell::default(),
+                is_working: Cell::new(false),
+                writer: Writer::start(db.clone()),
+                db,
+                conn,
+                scanner,
+                data: RefCell::new(Data {
+                    sounds: vec![],
+                    machines: vec![],
+                    tags: vec![],
+                    collections: vec![],
+                    roots: vec![],
+                    previews: HashMap::new(),
+                    zips: vec![],
+                    open: None,
+                }),
+                filter: RefCell::default(),
+                shown_filter: RefCell::default(),
+                open: Cell::new(None),
+                undo: RefCell::default(),
+                reading: Cell::new(0),
+                is_damage_told: Cell::new(false),
+                is_quiet: Cell::new(false),
+                is_asking: Cell::new(false),
+            }
         });
         w.build();
         w.add_actions();
@@ -240,18 +283,38 @@ impl Window {
         let header = adw::HeaderBar::builder().title_widget(&self.search).build();
         header.pack_start(&ui::icon_button("sidebar-show-symbolic", &t!("window.sidebar"), "win.sidebar"));
         header.pack_end(&menu_button);
+        let grid_button = gtk::ToggleButton::builder()
+            .icon_name("view-grid-symbolic")
+            .action_name("win.grid")
+            .focus_on_click(false)
+            .build();
+        ui::set_label(&grid_button, &t!("window.grid"));
+        header.pack_end(&grid_button);
         header.pack_end(&ui::icon_button("edit-undo-symbolic", &t!("window.undo"), "win.undo"));
 
-        let line = &self.count_line;
-        let count = &self.title;
-        count.set_halign(gtk::Align::Start);
-        count.set_hexpand(true);
-        line.append(count);
-        line.append(&self.folder_button);
-        line.append(&self.show_all);
+        let line = gtk::Box::builder()
+            .spacing(8)
+            .margin_start(8)
+            .margin_end(16)
+            .margin_top(2)
+            .margin_bottom(4)
+            .height_request(34)
+            .build();
+        self.way_box.set_valign(gtk::Align::Center);
+        self.way_box.set_align(0.0);
+        line.append(&self.way_box);
+        line.append(&self.title);
+        self.count_line.append(&self.filters.widget);
+        self.count_line.append(&line);
 
         let scroll = gtk::ScrolledWindow::builder().child(&self.list.view).vexpand(true).build();
         self.pages.add_named(&scroll, Some("list"));
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&self.grid.view)
+            .vexpand(true)
+            .build();
+        self.pages.add_named(&scroll, Some("grid"));
         let nothing = adw::StatusPage::builder()
             .icon_name("edit-find-symbolic")
             .title(t!("window.nothing_title"))
@@ -277,7 +340,8 @@ impl Window {
         self.pages.set_visible_child_name("list");
 
         let middle = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        middle.append(line);
+        middle.append(&self.zip_banner);
+        middle.append(&self.count_line);
         middle.append(&self.pages);
         self.toasts.set_child(Some(&middle));
         self.panel_split.set_content(Some(&self.toasts));
@@ -318,6 +382,7 @@ impl Window {
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").expect("a condition"));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&self.panel_split, "collapsed", Some(&true.to_value()));
+        self.bar.set_up_narrow(&narrow);
         self.window.add_breakpoint(narrow);
 
         let provider = gtk::CssProvider::new();
@@ -345,10 +410,9 @@ impl Window {
             w.search.set_text("");
             w.set_filter(Filter::default());
         });
-        add("any-folder", |w| {
-            let filter = Filter { folder: None, ..w.filter.borrow().clone() };
-            w.set_filter(filter);
-        });
+        add("folder-up", |w| w.go_up());
+        add("open-tile", |w| w.open_meant());
+        add("unpack-zips", |w| w.ask_about_zips());
         add("correct", |w| w.correct());
         add("favourite", |w| w.favourite());
         add("undo", |w| w.take_back());
@@ -359,18 +423,36 @@ impl Window {
         add("only-folder", |w| w.only_folder());
         add("leave-out", |w| w.leave_out());
         add("open-folder", |w| w.open_folder());
-        add("new-kit", |w| w.new_collection(library::Kind::Kit));
-        add("new-pack", |w| w.new_collection(library::Kind::Pack));
+        add("new-kit", |w| w.new_collection(library::Kind::Kit, vec![]));
+        add("new-pack", |w| w.new_collection(library::Kind::Pack, vec![]));
         add("add-to-open", |w| w.add_to_open());
+        add("add-heard", |w| w.add_heard());
+        add("mute", |w| w.bar.mute_or_not());
         add("kit-from-folder", |w| w.kit_from_folder());
         add("rename-kit", |w| w.rename_open());
         add("delete-kit", |w| w.delete_open());
         add("close-kit", |w| w.close_collection());
         add("export", |w| w.export());
         add("stop", |w| w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
+        add("heard-to-new-kit", |w| w.new_collection(library::Kind::Kit, w.heard()));
+        add("heard-to-new-pack", |w| w.new_collection(library::Kind::Pack, w.heard()));
+        let to = gio::SimpleAction::new("heard-to", Some(glib::VariantTy::INT64));
+        let weak = Rc::downgrade(self);
+        to.connect_activate(move |_, id| {
+            if let (Some(w), Some(id)) = (weak.upgrade(), id.and_then(|v| v.get())) {
+                w.add_to(id, w.heard());
+            }
+        });
+        self.window.add_action(&to);
         add("shortcuts", |w| keys::shortcuts_dialog().present(Some(&w.window)));
         add("about", |w| w.about());
         add("close", |w| w.window.close());
+        let weak = Rc::downgrade(self);
+        self.window.add_action(&ui::switch_action("grid", settings::shows_grid(), move |on| {
+            if let Some(w) = weak.upgrade() {
+                w.set_grid(on);
+            }
+        }));
         let bar = Rc::downgrade(&self.bar);
         self.window.add_action(&ui::switch_action("repeat", settings::repeats(), move |on| {
             settings::set_repeats(on);
@@ -387,12 +469,6 @@ impl Window {
 
     fn connect(self: &This) {
         let weak = Rc::downgrade(self);
-        self.sidebar.connect_pick(move |pick| {
-            if let Some(w) = weak.upgrade() {
-                w.pick(pick);
-            }
-        });
-        let weak = Rc::downgrade(self);
         self.search.connect_search_changed(move |s| {
             let Some(w) = weak.upgrade() else { return };
             let filter = Filter { text: s.text().trim().to_owned(), ..w.filter.borrow().clone() };
@@ -404,19 +480,19 @@ impl Window {
         down.connect_key_pressed(move |_, key, _, _| {
             let Some(w) = weak.upgrade() else { return glib::Propagation::Proceed };
             if key == gdk::Key::Down || key == gdk::Key::Return {
-                w.list.focus();
+                w.items().focus();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
         self.search.add_controller(down);
 
+        self.connect_items(&self.list.items);
+        self.connect_items(&self.grid.items);
         let weak = Rc::downgrade(self);
-        self.list.connect_chosen(move || {
-            let Some(w) = weak.upgrade() else { return };
-            // (Choosing many plays none.)
-            if let (1, Some(sound)) = w.list.first_chosen() {
-                w.hear_sound(&sound.path, w.is_on("play-at-once"));
+        self.grid.connect_tile_menu(move |tile, at, x, y| {
+            if let Some(w) = weak.upgrade() {
+                w.show_tile_menu(tile, at, x, y);
             }
         });
         let weak = Rc::downgrade(self);
@@ -427,38 +503,17 @@ impl Window {
             w.show();
         });
         let weak = Rc::downgrade(self);
-        self.list.connect_menu(move |x, y| {
+        self.list.view.connect_activate(move |_, at| {
             if let Some(w) = weak.upgrade() {
-                w.show_menu(x, y);
+                w.activate(at);
             }
         });
         let weak = Rc::downgrade(self);
-        self.list.view.connect_activate(move |_, _| {
-            let Some(w) = weak.upgrade() else { return };
-            if w.panel.open_id().is_some() {
-                w.add_to_open();
-            } else {
-                w.bar.play_again();
+        self.grid.view.connect_activate(move |_, at| {
+            if let Some(w) = weak.upgrade() {
+                w.activate(at);
             }
         });
-        let hears = gtk::EventControllerKey::new();
-        hears.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        hears.connect_key_pressed(move |_, key, _, state| {
-            use glib::Propagation::{Proceed, Stop};
-            let Some(w) = weak.upgrade() else { return Proceed };
-            let mods = state & gtk::accelerator_get_default_mod_mask();
-            let (none, ctrl) = (gdk::ModifierType::empty(), gdk::ModifierType::CONTROL_MASK);
-            match key {
-                gdk::Key::space if mods == none => w.play_or_stop(),
-                gdk::Key::Return | gdk::Key::KP_Enter if mods == ctrl => w.put_in_slot(),
-                gdk::Key::Menu => w.show_menu_at_focus(),
-                gdk::Key::F10 if mods == gdk::ModifierType::SHIFT_MASK => w.show_menu_at_focus(),
-                _ => return Proceed,
-            }
-            Stop
-        });
-        self.list.view.add_controller(hears);
 
         let weak = Rc::downgrade(self);
         self.panel.connect_act(move |act| {
@@ -474,6 +529,52 @@ impl Window {
         })));
     }
 
+    /// What the list and the grid do alike.
+    fn connect_items(self: &This, items: &Rc<items::Items>) {
+        let weak = Rc::downgrade(self);
+        items.connect_chosen(move || {
+            let Some(w) = weak.upgrade() else { return };
+            // (Choosing many plays none.)
+            if let (1, Some(sound)) = w.items().first_chosen() {
+                w.hear_sound(&sound.path, w.is_on("play-at-once"));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        items.connect_menu(move |x, y| {
+            if let Some(w) = weak.upgrade() {
+                w.show_menu(x, y);
+            }
+        });
+        let hears = gtk::EventControllerKey::new();
+        hears.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        hears.connect_key_pressed(move |_, key, _, state| {
+            use glib::Propagation::{Proceed, Stop};
+            let Some(w) = weak.upgrade() else { return Proceed };
+            let mods = state & gtk::accelerator_get_default_mod_mask();
+            let (none, ctrl) = (gdk::ModifierType::empty(), gdk::ModifierType::CONTROL_MASK);
+            match key {
+                gdk::Key::space if mods == none => w.play_or_stop(),
+                gdk::Key::Return | gdk::Key::KP_Enter if mods == ctrl => w.put_in_slot(),
+                gdk::Key::Menu => w.show_menu_at_focus(),
+                gdk::Key::F10 if mods == gdk::ModifierType::SHIFT_MASK => w.show_menu_at_focus(),
+                gdk::Key::BackSpace if mods == none => w.go_up(),
+                _ => return Proceed,
+            }
+            Stop
+        });
+        items.view.add_controller(hears);
+    }
+
+    /// Return, or a double click, on what is at a place of the list or grid.
+    fn activate(self: &This, at: u32) {
+        match self.items().at(at) {
+            Some(items::Item::Tile(tile)) => self.open_place(&tile.place),
+            _ if self.panel.open_id().is_some() => self.add_to_open(),
+            _ => self.bar.play_again(),
+        }
+    }
+
     /// An action that has nothing to do can't be chosen.
     fn enable(&self, action: &str, on: bool) {
         if let Some(a) = self.window.lookup_action(action).and_downcast::<gio::SimpleAction>() {
@@ -487,7 +588,12 @@ impl Window {
 
     /// Plays a sound, or only shows it.
     fn hear_sound(&self, path: &Path, plays: bool) {
-        if plays { self.bar.play(path) } else { self.bar.show(path) }
+        if plays {
+            self.bar.play(path)
+        } else {
+            self.bar.show(path)
+        }
+        self.enable("add-heard", true);
     }
 
     fn play_or_stop(&self) {
@@ -537,6 +643,7 @@ impl Window {
                     w.data.replace(data);
                     w.show_collection(open);
                     w.show();
+                    w.tell_of_zips();
                 }
                 Ok(Err(e)) if backup::is_damage(&e) => {}
                 Ok(Err(e)) => w.tell(&t!("error.library", error = e)),
@@ -551,26 +658,27 @@ impl Window {
         let filter = self.filter.borrow().clone();
         let shown = browse::show(&data.sounds, &filter);
         let (all, count) = (data.sounds.len(), shown.sounds.len());
-        self.title.set_title(&if count == all {
+        self.title.set_text(&if count == all {
             tn!("count.sounds", all)
         } else {
             tn!("count.shown", count, all = all)
         });
+        let is_grid = self.is_on("grid");
         let page = match (all, count) {
             (0, _) if data.roots.is_empty() => "empty",
             (_, 0) if !filter.is_empty() => "nothing",
+            _ if is_grid => "grid",
             _ => "list",
         };
         self.pages.set_visible_child_name(page);
         self.count_line.set_visible(page != "empty");
         self.show_all.set_visible(!filter.is_empty());
         self.enable("undo", !self.undo.borrow().is_empty());
+        self.bar.show_add(self.panel.open.borrow().as_ref().map(|c| c.name.as_str()));
+        self.enable("add-heard", self.bar.current().is_some());
         self.enable("export", !self.panel.items.borrow().is_empty());
-        self.folder_button.set_visible(filter.folder.is_some());
-        if let Some(f) = &filter.folder {
-            self.folder_button.set_label(&format!("{} ✕", t!("window.only_folder", name = fsx::name_of(f))));
-        }
-        self.sidebar.show(&Contents {
+        self.show_way(filter.folder.as_deref(), &data.roots);
+        let contents = Contents {
             filter: &filter,
             counts: &shown.counts,
             all,
@@ -579,9 +687,17 @@ impl Window {
             open: self.panel.open_id(),
             machines: &data.machines,
             tags: &data.tags,
-        });
+        };
+        self.sidebar.show(&contents);
+        self.filters.show(&contents);
+        let items = if is_grid {
+            self.grid_items(&data, &filter, shown.sounds)
+        } else {
+            shown.sounds.into_iter().map(items::Item::Sound).collect()
+        };
         drop(data);
-        self.list.set(shown.sounds);
+        let begins = self.shown_filter.replace(filter.clone()) != filter;
+        self.items().set(items, begins);
     }
 
     fn set_filter(self: &This, filter: Filter) {
@@ -596,13 +712,9 @@ impl Window {
         match pick {
             Pick::All => return WidgetExt::activate_action(&self.window, "win.show-all", None).unwrap_or(()),
             Pick::Favourites => filter.favourites = !filter.favourites,
-            Pick::Toggle(facet, value) => {
-                if filter.chosen.get(&facet) == Some(&value) {
-                    filter.chosen.remove(&facet);
-                } else {
-                    filter.chosen.insert(facet, value);
-                }
-            }
+            Pick::Only(facet, value) => filter.only(facet, value),
+            Pick::Toggle(facet, value) => filter.toggle(facet, value),
+            Pick::Any(facet) => drop(filter.chosen.remove(&facet)),
             Pick::Open(id) if self.panel.open_id() == Some(id) => return self.close_collection(),
             Pick::Open(id) => return self.open_collection(id),
             Pick::NewMachine => return self.edit_machine(None),
@@ -654,11 +766,11 @@ impl Window {
     }
 
     fn chosen_ids(&self) -> Vec<i64> {
-        self.list.chosen().iter().map(|s| s.id).collect()
+        self.items().chosen().iter().map(|s| s.id).collect()
     }
 
     fn favourite(self: &This) {
-        let chosen = self.list.chosen();
+        let chosen = self.items().chosen();
         if chosen.is_empty() {
             return;
         }
@@ -668,7 +780,7 @@ impl Window {
     }
 
     fn correct(self: &This) {
-        let sounds = self.list.chosen();
+        let sounds = self.items().chosen();
         if sounds.is_empty() {
             return;
         }
@@ -746,7 +858,9 @@ impl Window {
             let is_sure = ui::confirm(&window, &title, &body, &button).await;
             let (true, Some(w)) = (is_sure, weak.upgrade()) else { return };
             let mut filter = w.filter.borrow().clone();
-            filter.chosen.remove(&browse::Facet::Machine);
+            if filter.is_on(browse::Facet::Machine, &browse::Value::Id(id)) {
+                filter.toggle(browse::Facet::Machine, browse::Value::Id(id));
+            }
             w.set_filter(filter);
             w.change(
                 t!("done.machine_deleted"),
@@ -760,13 +874,16 @@ impl Window {
     }
 
     fn show_menu_at_focus(self: &This) {
-        let (x, y) = self.list.focus_place();
+        if self.is_on("grid") && self.grid.menu_at_focus() {
+            return;
+        }
+        let (x, y) = self.items().focus_place();
         self.show_menu(x, y);
     }
 
     /// The menu of the chosen sounds.
     fn show_menu(self: &This, x: f64, y: f64) {
-        if self.list.first_chosen().0 == 0 {
+        if self.items().first_chosen().0 == 0 {
             return;
         }
         let menu = gio::Menu::new();
@@ -781,51 +898,18 @@ impl Window {
             (t!("menu.open_folder"), "win.open-folder"),
             (t!("menu.leave_out"), "win.leave-out"),
         ]);
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.set_has_arrow(false);
-        popover.set_halign(gtk::Align::Start);
-        popover.set_parent(&self.pages);
-        let point = self
-            .list
-            .view
-            .compute_point(&self.pages, &gtk::graphene::Point::new(x as f32, y as f32))
-            .unwrap_or_else(|| gtk::graphene::Point::new(40.0, 40.0));
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1)));
-        // Gone once its action has run; the focus goes back to the list, unless the action asks something.
-        let weak = Rc::downgrade(self);
-        popover.connect_closed(move |p| {
-            let (p, weak) = (p.clone(), weak.clone());
-            glib::idle_add_local_once(move || {
-                p.unparent();
-                if let Some(w) = weak.upgrade().filter(|w| w.window.visible_dialog().is_none()) {
-                    w.list.focus();
-                }
-            });
-        });
-        popover.popup();
-        // (Its first size is a little too small for all of its rows.)
-        let p = popover.downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(p) = p.upgrade() {
-                p.queue_resize();
-                p.present();
-            }
-        });
-    }
-
-    /// The folder of the first chosen sound.
-    fn chosen_folder(&self) -> Option<PathBuf> {
-        self.list.first_chosen().1.and_then(|s| s.path.parent().map(Path::to_path_buf))
+        self.pop_up(&menu, &self.items().view, x, y, None);
     }
 
     fn only_folder(self: &This) {
-        let Some(folder) = self.chosen_folder() else { return };
+        let Some(folder) = self.meant_folder() else { return };
         self.search.set_text("");
-        self.set_filter(Filter { folder: Some(folder), ..Default::default() });
+        self.filter.replace(Filter::default());
+        self.go_to(Some(folder));
     }
 
     fn leave_out(self: &This) {
-        let Some(folder) = self.chosen_folder() else { return };
+        let Some(folder) = self.meant_folder() else { return };
         // (The library's own folder is removed, not left out.)
         if self.data.borrow().roots.contains(&folder) {
             return self.show_folders();
@@ -835,7 +919,10 @@ impl Window {
     }
 
     fn open_folder(&self) {
-        let Some(sound) = self.list.first_chosen().1 else { return };
+        if let Some(Place::Folder(folder)) = &*self.menu_on.borrow() {
+            return self.launch_folder(folder);
+        }
+        let Some(sound) = self.items().first_chosen().1 else { return };
         self.show_in_files(&sound.path);
     }
 
@@ -867,6 +954,10 @@ impl Window {
                     self.work_progress.set_fraction(done as f64 / total.max(1) as f64);
                     self.work_bar.set_reveal_child(total > 500);
                 }
+            }
+            Event::Settled(is_quiet) => {
+                self.is_quiet.set(is_quiet);
+                self.tell_of_zips();
             }
             Event::Changed => self.reload(),
             Event::Error(e) => self.tell(&t!("error.library", error = e)),

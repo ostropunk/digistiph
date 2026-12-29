@@ -9,8 +9,14 @@ Digistiph never moves, changes or deletes your files. Everything you do is kept 
 
 ### Packs in zip files
 
-**Add Packs from Zip…** unpacks one or many zip files into your pack folder, one folder for each pack. The first
-time, it asks where the pack folder should be. It leaves out what you don't need:
+When zip files with sounds come into your folders, Digistiph asks whether to unpack them. It shows how much room they
+need and how much is free. Take the tick off a pack that you don't want: Digistiph doesn't ask about it again. With
+**Later**, a line above the sounds reminds you. Each pack is unpacked into a folder beside its zip file.
+
+**Add Packs from Zip…** unpacks zip files from anywhere into your pack folder. The first time, it asks where that
+should be.
+
+Either way, Digistiph leaves out what you don't need:
 
 - what a Mac adds beside the files;
 - copies for other samplers, such as Kontakt or Maschine, if the pack has plain WAV files too;
@@ -21,7 +27,17 @@ A pack whose folder is there already isn't unpacked again. The zip files stay as
 ## Listening
 
 A sound plays as soon as you choose it. You can turn that off in the menu. Space plays and stops, and a click in the
-sound's shape plays from there. **Repeat** plays it over and over.
+sound's shape plays from there. A sound in stereo has two shapes, one for each channel. **Repeat** plays it over and
+over.
+
+A click on the loudspeaker mutes Digistiph, and another makes it heard again. The loudspeaker also shows when the
+computer's own sound is off; a click then turns that on.
+
+## Two views
+
+The **list** has one line for each sound. The **tiles** (Ctrl+G) show your kits and packs, the folders, and the sounds
+with their shapes. Open a folder to see what is in it. The line above shows the way back, and Backspace goes up one
+folder. A search shows the sounds it finds, whatever folder they are in below this one.
 
 ## Sorting
 
@@ -42,12 +58,18 @@ sounds with the name are added later by themselves. You can also set the machine
 
 ### Finding
 
-What you choose in the sidebar goes together: "Snare" and "TR-909" shows the snares from the 909. The search looks in
-the names of files and folders, and finds sounds with all of the words.
+The filters above the sounds narrow down what shows, in both views: instrument, machine, genre, type, tags and format.
+Several ticks in one filter widen it: "Kick" and "Snare" shows both. Different filters go together: "Snare" and "TR-909"
+shows the snares from the 909. A click in the sidebar chooses only that one. **Show All** takes everything off.
+
+The search looks in the names of files and folders, and finds sounds with all of the words.
 
 ## Kits and packs
 
 A **kit** has 16 slots, as on the Digitakt. A **pack** is a list of any length. Both only point to your sounds.
+
+The **Add** button by the player adds the sound you hear to the open kit or pack. If none is open, it asks which one, or
+makes a new one. If you have chosen several sounds, it adds them all.
 
 With a kit open:
 

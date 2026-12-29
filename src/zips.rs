@@ -4,17 +4,17 @@
 //! by plain folder names below the pack's own folder, links are left out, and no file gets larger than
 //! the zip says it is.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use gtk::prelude::FileExt;
 use gtk::{gio, glib};
 use zip::ZipArchive;
 
-use crate::{audio, fsx};
+use crate::{audio, fsx, threads};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -64,6 +64,12 @@ const OTHER_SAMPLERS: &[&str] = &[
     "fl studio",
     "halion",
 ];
+
+/// Whether a file is a zip file, by its name.
+pub fn is_zip(path: &Path) -> bool {
+    let is_hidden = path.file_name().is_none_or(|n| n.to_string_lossy().starts_with('.'));
+    !is_hidden && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
 
 /// Whether a folder's name is one of those, also with a version ("Kontakt 5.6", "MPC1000 and MPC2500").
 fn is_for_a_sampler(name: &str) -> bool {
@@ -143,7 +149,8 @@ fn plain(path: &Path) -> Option<Vec<String>> {
     names.filter(|n| !n.is_empty())
 }
 
-fn free_room(dir: &Path) -> Option<u64> {
+/// How many bytes there is room for on the disk that `dir` is on.
+pub fn free_room(dir: &Path) -> Option<u64> {
     let free = gio::FILE_ATTRIBUTE_FILESYSTEM_FREE;
     let info = gio::File::for_path(dir).query_filesystem_info(free, gio::Cancellable::NONE).ok()?;
     info.has_attribute(free).then(|| info.attribute_uint64(free))
@@ -158,14 +165,34 @@ impl Drop for Unfinished {
     }
 }
 
-/// Unpacks the sounds of `zip` into a folder of their own in `packs`. `progress` is told how many bytes of
-/// how many are done. The zip file itself isn't touched.
-pub fn unpack(
-    zip: &Path,
-    packs: &Path,
-    stop: &AtomicBool,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<Pack, Error> {
+/// What unpacking a zip file gives.
+#[derive(Debug, Default, PartialEq)]
+pub struct Contents {
+    /// The name of the pack's folder.
+    pub folder: String,
+    pub sounds: usize,
+    pub bytes: u64,
+}
+
+/// A zip file that has been looked into: which files to unpack, and into which folder.
+struct Opened {
+    archive: ZipArchive<BufReader<File>>,
+    folder: String,
+    wanted: Vec<Wanted>,
+    left_out: usize,
+}
+
+impl Opened {
+    fn bytes(&self) -> u64 {
+        self.wanted.iter().fold(0, |sum, w| sum.saturating_add(w.size))
+    }
+}
+
+fn open(zip: &Path) -> Result<Opened, Error> {
+    // (Opening a pipe would wait for somebody to write to it, for ever.)
+    if !std::fs::metadata(zip)?.is_file() {
+        return Err(Error::NoSounds);
+    }
     let mut archive = ZipArchive::new(BufReader::new(File::open(zip)?))?;
     let mut all = vec![];
     for nr in 0..archive.len() {
@@ -185,18 +212,71 @@ pub fn unpack(
     if wanted.is_empty() {
         return Err(Error::NoSounds);
     }
-    let name = top.unwrap_or_else(|| fsx::stem_of(zip).trim_start_matches('.').to_owned());
+    let folder = top.unwrap_or_else(|| fsx::stem_of(zip).trim_start_matches('.').to_owned());
+    let left_out = count - wanted.len();
+    Ok(Opened { archive, folder, wanted, left_out })
+}
+
+/// Looks into a zip file without unpacking anything.
+pub fn look(zip: &Path) -> Result<Contents, Error> {
+    let zip = open(zip)?;
+    Ok(Contents { sounds: zip.wanted.len(), bytes: zip.bytes(), folder: zip.folder })
+}
+
+/// Room on the disk that is left alone.
+const SPARE_ROOM: u64 = 100_000_000;
+
+/// Whether there is room for `bytes` more in `dir`.
+fn has_room(dir: &Path, bytes: u64) -> bool {
+    free_room(dir).is_none_or(|free| bytes.saturating_add(SPARE_ROOM) <= free)
+}
+
+/// The room on a disk, and what is to go there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub needed: u64,
+    pub free: u64,
+}
+
+impl Room {
+    pub fn is_enough(&self) -> bool {
+        self.needed.saturating_add(SPARE_ROOM) <= self.free
+    }
+}
+
+/// The room on the disk where it is tightest, for `all`: which disk, and how many bytes go there.
+/// `free`: what is free on each disk.
+pub fn tightest(all: impl Iterator<Item = (u64, u64)>, free: &HashMap<u64, u64>) -> Option<Room> {
+    let mut needed = HashMap::<u64, u64>::new();
+    for (disk, bytes) in all {
+        let sum = needed.entry(disk).or_default();
+        *sum = sum.saturating_add(bytes);
+    }
+    let rooms = needed.iter().filter_map(|(d, n)| Some(Room { needed: *n, free: *free.get(d)? }));
+    rooms.min_by_key(|r| i128::from(r.free) - i128::from(r.needed))
+}
+
+/// Unpacks the sounds of `zip` into a folder of their own in `packs`. `progress` is told how many bytes of
+/// how many are done. The zip file itself isn't touched.
+pub fn unpack(
+    zip: &Path,
+    packs: &Path,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Pack, Error> {
+    let zip = open(zip)?;
+    let total = zip.bytes();
+    let Opened { mut archive, folder: name, wanted, left_out } = zip;
     let folder = packs.join(&name);
     if name.is_empty() || fsx::name_taken(&folder) {
         return Err(Error::ThereAlready(name));
     }
     fsx::make_folder(packs)?;
-    let total = wanted.iter().fold(0u64, |sum, w| sum.saturating_add(w.size));
-    if free_room(packs).is_some_and(|free| total.saturating_add(100_000_000) > free) {
+    if !has_room(packs, total) {
         return Err(Error::NoRoom(total));
     }
 
-    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
     let nr = COUNT.fetch_add(1, Ordering::Relaxed);
     let part = Unfinished(packs.join(format!(".digistiph-{}-{nr}.unpacking", std::process::id())));
     std::fs::create_dir(&part.0)?;
@@ -233,7 +313,59 @@ pub fn unpack(
         }
     }
     fsx::rename_new(&part.0, &folder)?;
-    Ok(Pack { folder, sounds: wanted.len(), left_out: count - wanted.len() })
+    Ok(Pack { folder, sounds: wanted.len(), left_out })
+}
+
+/// What came of unpacking several.
+#[derive(Debug, Default)]
+pub struct Unpacked {
+    pub done: Vec<PathBuf>,
+    /// Those that couldn't be, and why.
+    pub failed: Vec<(PathBuf, Error)>,
+}
+
+/// Unpacks each of `all` (a zip file, and the folder that the pack's own is made in), a few at a time.
+/// `progress` is told about one of them, and how much of all of them is done, 0 to 1.
+pub fn unpack_many(
+    all: &[(PathBuf, PathBuf)],
+    stop: &AtomicBool,
+    progress: &(dyn Fn(&Path, f64) + Sync),
+) -> Unpacked {
+    let bytes = |zip: &Path| std::fs::metadata(zip).map_or(0, |m| m.len()).max(1) as f64;
+    let total: f64 = all.iter().map(|(zip, _)| bytes(zip)).sum();
+    // (Each one's share is its zip file's size; `done`: that of each, in bytes.)
+    let done: Vec<AtomicU64> = all.iter().map(|_| AtomicU64::new(0)).collect();
+    let results = threads::for_all(
+        all,
+        3,
+        || stop.load(Ordering::Relaxed),
+        |nr, (zip, into)| {
+            let size = bytes(zip);
+            let mut tell = |now: u64, of: u64| {
+                done[nr].store((size * now as f64 / of.max(1) as f64) as u64, Ordering::Relaxed);
+                let so_far: u64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
+                progress(zip, (so_far as f64 / total).min(1.0));
+            };
+            tell(0, 1);
+            let result = unpack(zip, into, stop, &mut tell);
+            tell(1, 1);
+            result
+        },
+    );
+    let mut out = Unpacked::default();
+    // (Those that weren't begun when it was stopped are the last.)
+    for ((zip, _), result) in all.iter().zip(results) {
+        let zip = zip.clone();
+        match result {
+            Ok(pack) => {
+                glib::g_debug!("digistiph", "{pack:?}");
+                out.done.push(zip);
+            }
+            Err(Error::Stopped) => {}
+            Err(e) => out.failed.push((zip, e)),
+        }
+    }
+    out
 }
 
 /// The date of a file in a zip, which has no time zone: taken as UTC.
@@ -279,6 +411,45 @@ mod tests {
 
     fn unpack_all(zip: &Path, packs: &Path) -> Result<Pack, Error> {
         unpack(zip, packs, &AtomicBool::new(false), &mut |_, _| {})
+    }
+
+    #[test]
+    fn the_tightest_disk() {
+        const GB: u64 = 1_000_000_000;
+        let free = HashMap::from([(1, 10 * GB), (2, 3 * GB)]);
+        let of = |all: &[(u64, u64)]| tightest(all.iter().copied(), &free);
+        assert_eq!(of(&[(1, 4 * GB), (1, 4 * GB)]), Some(Room { needed: 8 * GB, free: 10 * GB }));
+        assert!(of(&[(1, 4 * GB), (2, GB)]).unwrap().is_enough());
+        assert_eq!(of(&[(1, GB), (2, 3 * GB)]), Some(Room { needed: 3 * GB, free: 3 * GB }));
+        assert!(!of(&[(1, GB), (2, 3 * GB)]).unwrap().is_enough());
+        assert_eq!(of(&[]), None);
+    }
+
+    #[test]
+    fn several_at_once() {
+        let d = TempDir::new("zips-many");
+        let zip = |name: &str| d.path().join(name);
+        for i in 0..5 {
+            make(&zip(&format!("{i}.zip")), &[("a.wav", b"1"), ("b.wav", b"22")]);
+        }
+        std::fs::write(zip("broken.zip"), b"x").unwrap();
+        assert_eq!(look(&zip("0.zip")).unwrap(), Contents { folder: "0".into(), sounds: 2, bytes: 3 });
+        assert!(look(&zip("broken.zip")).is_err());
+        let names = ["0.zip", "broken.zip", "1.zip", "2.zip", "3.zip", "4.zip"];
+        let all: Vec<_> = names.iter().map(|n| (zip(n), d.path().join("Packs"))).collect();
+        let most = std::sync::Mutex::new(0.0f64);
+        let tell = |_: &Path, part: f64| {
+            let mut most = most.lock().unwrap();
+            *most = most.max(part);
+        };
+        let out = unpack_many(&all, &AtomicBool::new(false), &tell);
+        assert_eq!(out.done, [0, 2, 3, 4, 5].map(|i: usize| all[i].0.clone()));
+        assert_eq!(out.failed.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [zip("broken.zip")]);
+        assert!(*most.lock().unwrap() > 0.99);
+        assert_eq!(files(&d.path().join("Packs/4")), ["a.wav", "b.wav"]);
+        // Stopped before it began: nothing is done, and nothing is a fault.
+        let out = unpack_many(&all, &AtomicBool::new(true), &tell);
+        assert!(out.done.is_empty() && out.failed.is_empty());
     }
 
     #[test]

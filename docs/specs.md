@@ -1,8 +1,9 @@
 # How Digistiph is built
 
 Rust 2024. `src/` has three parts: the core, which knows nothing of GTK (`library`, `scanner`, `classify`, `audio`,
-`browse`, `zips`, `export`), the player (`player`), and the window (`window`, `list`, `sidebar`, `panel`, `playbar`,
-`dialogs`). It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there.
+`browse`, `zips`, `export`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
+`filterbar`, `panel`, `playbar`, `dialogs`). The list and the grid share `items` (the model, what is chosen, dragging), and
+the sidebar and the filters share `rows`. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there.
 
 ## Threads
 
@@ -10,6 +11,16 @@ Rust 2024. `src/` has three parts: the core, which knows nothing of GTK (`librar
 - The **writer** makes all changes, one at a time. After each, the window reads the library anew on another thread.
 - The **scanner** watches the folders and has its own connection. It reads new files on several threads.
 - The **player** reads a file on one thread and plays on the sound card's.
+- The **shapes** on the tiles are read on two threads, those asked for last first, and only for tiles on the screen.
+
+Whether the computer's sound is off is heard from `pactl subscribe`. Without `pactl` it counts as on.
+
+## Zip files
+
+A scan also lists the zip files in the folders (table `zips`) and looks into new ones: only their lists of files are
+read. The window asks about those that are new once the folders have been quiet for a moment, so a large copy that is
+still going on isn't asked about bit by bit. Three are unpacked at a time, each into a hidden folder that gets its name
+when it is whole.
 
 Undo: while a change is made, triggers write down the SQL that takes it back.
 
@@ -32,8 +43,11 @@ is gone is forgotten after 30 days, unless it is marked or in a kit or pack.
 
 ## Speed
 
-`cargo test --release speed -- --ignored --nocapture` makes a library of 60 000 sounds and fails if it is slow. On an
-SSD: first scan 1.6 s, scan again 0.2 s, reading the library 0.1 s, search 5 ms, sorting 40 ms.
+`cargo test --release speed -- --ignored --nocapture` makes a library of 180 000 sounds and fails if it is slow. On an
+SSD: first scan 5.4 s, scan again 0.6 s, reading the library 0.4 s, search 21 ms, sorting 150 ms, tiles 30 ms.
+
+With `real_zips` instead of `speed`, and `DIGISTIPH_ZIPS=folder`, it only looks into the zip files in that folder and
+below: 93 with 160 000 sounds take 2.7 s.
 
 `DIGISTIPH_ZIPS=folder cargo test --release real_packs -- --ignored --nocapture` unpacks copies of real packs and lists
 how each sound was sorted.

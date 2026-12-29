@@ -79,6 +79,15 @@ pub fn set_repeats(on: bool) {
     set_flag("repeat", on)
 }
 
+/// Whether the grid shows, not the list.
+pub fn shows_grid() -> bool {
+    flag("grid", false)
+}
+
+pub fn set_shows_grid(on: bool) {
+    set_flag("grid", on)
+}
+
 /// How loud sounds play, 0 to 1.
 pub fn volume() -> f64 {
     let t = read();
@@ -90,6 +99,15 @@ pub fn set_volume(volume: f64) {
     change(|t| {
         t.insert("volume".into(), toml::Value::Float((volume * 100.0).round() / 100.0));
     });
+}
+
+/// Whether Digistiph is silent.
+pub fn is_muted() -> bool {
+    flag("muted", false)
+}
+
+pub fn set_muted(on: bool) {
+    set_flag("muted", on)
 }
 
 /// The folder packs from zip files are unpacked into.

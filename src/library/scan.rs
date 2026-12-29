@@ -12,7 +12,7 @@ use md5::{Digest, Md5};
 use rusqlite::{Connection, params};
 
 use super::{KEEP_MISSING_SECS, Sound, begin, mtime_of, now, text};
-use crate::{audio, classify};
+use crate::{audio, classify, threads, zips};
 
 /// So many new sounds are written at a time: the others that write needn't wait long.
 const BATCH: usize = 1000;
@@ -73,6 +73,8 @@ pub struct ScanReport {
     pub back: usize,
     /// Guessed at again.
     pub guessed: usize,
+    /// Zip files that came, changed or went.
+    pub zips: usize,
 }
 
 impl ScanReport {
@@ -82,14 +84,21 @@ impl ScanReport {
 }
 
 #[derive(Clone, Copy)]
-struct Found {
+pub(super) struct Found {
     size: i64,
     mtime: i64,
     added: i64,
 }
 
-/// The sounds in `dir` and below it, by their paths. Hidden folders and links to folders aren't gone into.
-fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut HashMap<String, Found>) {
+/// The files that a scan is about, by their paths.
+#[derive(Default)]
+pub(super) struct Files {
+    sounds: HashMap<String, Found>,
+    pub(super) zips: HashMap<String, Found>,
+}
+
+/// The sounds and zip files in `dir` and below it. Hidden folders and links to folders aren't gone into.
+pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         if left_out.contains(&dir) {
@@ -104,9 +113,11 @@ fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut HashMap<String, Found
                 }
                 continue;
             }
-            if !audio::is_sound(&path) {
-                continue;
-            }
+            let of_its_sort = match path.as_path() {
+                p if audio::is_sound(p) => &mut out.sounds,
+                p if zips::is_zip(p) => &mut out.zips,
+                _ => continue,
+            };
             let (Some(key), Ok(meta)) = (text(&path), std::fs::metadata(&path)) else { continue };
             if meta.is_file() {
                 let found = Found {
@@ -114,7 +125,7 @@ fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut HashMap<String, Found
                     mtime: mtime_of(&meta),
                     added: super::arrived_of(&meta),
                 };
-                out.insert(key.to_owned(), found);
+                of_its_sort.insert(key.to_owned(), found);
             }
         }
     }
@@ -267,27 +278,18 @@ struct Read {
 
 /// Reads the headers of the files, on several threads.
 fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> {
-    let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
-    let read = |(key, found): &(String, Found)| {
-        // Gone again, or not ours to read: another time.
+    let read = |_, (key, found): &(String, Found)| {
         let path = Path::new(key);
-        let fingerprint = fingerprint(path, found.size)?;
-        let info = audio::info(path).unwrap_or_default();
-        Some(Read { key: key.clone(), found: *found, fingerprint, info })
+        // Gone again, or not ours to read: another time.
+        let fingerprint = fingerprint(path, found.size);
+        let read = fingerprint.map(|fingerprint| {
+            let info = audio::info(path).unwrap_or_default();
+            Read { key: key.clone(), found: *found, fingerprint, info }
+        });
+        done();
+        read
     };
-    std::thread::scope(|s| {
-        let work = || {
-            let mut out = vec![];
-            while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                out.extend(read(file));
-                done();
-            }
-            out
-        };
-        let threads: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
-        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
-    })
+    threads::for_all(&files, 8, || false, read).into_iter().flatten().collect()
 }
 
 /// Brings the library in line with its folders. `progress` is told how many of how many new files have
@@ -300,10 +302,11 @@ pub fn scan(
     let guesser = Guesser::new(conn)?;
     let left_out: HashSet<PathBuf> = left_out(conn)?.into_iter().collect();
     let away: Vec<&PathBuf> = guesser.roots.iter().filter(|r| is_away(r)).collect();
-    let mut found = HashMap::new();
+    let mut files = Files::default();
     for root in guesser.roots.iter().filter(|r| !away.contains(r)) {
-        walk(root, &left_out, &mut found);
+        walk(root, &left_out, &mut files);
     }
+    let Files { sounds: mut found, zips } = files;
 
     let mut known: HashMap<String, Known> = conn
         .prepare("SELECT path, id, size, mtime, missing_since IS NOT NULL FROM sounds")?
@@ -365,7 +368,98 @@ pub fn scan(
         tx.commit()?;
     }
     guess_again(conn, &guesser, r)?;
+    let is_away = |path: &str| away.iter().any(|a| Path::new(path).starts_with(a));
+    look_at_zips(conn, zips, &is_away, r)?;
     forget_old(conn)
+}
+
+/// Keeps the list of zip files up to date. Only one that is new or changed is looked into.
+pub(super) fn look_at_zips(
+    conn: &Connection,
+    found: HashMap<String, Found>,
+    is_away: &dyn Fn(&str) -> bool,
+    r: &mut ScanReport,
+) -> rusqlite::Result<()> {
+    let known: HashMap<String, (i64, i64)> = conn
+        .prepare("SELECT path, size, mtime FROM zips")?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<Result<_, _>>()?;
+    let gone: Vec<&String> = known.keys().filter(|p| !found.contains_key(*p) && !is_away(p)).collect();
+    let new: Vec<(&String, &Found)> =
+        found.iter().filter(|(path, f)| known.get(*path) != Some(&(f.size, f.mtime))).collect();
+    if gone.is_empty() && new.is_empty() {
+        return Ok(());
+    }
+    r.zips += gone.len() + new.len();
+    // (One that can't be read may still be on its way here: it has changed at a later scan then.)
+    let look = |_, (path, _): &(&String, &Found)| zips::look(Path::new(path)).unwrap_or_default();
+    let contents = threads::for_all(&new, 8, || false, look);
+    let tx = begin(conn)?;
+    for path in gone {
+        tx.execute("DELETE FROM zips WHERE path = ?1", [path])?;
+    }
+    for ((path, f), c) in new.into_iter().zip(contents) {
+        tx.execute(
+            "INSERT OR REPLACE INTO zips VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'new')",
+            params![path, f.size, f.mtime, c.folder, c.sounds as i64, c.bytes as i64],
+        )?;
+    }
+    tx.commit()
+}
+
+/// A zip file in the library's folders that isn't unpacked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Zip {
+    pub path: PathBuf,
+    /// The name of the pack, and of the folder it gets beside the zip file.
+    pub name: String,
+    pub sounds: usize,
+    pub bytes: u64,
+    /// The user hasn't been asked about it.
+    pub is_new: bool,
+}
+
+impl Zip {
+    /// The folder that the pack's own folder is made in.
+    pub fn place(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("/"))
+    }
+}
+
+/// The zip files with sounds that are neither unpacked nor unwanted, and whose folder isn't there.
+pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
+    let mut all: Vec<Zip> = conn
+        .prepare("SELECT path, folder, sounds, bytes, state = 'new' FROM zips WHERE state IN ('new', 'later') AND sounds > 0")?
+        .query_map([], |r| {
+            let path = PathBuf::from(r.get::<_, String>(0)?);
+            Ok(Zip { path, name: r.get(1)?, sounds: r.get::<_, i64>(2)? as usize, bytes: r.get::<_, i64>(3)? as u64, is_new: r.get(4)? })
+        })?
+        .collect::<Result<_, _>>()?;
+    all.retain(|z| !crate::fsx::name_taken(&z.place().join(&z.name)));
+    all.sort_by_cached_key(|z| (z.name.to_lowercase(), z.path.clone()));
+    Ok(all)
+}
+
+/// What has become of a zip file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZipState {
+    Later,
+    Done,
+    Unwanted,
+}
+
+/// Remembers what has become of zip files. (One that isn't in the library's folders is none of its business.)
+pub fn settle_zips(conn: &Connection, all: &[(PathBuf, ZipState)]) -> rusqlite::Result<()> {
+    let tx = begin(conn)?;
+    for (zip, state) in all {
+        let state = match state {
+            ZipState::Later => "later",
+            ZipState::Done => "done",
+            ZipState::Unwanted => "no",
+        };
+        tx.execute("UPDATE zips SET state = ?2 WHERE path = ?1", params![text(zip), state])?;
+    }
+    tx.commit()
 }
 
 fn write(

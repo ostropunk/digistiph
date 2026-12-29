@@ -28,12 +28,21 @@ pub fn format(s: &Sound) -> String {
         t!("sound.khz", rate = khz)
     });
     let bits = s.bits.map(|b| t!("sound.bits", bits = b));
-    let channels = s.channels.map(|c| match c {
+    [rate, bits, s.channels.map(channels)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+fn channels(count: u32) -> String {
+    match count {
         1 => t!("sound.mono"),
         2 => t!("sound.stereo"),
         n => t!("sound.channels", count = n),
-    });
-    [rate, bits, channels].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+}
+
+/// "24-bit · stereo", of a sound's `format`.
+fn bits_and_channels(key: &str) -> String {
+    let Some((bits, count)) = key.split_once(' ') else { return key.into() };
+    format!("{} · {}", t!("sound.bits", bits = bits), channels(count.parse().unwrap_or_default()))
 }
 
 pub fn facet(f: Facet) -> String {
@@ -43,12 +52,15 @@ pub fn facet(f: Facet) -> String {
         Facet::Genre => t!("group.genre"),
         Facet::Kind => t!("group.kind"),
         Facet::Tag => t!("group.tag"),
+        Facet::Format => t!("column.format"),
     }
 }
 
 /// `id`: the name of a machine or tag.
 pub fn value(f: Facet, v: &Value, id: impl Fn(i64) -> Option<String>) -> String {
     match (f, v) {
+        (Facet::Format, Value::Text(t)) if t.is_empty() => t!("group.unknown"),
+        (Facet::Format, Value::Text(t)) => bits_and_channels(t),
         (_, Value::Text(t)) if t.is_empty() => t!("group.unsorted"),
         (Facet::Instrument, Value::Text(t)) => instrument(t),
         (Facet::Kind, Value::Text(t)) => kind(t),

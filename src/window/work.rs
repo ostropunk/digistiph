@@ -1,5 +1,6 @@
 //! What takes a while: folders and zip files into the library, and exports. All of it off the window's thread.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,17 +11,47 @@ use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::dialogs::{self, FolderAct};
+use crate::library::ZipState;
 use crate::scanner::Command;
 use crate::{export, fsx, library, settings, ui, zips};
 
 /// How far something has come: what it is about, and how much is done, 0 to 1.
 type Progress = (String, f64);
 
+/// The disks that packs are to be unpacked on.
+#[derive(Default)]
+struct Disks {
+    /// By the zip file.
+    of: HashMap<PathBuf, u64>,
+    free: HashMap<u64, u64>,
+}
+
+impl Disks {
+    fn of(zips: &[library::Zip]) -> Disks {
+        use std::os::unix::fs::MetadataExt;
+        let mut disks = Disks::default();
+        for z in zips {
+            let Ok(disk) = z.place().metadata().map(|m| m.dev()) else { continue };
+            disks.of.insert(z.path.clone(), disk);
+            if let std::collections::hash_map::Entry::Vacant(e) = disks.free.entry(disk)
+                && let Some(free) = zips::free_room(z.place())
+            {
+                e.insert(free);
+            }
+        }
+        disks
+    }
+
+    fn room(&self, zips: &[&library::Zip]) -> Option<zips::Room> {
+        zips::tightest(zips.iter().filter_map(|z| Some((*self.of.get(&z.path)?, z.bytes))), &self.free)
+    }
+}
+
 impl Window {
     /// Runs `work` on another thread, with the bar showing how far it has come. One at a time.
     async fn work<T: Send + 'static>(
         self: &This,
-        work: impl FnOnce(&AtomicBool, &dyn Fn(Progress)) -> T + Send + 'static,
+        work: impl FnOnce(&AtomicBool, &(dyn Fn(Progress) + Sync)) -> T + Send + 'static,
     ) -> Option<T> {
         if self.is_working.replace(true) {
             return None;
@@ -121,42 +152,91 @@ impl Window {
                 return;
             }
             let Some(packs) = w.packs_folder().await else { return };
-            w.unpack(zips, packs).await;
+            let known = library::roots(&w.conn).is_ok_and(|all| all.iter().any(|r| packs.starts_with(r)));
+            let all = zips.into_iter().map(|zip| (zip, packs.clone())).collect();
+            let count = w.unpack(all).await;
+            if count > 0 && !known {
+                w.scanner.send(Command::AddRoot(packs));
+            }
         });
     }
 
-    async fn unpack(self: &This, all: Vec<PathBuf>, packs: PathBuf) {
-        let into = packs.clone();
-        let work = move |stop: &AtomicBool, tell: &dyn Fn((String, f64))| {
-            let (count, mut done, mut failed) = (all.len() as f64, 0usize, Vec::<String>::new());
-            for (i, zip) in all.iter().enumerate() {
-                let name = fsx::name_of(zip);
-                let text = t!("zip.unpacking", name = name);
-                let mut progress = |now: u64, of: u64| {
-                    tell((text.clone(), (i as f64 + now as f64 / of.max(1) as f64) / count));
-                };
-                progress(0, 1);
-                match zips::unpack(zip, &into, stop, &mut progress) {
-                    Ok(pack) => {
-                        gtk::glib::g_debug!("digistiph", "{pack:?}");
-                        done += 1;
-                    }
-                    Err(zips::Error::Stopped) => break,
-                    Err(e) => failed.push(t!("error.file", name = name, error = e)),
-                }
-            }
-            (done, failed)
+    /// Tells of packs in zip files in the library's folders, and asks about those that are new.
+    pub(super) fn tell_of_zips(self: &This) {
+        let (count, has_new) = {
+            let zips = &self.data.borrow().zips;
+            (zips.len(), zips.iter().any(|z| z.is_new))
         };
-        let Some((done, failed)) = self.work(work).await else { return };
-        if done > 0 {
-            let is_in = |roots: Vec<PathBuf>| roots.iter().any(|r| packs.starts_with(r));
-            let is_known = library::roots(&self.conn).is_ok_and(is_in);
-            self.scanner.send(if is_known { Command::Scan } else { Command::AddRoot(packs) });
-            self.tell(&tn!("zip.done", done));
+        let is_busy = self.is_working.get() || self.is_asking.get();
+        self.zip_banner.set_title(&tn!("zip.waiting", count));
+        self.zip_banner.set_revealed(count > 0 && !is_busy);
+        // (While files keep coming, or the user is in the middle of something, it can wait.)
+        if has_new && !is_busy && self.is_quiet.get() && self.window.visible_dialog().is_none() {
+            self.ask_about_zips();
         }
-        if !failed.is_empty() {
-            dialogs::tell_all(&self.window, &t!("zip.done_heading"), &failed);
+    }
+
+    /// Asks which of the packs in zip files are to be unpacked, and does it.
+    pub(super) fn ask_about_zips(self: &This) {
+        let zips = self.data.borrow().zips.clone();
+        if zips.is_empty() || self.is_working.get() || self.is_asking.replace(true) {
+            return;
         }
+        self.zip_banner.set_revealed(false);
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            // (A disk may be asleep, or on the network.)
+            let places = zips.clone();
+            let disks = gio::spawn_blocking(move || Disks::of(&places)).await.unwrap_or_default();
+            let wanted = dialogs::unpack(&w.window, &zips, move |on| disks.room(on)).await;
+            let state = |z: &library::Zip| match &wanted {
+                None => ZipState::Later,
+                // (Until it is unpacked.)
+                Some(wanted) if wanted.contains(&z.path) => ZipState::Later,
+                Some(_) => ZipState::Unwanted,
+            };
+            w.settle_zips(zips.iter().map(|z| (z.path.clone(), state(z))).collect()).await;
+            let all: Vec<(PathBuf, PathBuf)> = zips
+                .iter()
+                .filter(|z| wanted.as_ref().is_some_and(|w| w.contains(&z.path)))
+                .map(|z| (z.path.clone(), z.place().to_path_buf()))
+                .collect();
+            if !all.is_empty() {
+                w.unpack(all).await;
+            }
+            w.is_asking.set(false);
+            w.reload();
+        });
+    }
+
+    async fn settle_zips(self: &This, all: Vec<(PathBuf, ZipState)>) {
+        if let Err(e) = self.writer.run(move |c| library::settle_zips(c, &all)).await {
+            self.tell(&t!("error.library", error = e));
+        }
+    }
+
+    /// Unpacks zip files, each into a folder in the one beside it here. Gives how many could be.
+    async fn unpack(self: &This, all: Vec<(PathBuf, PathBuf)>) -> usize {
+        self.zip_banner.set_revealed(false);
+        let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
+            let progress =
+                |zip: &Path, part: f64| tell((t!("zip.unpacking", name = fsx::name_of(zip)), part));
+            zips::unpack_many(&all, stop, &progress)
+        };
+        let Some(out) = self.work(work).await else { return 0 };
+        let count = out.done.len();
+        if count > 0 {
+            self.settle_zips(out.done.into_iter().map(|zip| (zip, ZipState::Done)).collect()).await;
+            self.scanner.send(Command::Scan);
+            self.tell(&tn!("zip.done", count));
+        }
+        if !out.failed.is_empty() {
+            let line =
+                |(zip, e): &(PathBuf, zips::Error)| t!("error.file", name = fsx::name_of(zip), error = e);
+            let lines: Vec<String> = out.failed.iter().map(line).collect();
+            dialogs::tell_all(&self.window, &t!("zip.done_heading"), &lines);
+        }
+        count
     }
 
     pub(super) fn export(self: &This) {
@@ -174,7 +254,7 @@ impl Window {
             settings::set_export_folder(&into);
             settings::set_export_channels(channels);
             let name = open.name.clone();
-            let work = move |stop: &AtomicBool, tell: &dyn Fn((String, f64))| {
+            let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
                 let text = t!("export.working", name = name);
                 let mut progress =
                     |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
@@ -199,7 +279,7 @@ impl Window {
             let (weak, folder) = (Rc::downgrade(self), done.folder.clone());
             toast.connect_button_clicked(move |_| {
                 if let Some(w) = weak.upgrade() {
-                    w.open_exported(&folder);
+                    w.launch_folder(&folder);
                 }
             });
             self.show_toast(toast);
@@ -211,7 +291,7 @@ impl Window {
         }
     }
 
-    fn open_exported(&self, folder: &Path) {
+    pub(super) fn launch_folder(&self, folder: &Path) {
         gtk::FileLauncher::new(Some(&gio::File::for_path(folder))).launch(
             Some(&self.window),
             gio::Cancellable::NONE,

@@ -20,6 +20,8 @@ pub enum Command {
 
 pub enum Event {
     Busy(bool),
+    /// A scan is done. False: the folders kept changing until it had to be made, so more is to come.
+    Settled(bool),
     /// So many of so many new sounds have been read.
     Progress(usize, usize),
     Changed,
@@ -264,6 +266,7 @@ impl Scanner {
                         }
                         None => {
                             pending = false;
+                            let is_quiet = waiting_since.is_none_or(|t| t.elapsed() < LONGEST_SETTLE);
                             away = rewatch(&conn, &away);
                             let _ = etx.send_blocking(Event::Busy(true));
                             let t = std::time::Instant::now();
@@ -273,6 +276,7 @@ impl Scanner {
                             };
                             let result = library::scan(&conn, &progress, &mut r);
                             gtk::glib::g_debug!("digistiph", "scan in {} ms: {r:?}", t.elapsed().as_millis());
+                            let _ = etx.send_blocking(Event::Settled(is_quiet));
                             // Also after a scan that failed: some of it may be in the library.
                             if r.has_changes() {
                                 let _ = etx.send_blocking(Event::Changed);

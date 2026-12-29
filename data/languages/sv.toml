@@ -60,9 +60,19 @@ bits = "{bits} bitar"
 khz = "{rate} kHz"
 
 [zip]
+there_already = "det finns redan en mapp som heter ”{name}”"
+look = "Packa upp…"
+waiting = { one = "{count} paket i en zip-fil är inte uppackat", other = "{count} paket i zip-filer är inte uppackade" }
+ask_title = { one = "Packa upp ett nytt paket?", other = "Packa upp {count} nya paket?" }
+ask_body = "Dina mappar har paket i zip-filer. Vart och ett packas upp i en mapp bredvid sin zip-fil, som förblir som den är. Digistiph frågar inte igen om dem du tar bort bocken för."
+room = "Behöver {need} av {free} ledigt"
+too_little_room = "Inte plats nog: behöver {need}, men bara {free} är ledigt"
+all = "Alla"
+later = "Senare"
+none = "Packa inte upp något"
+unpack = { one = "Packa upp {count} paket", other = "Packa upp {count} paket" }
 unreadable = "zip-filen går inte att läsa: {error}"
 no_sounds = "det finns inga ljud i den"
-there_already = "”{name}” finns redan i din paketmapp"
 no_room = "det finns inte plats på disken: det behövs {need}"
 stopped = "stoppat"
 choose = "Välj zip-filer med paket"
@@ -75,6 +85,14 @@ done = { one = "{count} paket har lagts till", other = "{count} paket har lagts 
 done_heading = "Alla paket lades inte till"
 
 [player]
+mute = "Stäng av ljudet"
+unmute = "Slå på ljudet"
+unmute_system = "Datorns ljud är av: slå på det"
+add = "Lägg till"
+add_to = "i {name}"
+add_to_this = "Lägg till ljudet i ”{name}”"
+add_to_any = "i kit eller paket"
+add_to_which = "Lägg till ljudet i ett kit eller paket"
 none = "inget ljudkort hittades"
 no_card = "Kan inte spela upp ljud: {error}"
 play = "Spela"
@@ -110,6 +128,9 @@ one_shot = "One-Shot"
 loop = "Loop"
 texture = "Texture"
 
+[filter]
+any = "Alla"
+
 [group]
 instrument = "Instrument"
 machine = "Maskin"
@@ -119,6 +140,7 @@ tag = "Taggar"
 unsorted = "Osorterat"
 no_machine = "Ingen maskin"
 no_tag = "Inga taggar"
+unknown = "Okänt"
 
 [count]
 sounds = { one = "{count} ljud", other = "{count} ljud" }
@@ -141,22 +163,29 @@ folder = "Mapp"
 added = "Tillagt"
 
 [window]
+library = "Bibliotek"
+grid = "Mappar och paket som rutor"
 search = "Sök bland namn och mappar"
 add = "Lägg till"
 undo = "Ångra"
 sidebar = "Sidofält"
-only_folder = "Bara i ”{name}”"
 show_all = "Visa alla"
 empty_title = "Inga ljud än"
 empty_body = "Lägg till mappen med dina ljud, eller paket i zip-filer. Dina filer förblir som de är."
 nothing_title = "Inga ljud passar"
-nothing_body = "Sök efter något annat, eller välj mindre i sidofältet."
+nothing_body = "Sök efter något annat, eller ta bort filter."
 scanning = "Går igenom mapparna"
 reading = "Läser nya ljud: {done} av {total}"
 undone = "Ångrat: {what}"
 play_failed = "Kunde inte spela ”{name}”: {error}"
 
 [menu]
+open = "Öppna"
+kit_of_this = "Gör ett kit av mappen"
+open_this = "Visa bland filerna"
+leave_this_out = "Utelämna"
+rename = "Byt namn…"
+delete = "Ta bort…"
 add_folder = "Lägg till mapp…"
 add_zips = "Lägg till paket från zip…"
 new_kit = "Nytt kit…"
@@ -269,6 +298,9 @@ stopped = { one = "Stoppat efter {count} ljud", other = "Stoppat efter {count} l
 comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till Digitakt II"
 
 [keys]
+mute = "Ljud på eller av"
+grid = "Rutor eller lista"
+folder_up = "Upp till mappen runt den här"
 next_sound = "Nästa eller föregående ljud"
 play_or_stop = "Spela eller stoppa"
 repeat = "Upprepa"

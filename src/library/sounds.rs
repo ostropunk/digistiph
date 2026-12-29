@@ -19,6 +19,8 @@ pub struct Sound {
     pub rate: Option<u32>,
     pub channels: Option<u32>,
     pub bits: Option<u32>,
+    /// Its bits and channels as one text, to filter by: "24 2". "": the file doesn't say.
+    pub format: Arc<str>,
     /// What it is, by the user or guessed; "": unsorted.
     pub instrument: Arc<str>,
     pub genre: Arc<str>,
@@ -83,6 +85,8 @@ pub fn sounds(conn: &Connection) -> rusqlite::Result<Vec<Arc<Sound>>> {
         let path = PathBuf::from(r.get::<_, String>(1)?);
         let name = crate::fsx::stem_of(&path);
         let folder = shared.get(&shown_folder(&path, &roots));
+        let (channels, bits): (Option<u32>, Option<u32>) = (r.get(4)?, r.get(5)?);
+        let format = channels.zip(bits).map(|(c, b)| format!("{b} {c}")).unwrap_or_default();
         let search = format!("{name}\n{folder}").to_lowercase();
         out.push(Arc::new(Sound {
             id,
@@ -90,8 +94,9 @@ pub fn sounds(conn: &Connection) -> rusqlite::Result<Vec<Arc<Sound>>> {
             folder,
             seconds: r.get(2)?,
             rate: r.get(3)?,
-            channels: r.get(4)?,
-            bits: r.get(5)?,
+            channels,
+            bits,
+            format: shared.get(&format),
             instrument: shared.get(r.get_ref(6)?.as_str()?),
             genre: shared.get(r.get_ref(7)?.as_str()?),
             kind: shared.get(r.get_ref(8)?.as_str()?),

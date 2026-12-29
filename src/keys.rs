@@ -45,6 +45,7 @@ pub const KEYS: &[Key] = &[
     listed(LISTENING, "keys.play_or_stop", "space"),
     key(LISTENING, "keys.repeat", "win.repeat", &["<Ctrl>r"], "<Ctrl>r"),
     key(LISTENING, "keys.play_at_once", "win.play-at-once", &["<Ctrl>p"], "<Ctrl>p"),
+    key(LISTENING, "keys.mute", "win.mute", &["<Ctrl><Shift>m"], "<Ctrl><Shift>m"),
 
     key(SORTING, "keys.search", "win.search", &["<Ctrl>f"], "<Ctrl>f"),
     key(SORTING, "keys.show_all", "win.show-all", &["<Ctrl><Shift>f"], "<Ctrl><Shift>f"),
@@ -52,6 +53,8 @@ pub const KEYS: &[Key] = &[
     key(SORTING, "keys.favourite", "win.favourite", &["<Ctrl>d"], "<Ctrl>d"),
     key(SORTING, "keys.new_machine", "win.new-machine", &["<Ctrl>m"], "<Ctrl>m"),
     key(SORTING, "keys.undo", "win.undo", &["<Ctrl>z"], "<Ctrl>z"),
+    key(SORTING, "keys.grid", "win.grid", &["<Ctrl>g"], "<Ctrl>g"),
+    listed(SORTING, "keys.folder_up", "BackSpace"),
     listed(SORTING, "keys.choose_more", "<Shift>Down <Ctrl>a"),
 
     key(KITS, "keys.new_kit", "win.new-kit", &["<Ctrl>n"], "<Ctrl>n"),

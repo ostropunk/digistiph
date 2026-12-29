@@ -1,6 +1,7 @@
 //! Kits and packs. A kit has 16 slots, as the Digitakt II has tracks; a pack any number of sounds in
 //! order. Both only point to sounds: no file is touched.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -93,6 +94,21 @@ pub fn rename_collection(conn: &Connection, id: i64, name: &str) -> rusqlite::Re
 pub fn delete_collection(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM collections WHERE id = ?1", [id])?;
     Ok(())
+}
+
+/// The first sounds of each, up to four, by its number.
+pub fn collection_previews(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<PathBuf>>> {
+    let mut out: HashMap<i64, Vec<PathBuf>> = HashMap::new();
+    let mut st = conn.prepare(
+        "SELECT collection, path FROM
+         (SELECT collection, sound, position, row_number() OVER (PARTITION BY collection ORDER BY position) AS nr FROM items)
+         JOIN sounds ON sounds.id = sound WHERE nr <= 4 ORDER BY collection, position",
+    )?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        out.entry(r.get(0)?).or_default().push(PathBuf::from(r.get::<_, String>(1)?));
+    }
+    Ok(out)
 }
 
 pub fn items(conn: &Connection, collection: i64) -> rusqlite::Result<Vec<Item>> {

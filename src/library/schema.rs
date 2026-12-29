@@ -73,11 +73,26 @@ const SCHEMA: &str = "
     CREATE INDEX sound_machines_machine ON sound_machines(machine);
 ";
 
+/// The zip files in the library's folders. `folder`: the name that the pack's own folder gets. `sounds` and
+/// `bytes`: what unpacking it gives; 0 for one without sounds, or that can't be read. `state`: `new`,
+/// `later` (the user has been asked), `done` (unpacked), or `no` (the user doesn't want it).
+const ZIPS: &str = "
+    CREATE TABLE zips (
+        path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        folder TEXT NOT NULL,
+        sounds INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('new', 'later', 'done', 'no'))
+    ) WITHOUT ROWID;
+";
+
 /// The version of the tables that this Digistiph works with.
 pub(super) const VERSION: i64 = STEPS.len() as i64;
 
 /// What brings the tables from each version to the next, from none on.
-const STEPS: &[&str] = &[SCHEMA];
+const STEPS: &[&str] = &[SCHEMA, ZIPS];
 
 /// Which Digistiph a library file is from.
 pub(super) enum Age {
@@ -94,7 +109,7 @@ fn version(conn: &Connection) -> rusqlite::Result<i64> {
 
 pub(super) fn age(conn: &Connection) -> rusqlite::Result<Age> {
     Ok(match version(conn)? {
-        ..1 => Age::New,
+        ..=0 => Age::New,
         VERSION => Age::Current,
         v if v < VERSION => Age::Old,
         _ => Age::FromNewerDigistiph,

@@ -7,8 +7,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
+use crate::items::Dragged;
 use crate::library::{Collection, Item, Kind, SLOTS};
-use crate::list::Dragged;
 use crate::{fsx, keys, ui};
 
 /// What the user does in the panel, for the window to carry out.

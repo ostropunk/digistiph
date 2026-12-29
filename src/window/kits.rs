@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use gtk::glib;
+use gtk::prelude::*;
+use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::library::{self, Collection, Item, Kind, SLOTS};
@@ -32,7 +33,7 @@ impl Window {
         self.panel.items.borrow_mut().clear();
         self.panel_split.set_show_sidebar(false);
         self.show();
-        self.list.focus();
+        self.items().focus();
     }
 
     /// Shows the open one as it has been read.
@@ -55,7 +56,8 @@ impl Window {
         }
     }
 
-    pub(super) fn new_collection(self: &This, kind: Kind) {
+    /// Asks for the name of a new one, with these sounds in it.
+    pub(super) fn new_collection(self: &This, kind: Kind, sounds: Vec<i64>) {
         let (heading, name) = match kind {
             Kind::Kit => (t!("kit.new_kit"), t!("kit.kit")),
             Kind::Pack => (t!("kit.new_pack"), t!("kit.pack")),
@@ -65,7 +67,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let name = dialogs::ask_name(&window, &heading, &name, &t!("kit.create")).await;
             let (Some(name), Some(w)) = (name, weak.upgrade()) else { return };
-            w.make_collection(name, kind, vec![]);
+            w.make_collection(name, kind, sounds);
         });
     }
 
@@ -86,7 +88,7 @@ impl Window {
     }
 
     pub(super) fn kit_from_folder(self: &This) {
-        let Some(folder) = self.chosen_folder() else { return };
+        let Some(folder) = self.meant_folder() else { return };
         let mut sounds: Vec<_> =
             self.data.borrow().sounds.iter().filter(|s| s.path.parent() == Some(&folder)).cloned().collect();
         browse::sort(&mut sounds, browse::SortBy::Name, false);
@@ -100,7 +102,7 @@ impl Window {
     }
 
     pub(super) fn rename_open(self: &This) {
-        let Some(open) = self.panel.open.borrow().clone() else { return };
+        let Some(open) = self.meant_collection() else { return };
         let (weak, window) = (Rc::downgrade(self), self.window.clone());
         glib::spawn_future_local(async move {
             let heading = t!("kit.rename_title", name = open.name);
@@ -116,7 +118,7 @@ impl Window {
     }
 
     pub(super) fn delete_open(self: &This) {
-        let Some(open) = self.panel.open.borrow().clone() else { return };
+        let Some(open) = self.meant_collection() else { return };
         let (weak, window) = (Rc::downgrade(self), self.window.clone());
         glib::spawn_future_local(async move {
             let heading = t!("kit.delete_title", name = open.name);
@@ -143,6 +145,57 @@ impl Window {
         if !ids.is_empty() {
             self.add_sounds(ids, self.panel.place().unwrap_or(1));
         }
+    }
+
+    /// The sounds that the button by the player adds: those that are chosen if they are several, else the one in
+    /// the player.
+    pub(super) fn heard(&self) -> Vec<i64> {
+        let chosen = self.chosen_ids();
+        if chosen.len() > 1 {
+            return chosen;
+        }
+        let Some(path) = self.bar.current() else { return vec![] };
+        self.data.borrow().sounds.iter().filter(|s| s.path == path).map(|s| s.id).collect()
+    }
+
+    /// Adds what is heard to the open kit or pack, or asks for one.
+    pub(super) fn add_heard(self: &This) {
+        if self.panel.open_id().is_some() {
+            let heard = self.heard();
+            if !heard.is_empty() {
+                self.add_sounds(heard, self.panel.place().unwrap_or(1));
+            }
+            return;
+        }
+        let menu = gio::Menu::new();
+        let there = gio::Menu::new();
+        for c in &self.data.borrow().collections {
+            let item = gio::MenuItem::new(Some(&c.name), None);
+            item.set_action_and_target_value(Some("win.heard-to"), Some(&c.id.to_variant()));
+            there.append_item(&item);
+        }
+        menu.append_section(None, &there);
+        menu.append_section(
+            None,
+            &ui::menu(&[
+                (t!("menu.new_kit"), "win.heard-to-new-kit"),
+                (t!("menu.new_pack"), "win.heard-to-new-pack"),
+            ]),
+        );
+        let button = &self.bar.add;
+        self.pop_up(&menu, button.upcast_ref(), 0.0, 0.0, None);
+    }
+
+    /// Adds sounds to a kit or pack that isn't open, and opens it.
+    pub(super) fn add_to(self: &This, id: i64, sounds: Vec<i64>) {
+        self.open.set(Some(id));
+        let write = move |c: &rusqlite::Connection| library::add_items(c, id, &sounds, 1);
+        self.change(t!("done.added"), write, move |w, (count, _)| {
+            let is_kit = w.data.borrow().collections.iter().any(|c| c.id == id && c.kind == Kind::Kit);
+            if count == 0 {
+                w.tell(&if is_kit { t!("kit.full") } else { t!("kit.there_already") });
+            }
+        });
     }
 
     /// Adds sounds to what is open, in a kit from slot `from` on, where there is room.

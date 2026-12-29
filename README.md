@@ -3,6 +3,8 @@
 Digistiph finds, sorts and plays samples on Linux, and builds kits and packs for the Elektron Digitakt II.
 
 - **Listen:** choose a sound with the arrow keys, and it plays at once.
+- **Browse:** a list, or tiles of folders, kits and packs, with filters for both.
+- **Unpack:** packs in zip files that come into your folders, if you say yes.
 - **Sort:** by instrument, genre, type of sound, and by machine: the drum machines and synths you name yourself.
 - **Build:** put sounds in a kit's 16 slots, or in a pack of any size.
 - **Export:** a new folder of WAV files with 16 bits and 48 kHz, ready to send to the Digitakt II.

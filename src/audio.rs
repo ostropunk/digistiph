@@ -282,17 +282,36 @@ pub fn wav_16(sound: &Samples) -> Vec<u8> {
     out
 }
 
-/// The sound's lowest and highest value in each of `columns` equal parts, for drawing it.
-pub fn outline(sound: &Samples, columns: usize) -> Vec<(f32, f32)> {
-    let frames = sound.frames();
-    (0..columns.min(frames))
-        .map(|i| {
-            let n = columns.min(frames);
-            let (from, to) = (i * frames / n, ((i + 1) * frames / n).max(i * frames / n + 1));
-            let part = &sound.data[from * sound.channels..to * sound.channels];
-            part.iter().fold((0.0f32, 0.0f32), |(lo, hi), s| (lo.min(*s), hi.max(*s)))
-        })
-        .collect()
+/// The lowest and highest value in each part of a channel, for drawing it.
+pub type Outline = Vec<(f32, f32)>;
+
+/// The outline of each channel, in `columns` equal parts.
+pub fn outlines(sound: &Samples, columns: usize) -> Vec<Outline> {
+    let (frames, channels) = (sound.frames(), sound.channels);
+    let n = columns.min(frames);
+    let mut all = vec![Vec::with_capacity(n); channels];
+    let mut part = vec![(0.0f32, 0.0f32); channels];
+    for i in 0..n {
+        let (from, to) = (i * frames / n, ((i + 1) * frames / n).max(i * frames / n + 1));
+        part.fill((0.0, 0.0));
+        for frame in sound.data[from * channels..to * channels].chunks_exact(channels) {
+            for ((lo, hi), s) in part.iter_mut().zip(frame) {
+                (*lo, *hi) = (lo.min(*s), hi.max(*s));
+            }
+        }
+        all.iter_mut().zip(&part).for_each(|(outline, p)| outline.push(*p));
+    }
+    all
+}
+
+/// `outline` in fewer parts, `count`.
+pub fn narrowed(outline: &[(f32, f32)], count: usize) -> impl Iterator<Item = (f32, f32)> {
+    let len = outline.len();
+    (0..if len == 0 { 0 } else { count }).map(move |i| {
+        let (from, to) = (i * len / count, (i + 1) * len / count);
+        let part = &outline[from..to.max(from + 1).min(len)];
+        part.iter().fold((0.0, 0.0), |(l, h), (a, b)| (a.max(-1.0).min(l), b.min(1.0).max(h)))
+    })
 }
 
 #[cfg(test)]
@@ -423,8 +442,22 @@ pub mod tests {
 
     #[test]
     fn the_outline_has_the_peaks() {
-        let s = Samples { rate: 4, channels: 1, data: vec![0.1, -0.2, 0.9, 0.0], bits: None, is_cut: false };
-        assert_eq!(outline(&s, 2), [(-0.2, 0.1), (0.0, 0.9)]);
-        assert_eq!(outline(&s, 100).len(), 4);
+        let of = |channels, data: &[f32]| Samples {
+            rate: 4,
+            channels,
+            data: data.to_vec(),
+            bits: None,
+            is_cut: false,
+        };
+        let mono = of(1, &[0.1, -0.2, 0.9, 0.0]);
+        assert_eq!(outlines(&mono, 2), [[(-0.2, 0.1), (0.0, 0.9)]]);
+        assert_eq!(outlines(&mono, 100)[0].len(), 4);
+        // Each channel has its own.
+        let stereo = of(2, &[0.1, -0.5, 0.2, 0.0, 0.0, 0.7, -0.3, 0.0]);
+        assert_eq!(outlines(&stereo, 2), [[(0.0, 0.2), (-0.3, 0.0)], [(-0.5, 0.0), (0.0, 0.7)]]);
+        let all: Vec<_> = narrowed(&outlines(&stereo, 2)[1], 1).collect();
+        assert_eq!(all, [(-0.5, 0.7)]);
+        assert_eq!(narrowed(&[(0.0, 1.0)], 3).count(), 3);
+        assert_eq!(narrowed(&[], 3).count(), 0);
     }
 }

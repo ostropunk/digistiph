@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use crate::audio::{self, Channels, Samples};
+use crate::audio::{self, Channels, Outline, Samples};
 use crate::fsx::lock;
 
 /// How long a sound takes to fade out when it is stopped.
@@ -33,7 +33,10 @@ struct Mixer {
     /// Those fading out.
     old: Vec<Voice>,
     repeats: bool,
+    /// How loud it is to be, and is: that changes over a moment, without a click.
     volume: f32,
+    loud: f32,
+    is_muted: bool,
 }
 
 impl Mixer {
@@ -55,7 +58,7 @@ impl Mixer {
     fn fill(&mut self, out: &mut [f32], rate: f32) {
         out.fill(0.0);
         let fade = 1.0 / (FADE_SECS * rate).max(1.0);
-        let (volume, repeats) = (self.volume, self.repeats);
+        let repeats = self.repeats;
         let mut mix = |v: &mut Voice| -> bool {
             for frame in out.chunks_exact_mut(2) {
                 if v.at * 2 + 1 >= v.data.len() {
@@ -70,8 +73,8 @@ impl Mixer {
                         return false;
                     }
                 }
-                frame[0] += v.data[v.at * 2] * v.gain * volume;
-                frame[1] += v.data[v.at * 2 + 1] * v.gain * volume;
+                frame[0] += v.data[v.at * 2] * v.gain;
+                frame[1] += v.data[v.at * 2 + 1] * v.gain;
                 v.at += 1;
             }
             true
@@ -79,6 +82,11 @@ impl Mixer {
         self.old.retain_mut(&mut mix);
         if self.now.as_mut().is_some_and(|v| !mix(v)) {
             self.now = None;
+        }
+        let volume = if self.is_muted { 0.0 } else { self.volume };
+        for frame in out.chunks_exact_mut(2) {
+            self.loud += (volume - self.loud).clamp(-fade, fade);
+            frame.iter_mut().for_each(|s| *s *= self.loud);
         }
     }
 }
@@ -89,7 +97,8 @@ pub enum Event {
     /// A file has been read: how it looks, and how long it is. It plays if that was asked for.
     Ready {
         path: PathBuf,
-        outline: Vec<(f32, f32)>,
+        /// Of each channel.
+        outlines: Vec<Outline>,
         seconds: f64,
         is_cut: bool,
     },
@@ -165,19 +174,20 @@ fn load(
     path: &Path,
     rate: Option<u32>,
     is_wanted: &dyn Fn() -> bool,
-) -> Result<(Option<Vec<f32>>, Vec<(f32, f32)>, f64, bool), audio::Error> {
+) -> Result<(Option<Vec<f32>>, Vec<Outline>, f64, bool), audio::Error> {
     let sound: Samples = audio::read_while(path, audio::LONGEST_SECS, is_wanted)?;
-    let (outline, seconds, is_cut) = (audio::outline(&sound, COLUMNS), sound.seconds(), sound.is_cut);
+    let (outlines, seconds, is_cut) = (audio::outlines(&sound, COLUMNS), sound.seconds(), sound.is_cut);
     let data = match rate.filter(|_| is_wanted()) {
         Some(rate) => Some(audio::at_rate(audio::with_channels(sound, Channels::Stereo), rate)?.data),
         None => None,
     };
-    Ok((data, outline, seconds, is_cut))
+    Ok((data, outlines, seconds, is_cut))
 }
 
 impl Player {
-    pub fn start(volume: f64, repeats: bool) -> (Player, async_channel::Receiver<Event>) {
-        let mixer = Arc::new(Mutex::new(Mixer { volume: loudness(volume), repeats, ..Default::default() }));
+    pub fn start(volume: f64, is_muted: bool, repeats: bool) -> (Player, async_channel::Receiver<Event>) {
+        let mixer =
+            Arc::new(Mutex::new(Mixer { volume: loudness(volume), is_muted, repeats, ..Default::default() }));
         let latest = Arc::new(AtomicU64::new(0));
         let (jobs, todo) = mpsc::channel::<Job>();
         let (tell, events) = async_channel::unbounded();
@@ -207,11 +217,11 @@ impl Player {
                         &|| !is_old(),
                     ) {
                         _ if is_old() => continue,
-                        Ok((data, outline, seconds, is_cut)) => {
+                        Ok((data, outlines, seconds, is_cut)) => {
                             if let Some(data) = data {
                                 lock(&m).start(Arc::new(data), job.from.unwrap_or_default());
                             }
-                            Event::Ready { path, outline, seconds, is_cut }
+                            Event::Ready { path, outlines, seconds, is_cut }
                         }
                         Err(e) => {
                             lock(&m).stop();
@@ -265,6 +275,10 @@ impl Player {
         lock(&self.mixer).repeats = on;
     }
 
+    pub fn set_muted(&self, on: bool) {
+        lock(&self.mixer).is_muted = on;
+    }
+
     pub fn set_volume(&self, volume: f64) {
         lock(&self.mixer).volume = loudness(volume);
     }
@@ -280,7 +294,7 @@ mod tests {
     use super::*;
 
     fn mixer(frames: usize, repeats: bool) -> Mixer {
-        let mut m = Mixer { volume: 1.0, repeats, ..Default::default() };
+        let mut m = Mixer { volume: 1.0, loud: 1.0, repeats, ..Default::default() };
         m.start(Arc::new(vec![1.0; frames * 2]), 0.0);
         m
     }
@@ -315,6 +329,21 @@ mod tests {
         assert!(out[0] > 0.98 && out[958] == 0.0, "{} {}", out[0], out[958]);
         assert!(out.chunks(2).collect::<Vec<_>>().windows(2).all(|w| (w[0][0] - w[1][0]).abs() < 0.02));
         assert!(m.old.is_empty() && m.now.is_none());
+    }
+
+    /// What is muted goes on, unheard, and neither end of it clicks.
+    #[test]
+    fn it_can_be_muted() {
+        let mut m = mixer(48000, false);
+        let mut out = vec![0.0; 960];
+        let smooth = |out: &[f32]| out.windows(3).all(|w| (w[0] - w[2]).abs() < 0.02);
+        m.is_muted = true;
+        m.fill(&mut out, 48000.0);
+        assert!(out[0] > 0.98 && out[958] == 0.0 && smooth(&out));
+        m.is_muted = false;
+        m.fill(&mut out, 48000.0);
+        assert!(out[0] < 0.02 && out[958] == 1.0 && smooth(&out));
+        assert_eq!(m.now.as_ref().unwrap().at, 960);
     }
 
     #[test]

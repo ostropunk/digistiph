@@ -10,8 +10,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::audio::Channels;
-use crate::library::{self, Group, MachinePlace, Named, Sound};
-use crate::{classify, names, ui};
+use crate::library::{self, Group, MachinePlace, Named, Sound, Zip};
+use crate::zips::Room;
+use crate::{classify, format, names, ui};
 
 /// A dialog's page of rows under a header with Cancel and `button`.
 fn page(title: &str, button: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
@@ -535,6 +536,153 @@ pub async fn choose_folder(
         dialog.set_initial_folder(Some(&gio::File::for_path(from)));
     }
     dialog.select_folder_future(Some(window)).await.ok()?.path()
+}
+
+/// Asks which packs in zip files to unpack: their zip files, or `None` for later. `room`: that on the disk
+/// for some of them.
+pub async fn unpack(
+    parent: &impl IsA<gtk::Widget>,
+    zips: &[Zip],
+    room: impl Fn(&[&Zip]) -> Option<Room> + 'static,
+) -> Option<HashSet<PathBuf>> {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .valign(gtk::Align::Start)
+        .build();
+    let check = || gtk::CheckButton::builder().active(true).valign(gtk::Align::Center).build();
+    let row = |title: &str, about: &str, check: &gtk::CheckButton| {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(title))
+            .subtitle(glib::markup_escape_text(about))
+            .activatable_widget(check)
+            .build();
+        row.add_prefix(check);
+        list.append(&row);
+    };
+    let all = check();
+    if zips.len() > 1 {
+        row(&t!("zip.all"), "", &all);
+    }
+    let checks: Rc<Vec<(gtk::CheckButton, Zip)>> = Rc::new(
+        zips.iter()
+            .map(|z| {
+                let check = check();
+                let about = format!("{} · {}", tn!("count.sounds", z.sounds), format::file_size(z.bytes));
+                row(&z.name, &about, &check);
+                (check, z.clone())
+            })
+            .collect(),
+    );
+    let text =
+        |classes: &[&str]| gtk::Label::builder().wrap(true).xalign(0.0).css_classes(classes.to_vec()).build();
+    let (body, needs) = (text(&[]), text(&["heading"]));
+    body.set_text(&t!("zip.ask_body"));
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(6)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    content.append(&body);
+    content.append(&needs);
+    content.append(&list);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&content)
+        .build();
+    let view = adw::ToolbarView::builder().content(&scroll).build();
+    let title = tn!("zip.ask_title", zips.len());
+    view.add_top_bar(&ui::dialog_header(&title));
+    let (later, go) = (
+        gtk::Button::with_label(&t!("zip.later")),
+        gtk::Button::builder().css_classes(["suggested-action"]).build(),
+    );
+    let buttons = gtk::Box::builder()
+        .spacing(12)
+        .homogeneous(true)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    for b in [&later, &go] {
+        b.set_hexpand(true);
+        buttons.append(b);
+    }
+    view.add_bottom_bar(&buttons);
+    view.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
+    let dialog = adw::Dialog::builder().title(&title).content_width(480).child(&view).build();
+    dialog.set_default_widget(Some(&go));
+
+    // What the text and the button say follows the ticks.
+    let is_setting = Rc::new(Cell::new(false));
+    let update: Rc<dyn Fn()> = {
+        let (checks, all, go) = (checks.clone(), all.clone(), go.clone());
+        let is_setting = is_setting.clone();
+        Rc::new(move || {
+            if is_setting.get() {
+                return;
+            }
+            let on: Vec<&Zip> = checks.iter().filter(|(c, _)| c.is_active()).map(|(_, z)| z).collect();
+            is_setting.set(true);
+            all.set_active(on.len() == checks.len());
+            all.set_inconsistent(!on.is_empty() && on.len() < checks.len());
+            is_setting.set(false);
+            let room = room(&on);
+            let is_enough = room.is_none_or(|r| r.is_enough());
+            needs.set_visible(room.is_some());
+            if let Some(r) = room {
+                let (need, free) = (format::file_size(r.needed), format::file_size(r.free));
+                needs.set_text(&if is_enough {
+                    t!("zip.room", need = need, free = free)
+                } else {
+                    t!("zip.too_little_room", need = need, free = free)
+                });
+            }
+            go.set_sensitive(is_enough);
+            go.set_label(&if on.is_empty() { t!("zip.none") } else { tn!("zip.unpack", on.len()) });
+        })
+    };
+    update();
+    for (check, _) in checks.iter() {
+        let update = update.clone();
+        check.connect_toggled(move |_| update());
+    }
+    let (others, setting) = (checks.clone(), is_setting);
+    all.connect_toggled(move |all| {
+        if setting.replace(true) {
+            return;
+        }
+        for (check, _) in others.iter() {
+            check.set_active(all.is_active());
+        }
+        setting.set(false);
+        update();
+    });
+
+    let (tell, told) = async_channel::bounded(1);
+    let (answer, d) = (tell.clone(), dialog.downgrade());
+    go.connect_clicked(move |_| {
+        let on = checks.iter().filter(|(c, _)| c.is_active()).map(|(_, z)| z.path.clone()).collect();
+        let _ = answer.try_send(Some(on));
+        if let Some(d) = d.upgrade() {
+            d.close();
+        }
+    });
+    let d = dialog.downgrade();
+    later.connect_clicked(move |_| {
+        if let Some(d) = d.upgrade() {
+            d.close();
+        }
+    });
+    // (Escape is for later too; an answer that was given stays the first.)
+    dialog.connect_closed(move |_| drop(tell.try_send(None)));
+    dialog.present(Some(parent));
+    told.recv().await.ok().flatten()
 }
 
 /// Tells of several things that went wrong, one on each line.

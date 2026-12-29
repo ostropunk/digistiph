@@ -321,6 +321,57 @@ fn kits_have_16_slots_and_packs_an_order() {
     assert!(rename_collection(c, pack, "PACK").unwrap() && !rename_collection(c, pack, "Kit").unwrap());
 }
 
+fn put_zip(path: &Path, files: &[&str]) {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for name in files {
+        z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(&wav_16(&tone(48000, 1, 0.1, 50.0))).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+/// Zip files dropped into a library folder are asked about once: until they are unpacked, or not wanted.
+#[test]
+fn zips_in_the_folders() {
+    let s = Setup::new("lib-zips");
+    let at = |name: &str| s.root().join(name);
+    std::fs::create_dir(at("New")).unwrap();
+    put_zip(&at("New/one.zip"), &["Pack One/Kick.wav", "Pack One/Snare.wav"]);
+    put_zip(&at("two.ZIP"), &["Kick.wav"]);
+    put_zip(&at("text.zip"), &["read me.txt"]);
+    std::fs::write(at("half.zip"), b"PK, and the rest is on its way").unwrap();
+    let names = || waiting_zips(&s.conn).unwrap().iter().map(|z| z.name.clone()).collect::<Vec<_>>();
+    assert_eq!(s.scan().zips, 4);
+    assert_eq!(names(), ["Pack One", "two"]);
+    let one = waiting_zips(&s.conn).unwrap()[0].clone();
+    assert_eq!((one.sounds, one.place(), one.is_new), (2, &*at("New"), true));
+    assert_eq!(s.scan(), ScanReport::default());
+    // The rest has come.
+    put_zip(&at("half.zip"), &["Tom.wav"]);
+    assert_eq!(s.scan().zips, 1);
+    assert_eq!(names(), ["half", "Pack One", "two"]);
+    // Unpacked, by us or by another program: no longer waiting, also once the folder is gone.
+    crate::zips::unpack(&one.path, one.place(), &Default::default(), &mut |_, _| {}).unwrap();
+    std::fs::create_dir(at("two")).unwrap();
+    assert_eq!(names(), ["half"]);
+    // Asked about, and put off: it still waits, but isn't new.
+    let settle = |all: &[(PathBuf, ZipState)]| settle_zips(&s.conn, all).unwrap();
+    settle(&[(at("half.zip"), ZipState::Later)]);
+    assert!(waiting_zips(&s.conn).unwrap().iter().all(|z| !z.is_new && z.name == "half"));
+    settle(&[(one.path, ZipState::Done), (at("half.zip"), ZipState::Unwanted)]);
+    assert!(names().is_empty());
+    assert_eq!(s.scan().added, 2);
+    std::fs::remove_dir_all(at("New/Pack One")).unwrap();
+    s.scan();
+    assert!(names().is_empty());
+    // Another file with the name is another pack, and one that is gone is forgotten.
+    put_zip(&at("half.zip"), &["Tom.wav", "Tom 2.wav"]);
+    std::fs::remove_file(at("text.zip")).unwrap();
+    assert_eq!(s.scan().zips, 2);
+    assert_eq!(names(), ["half"]);
+}
+
 /// Everything in the tables that the user changes.
 fn dump(conn: &Connection) -> Vec<String> {
     let tables = "sounds tags sound_tags machines machine_words sound_machines collections items";
@@ -401,10 +452,12 @@ fn every_change_can_be_taken_back() {
 #[test]
 #[ignore = "takes a while"]
 fn speed() {
+    // (Some hundred packs.)
+    const COUNT: usize = 180_000;
     let s = Setup::new("lib-speed");
     let bytes = wav_16(&tone(48000, 1, 0.3, 50.0));
     let names = ["BD 909", "CH 909", "SD 808", "Synth Bass", "Pad", "Loop 120bpm"];
-    for i in 0..60_000 {
+    for i in 0..COUNT {
         let dir = s.root().join(format!("Pack {}/{}", i / 1000, i / 100));
         if i % 100 == 0 {
             std::fs::create_dir_all(&dir).unwrap();
@@ -419,7 +472,7 @@ fn speed() {
         println!("{what}: {} ms", t.elapsed().as_millis());
         t.elapsed()
     };
-    time("first scan", &mut || assert_eq!(s.scan().added, 60_000));
+    time("first scan", &mut || assert_eq!(s.scan().added, COUNT));
     let rescan = time("scan again", &mut || drop(s.scan()));
     save_machine(&s.conn, None, "909", &["909".into()], &[], &[]).unwrap();
     time("scan with a new machine", &mut || drop(s.scan()));
@@ -432,9 +485,12 @@ fn speed() {
         let mut all = crate::browse::show(&all, &Default::default()).sounds;
         crate::browse::sort(&mut all, crate::browse::SortBy::Name, false);
     });
+    let tiles = time("tiles", &mut || {
+        assert_eq!(crate::browse::in_folder(&all, None, &[s.root().to_path_buf()]).0.len(), COUNT / 1000)
+    });
     assert!(!shown.is_empty());
     let ms = |n| Duration::from_millis(n);
-    assert!(rescan < ms(2000) && load < ms(600) && search < ms(50) && sort < ms(200));
+    assert!(rescan < ms(2000) && load < ms(900) && search < ms(50) && sort < ms(400) && tiles < ms(50));
 }
 
 #[test]
@@ -448,6 +504,23 @@ fn the_file_is_the_users_only_as_far_as_paths_go() {
     s.scan();
     assert_eq!(s.names(), ["ok"]);
     assert!(is_away(Path::new("/nowhere")));
+}
+
+/// `DIGISTIPH_ZIPS=… cargo test --release real_zips -- --ignored --nocapture`: only looks into the zip files in
+/// that folder and below.
+#[test]
+#[ignore = "needs packs"]
+fn real_zips() {
+    let s = Setup::new("lib-zips-real");
+    let zips = PathBuf::from(std::env::var_os("DIGISTIPH_ZIPS").expect("DIGISTIPH_ZIPS"));
+    let mut files = scan::Files::default();
+    scan::walk(&zips, &Default::default(), &mut files);
+    let (t, mut r) = (Instant::now(), ScanReport::default());
+    scan::look_at_zips(&s.conn, files.zips, &|_| false, &mut r).unwrap();
+    println!("{} zip files in {} ms", r.zips, t.elapsed().as_millis());
+    let all = waiting_zips(&s.conn).unwrap();
+    let (sounds, bytes) = all.iter().fold((0, 0), |(n, b), z| (n + z.sounds, b + z.bytes));
+    println!("{} packs, {sounds} sounds, {}", all.len(), crate::format::file_size(bytes));
 }
 
 /// `DIGISTIPH_ZIPS=… cargo test --release real_packs -- --ignored --nocapture`: unpacks the zip files in that

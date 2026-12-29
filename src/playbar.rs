@@ -1,4 +1,4 @@
-//! The bar at the bottom: play and stop, the sound's shape, how loud.
+//! The bar at the bottom: play and stop, the sound's shape, how loud, and the button that adds it to a kit.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
+use crate::audio::{Outline, narrowed};
 use crate::player::{Event, Player};
+use crate::system_sound::SystemSound;
 use crate::{format, fsx, settings, ui};
 
 pub struct PlayBar {
@@ -17,7 +19,15 @@ pub struct PlayBar {
     wave: gtk::DrawingArea,
     name: gtk::Label,
     time: gtk::Label,
-    outline: RefCell<Vec<(f32, f32)>>,
+    /// Of each channel.
+    outlines: RefCell<Vec<Outline>>,
+    mute: gtk::Button,
+    volume: gtk::Scale,
+    system: Rc<SystemSound>,
+    /// Silent by the user's wish.
+    is_muted: Cell<bool>,
+    pub add: gtk::Button,
+    add_to: gtk::Label,
     /// The sound the bar is about.
     current: RefCell<Option<PathBuf>>,
     /// It was asked for, and plays or will as soon as it has been read.
@@ -30,7 +40,7 @@ pub struct PlayBar {
 
 impl PlayBar {
     pub fn new() -> Rc<PlayBar> {
-        let (player, events) = Player::start(settings::volume(), settings::repeats());
+        let (player, events) = Player::start(settings::volume(), settings::is_muted(), settings::repeats());
         let play = gtk::Button::builder()
             .icon_name("media-playback-start-symbolic")
             .sensitive(false)
@@ -47,7 +57,7 @@ impl PlayBar {
         ui::set_label(&repeat, &t!("player.repeat"));
         let wave = gtk::DrawingArea::builder()
             .hexpand(true)
-            .height_request(56)
+            .height_request(68)
             .tooltip_text(t!("player.wave"))
             .accessible_role(gtk::AccessibleRole::Img)
             .build();
@@ -83,30 +93,81 @@ impl PlayBar {
             widget.append(w);
         }
         widget.append(&middle);
-        widget.append(&gtk::Image::from_icon_name("audio-volume-high-symbolic"));
-        widget.append(&volume);
+        let mute = gtk::Button::builder()
+            .action_name("win.mute")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let loud = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        loud.append(&mute);
+        loud.append(&volume);
+        widget.append(&loud);
 
-        let bar = Rc::new(PlayBar {
-            widget,
-            player,
-            play,
-            wave,
-            name,
-            time,
-            outline: RefCell::default(),
-            current: RefCell::default(),
-            is_playing: Cell::new(false),
-            is_ticking: Cell::new(false),
-            is_waiting: Cell::new(false),
-            on_error: RefCell::default(),
+        let add_to = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(14)
+            .css_classes(["caption"])
+            .build();
+        let line = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
+        line.append(&gtk::Image::from_icon_name("list-add-symbolic"));
+        line.append(&gtk::Label::builder().label(t!("player.add")).css_classes(["title-4"]).build());
+        let words = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::Center)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+        words.append(&line);
+        words.append(&add_to);
+        let add = gtk::Button::builder()
+            .child(&words)
+            .action_name("win.add-heard")
+            .width_request(130)
+            .height_request(64)
+            .valign(gtk::Align::Center)
+            .css_classes(["suggested-action"])
+            .build();
+        widget.append(&add);
+
+        let bar = Rc::new_cyclic(|weak: &std::rc::Weak<PlayBar>| {
+            let weak = weak.clone();
+            let system = SystemSound::new(move || {
+                if let Some(b) = weak.upgrade() {
+                    b.show_loudness();
+                }
+            });
+            PlayBar {
+                widget,
+                player,
+                play,
+                wave,
+                name,
+                time,
+                outlines: RefCell::default(),
+                mute,
+                volume,
+                system,
+                is_muted: Cell::new(settings::is_muted()),
+                add,
+                add_to,
+                current: RefCell::default(),
+                is_playing: Cell::new(false),
+                is_ticking: Cell::new(false),
+                is_waiting: Cell::new(false),
+                on_error: RefCell::default(),
+            }
         });
+        bar.show_loudness();
         let weak = Rc::downgrade(&bar);
         // Written once the slider rests, not at each step of it.
         let rest = ui::Rest::default();
-        volume.connect_value_changed(move |v| {
+        bar.volume.connect_value_changed(move |v| {
             let Some(b) = weak.upgrade() else { return };
             let value = v.value();
             b.player.set_volume(value);
+            // Who turns it up wants to hear it.
+            b.set_muted(false);
             rest.after(500, move || settings::set_volume(value));
         });
         let weak = Rc::downgrade(&bar);
@@ -146,8 +207,8 @@ impl PlayBar {
     fn hear(self: &Rc<Self>, event: Event) {
         let is_current = |p: &Path| self.current.borrow().as_deref() == Some(p);
         match event {
-            Event::Ready { path, outline, seconds, is_cut } if is_current(&path) => {
-                self.outline.replace(outline);
+            Event::Ready { path, outlines, seconds, is_cut } if is_current(&path) => {
+                self.outlines.replace(outlines);
                 let mut time = format::length(seconds);
                 if is_cut {
                     time = format!("{time} ({})", t!("player.cut"));
@@ -169,6 +230,73 @@ impl PlayBar {
             }
             _ => {}
         }
+    }
+
+    fn set_muted(&self, on: bool) {
+        if self.is_muted.replace(on) != on {
+            self.player.set_muted(on);
+            settings::set_muted(on);
+        }
+        self.show_loudness();
+    }
+
+    /// A click on the loudspeaker: silences Digistiph, or makes it heard again, also if it was the computer's
+    /// sound that was off.
+    pub fn mute_or_not(&self) {
+        if self.system.is_muted() {
+            self.system.unmute();
+            self.set_muted(false);
+        } else {
+            self.set_muted(!self.is_muted.get());
+        }
+    }
+
+    /// What makes room in a narrow window: the slider goes, the loudspeaker beside it stays.
+    pub fn set_up_narrow(&self, narrow: &adw::Breakpoint) {
+        narrow.add_setter(&self.volume, "visible", Some(&false.to_value()));
+        narrow.add_setter(&self.add, "width-request", Some(&(-1).to_value()));
+    }
+
+    /// Shows how loud it is, and whether anything can be heard at all.
+    fn show_loudness(&self) {
+        let is_silent = self.is_muted.get() || self.system.is_muted();
+        let icon = match self.volume.value() {
+            _ if is_silent => "audio-volume-muted-symbolic",
+            v if v < 0.34 => "audio-volume-low-symbolic",
+            v if v < 0.67 => "audio-volume-medium-symbolic",
+            _ => "audio-volume-high-symbolic",
+        };
+        self.mute.set_icon_name(icon);
+        let label = if self.system.is_muted() {
+            t!("player.unmute_system")
+        } else if self.is_muted.get() {
+            t!("player.unmute")
+        } else {
+            t!("player.mute")
+        };
+        ui::set_label(&self.mute, &label);
+        // (The icon stands out, and the slider steps back.)
+        if is_silent {
+            self.mute.add_css_class("digistiph-on");
+        } else {
+            self.mute.remove_css_class("digistiph-on");
+        }
+        self.volume.set_opacity(if is_silent { 0.4 } else { 1.0 });
+    }
+
+    /// The sound that the bar is about.
+    pub fn current(&self) -> Option<PathBuf> {
+        self.current.borrow().clone()
+    }
+
+    /// Says where the button adds sounds: to the open kit or pack, if any.
+    pub fn show_add(&self, open: Option<&str>) {
+        let (short, long) = match open {
+            Some(name) => (t!("player.add_to", name = name), t!("player.add_to_this", name = name)),
+            None => (t!("player.add_to_any"), t!("player.add_to_which")),
+        };
+        self.add_to.set_text(&short);
+        ui::set_label(&self.add, &long);
     }
 
     fn fail(&self, text: String) {
@@ -209,7 +337,7 @@ impl PlayBar {
 
     fn set_current(&self, path: &Path) {
         if self.current.borrow().as_deref() != Some(path) {
-            self.outline.borrow_mut().clear();
+            self.outlines.borrow_mut().clear();
             self.time.set_text("");
         }
         self.current.replace(Some(path.to_path_buf()));
@@ -262,27 +390,30 @@ impl PlayBar {
     }
 
     fn draw(&self, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64) {
-        let outline = self.outline.borrow();
+        let outlines = self.outlines.borrow();
         let colour = area.color();
         let position = self.player.position().filter(|_| self.is_playing.get());
         let set = |alpha: f64| {
             let c = |v: f32| f64::from(v);
             cr.set_source_rgba(c(colour.red()), c(colour.green()), c(colour.blue()), alpha);
         };
-        set(0.25);
-        cr.rectangle(0.0, h / 2.0 - 0.5, w, 1.0);
-        let _ = cr.fill();
-        let columns = w as usize;
-        for x in 0..columns.min(if outline.is_empty() { 0 } else { columns }) {
-            let (from, to) = (x * outline.len() / columns, (x + 1) * outline.len() / columns);
-            let part = &outline[from..to.max(from + 1).min(outline.len())];
-            let (lo, hi) = part.iter().fold((0.0f32, 0.0f32), |(l, m), (a, b)| (l.min(*a), m.max(*b)));
-            let (top, bottom) =
-                ((1.0 - f64::from(hi.min(1.0))) * h / 2.0, (1.0 - f64::from(lo.max(-1.0))) * h / 2.0);
-            // What has been played is drawn fully, the rest fainter.
-            set(if position.is_none_or(|p| x as f64 <= p * w) { 0.85 } else { 0.4 });
-            cr.rectangle(x as f64, top, 1.0, (bottom - top).max(1.0));
+        // One below the other: left and right, of a sound in stereo.
+        let lanes = outlines.len().max(1);
+        let gap = if lanes > 1 { 3.0 } else { 0.0 };
+        let lane = (h + gap) / lanes as f64 - gap;
+        for nr in 0..lanes {
+            let middle = nr as f64 * (lane + gap) + lane / 2.0;
+            set(0.25);
+            cr.rectangle(0.0, middle - 0.5, w, 1.0);
             let _ = cr.fill();
+            let outline = outlines.get(nr).map_or(&[][..], |o| &o[..]);
+            for (x, (lo, hi)) in narrowed(outline, w as usize).enumerate() {
+                let (x, up, down) = (x as f64, f64::from(hi) * lane / 2.0, f64::from(-lo) * lane / 2.0);
+                // What has been played is drawn fully, the rest fainter.
+                set(if position.is_none_or(|p| x <= p * w) { 0.85 } else { 0.4 });
+                cr.rectangle(x, middle - up, 1.0, (up + down).max(1.0));
+                let _ = cr.fill();
+            }
         }
         if let Some(p) = position {
             set(1.0);

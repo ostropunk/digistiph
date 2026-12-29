@@ -1,14 +1,15 @@
 //! Which sounds show, how many there are of each sort, and in what order. All in memory.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::classify;
 use crate::library::{Named, Sound};
 
-/// The groups in the sidebar.
+/// The groups that sounds are filtered by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Facet {
     Instrument,
@@ -16,10 +17,12 @@ pub enum Facet {
     Genre,
     Kind,
     Tag,
+    Format,
 }
 
 impl Facet {
-    pub const ALL: [Facet; 5] = [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag];
+    pub const ALL: [Facet; 6] =
+        [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag, Facet::Format];
 }
 
 /// A row in one of them. (`Text("")`: unsorted; `None`: from no machine, or without a tag.)
@@ -37,18 +40,43 @@ impl Value {
     }
 }
 
-/// What is chosen. All of it goes together: a 909, and a hi-hat, and a favourite.
+/// What is chosen. The groups go together, and in a group any of what is chosen will do: a 909, and a kick or
+/// a snare, and a favourite.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     pub text: String,
     pub favourites: bool,
     pub folder: Option<PathBuf>,
-    pub chosen: HashMap<Facet, Value>,
+    pub chosen: HashMap<Facet, HashSet<Value>>,
 }
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
         *self == Filter::default()
+    }
+
+    pub fn is_on(&self, facet: Facet, v: &Value) -> bool {
+        self.chosen.get(&facet).is_some_and(|all| all.contains(v))
+    }
+
+    /// Chooses one more of a group, or takes it off.
+    pub fn toggle(&mut self, facet: Facet, v: Value) {
+        let all = self.chosen.entry(facet).or_default();
+        if !all.remove(&v) {
+            all.insert(v);
+        }
+        if all.is_empty() {
+            self.chosen.remove(&facet);
+        }
+    }
+
+    /// Chooses only this one of a group, or none if it is so already.
+    pub fn only(&mut self, facet: Facet, v: Value) {
+        let is_so = self.chosen.get(&facet).is_some_and(|all| all.len() == 1 && all.contains(&v));
+        self.chosen.remove(&facet);
+        if !is_so {
+            self.chosen.insert(facet, HashSet::from([v]));
+        }
     }
 }
 
@@ -60,6 +88,7 @@ fn values(s: &Sound, facet: Facet) -> Vec<Value> {
         Facet::Instrument => vec![Value::Text(s.instrument.clone())],
         Facet::Genre => vec![Value::Text(s.genre.clone())],
         Facet::Kind => vec![Value::Text(s.kind.clone())],
+        Facet::Format => vec![Value::Text(s.format.clone())],
         Facet::Machine => ids(&s.machines),
         Facet::Tag => ids(&s.tags),
     }
@@ -70,27 +99,29 @@ fn values(s: &Sound, facet: Facet) -> Vec<Value> {
 pub fn rows(
     facet: Facet,
     counts: &HashMap<Value, usize>,
-    chosen: Option<&Value>,
+    chosen: Option<&HashSet<Value>>,
     named: &[Named],
 ) -> Vec<Value> {
+    let is_chosen = |v: &Value| chosen.is_some_and(|all| all.contains(v));
     let fixed = |list: &[&str]| list.iter().map(|k| Value::Text((*k).into())).collect();
     let mut rows: Vec<Value> = match facet {
         Facet::Instrument => fixed(classify::INSTRUMENTS),
         Facet::Kind => fixed(classify::KINDS),
         Facet::Machine | Facet::Tag => named.iter().map(|n| Value::Id(n.id)).collect(),
-        Facet::Genre => {
+        Facet::Genre | Facet::Format => {
             let is_other = |v: &&Value| !counts.contains_key(v);
-            let mut all: Vec<Value> = counts.keys().chain(chosen.filter(is_other)).cloned().collect();
+            let mut all: Vec<Value> =
+                counts.keys().chain(chosen.into_iter().flatten().filter(is_other)).cloned().collect();
             all.retain(|v| !v.is_none());
             all.sort_by_cached_key(|v| if let Value::Text(t) = v { name_key(t) } else { String::new() });
             all
         }
     };
-    rows.retain(|v| counts.contains_key(v) || chosen == Some(v) || facet == Facet::Machine);
+    rows.retain(|v| counts.contains_key(v) || is_chosen(v) || facet == Facet::Machine);
     // Where nothing is sorted there is nothing to choose between.
     let none =
         if matches!(facet, Facet::Machine | Facet::Tag) { Value::None } else { Value::Text("".into()) };
-    if chosen == Some(&none) || (!rows.is_empty() && counts.contains_key(&none)) {
+    if is_chosen(&none) || (!rows.is_empty() && counts.contains_key(&none)) {
         rows.push(none);
     }
     rows
@@ -113,7 +144,11 @@ pub fn show(all: &[Arc<Sound>], filter: &Filter) -> Shown {
         if !fits {
             continue;
         }
-        let mut missed = filter.chosen.iter().filter(|(f, v)| !values(s, **f).contains(v)).map(|(f, _)| *f);
+        let mut missed = filter
+            .chosen
+            .iter()
+            .filter(|(f, any)| !values(s, **f).iter().any(|v| any.contains(v)))
+            .map(|(f, _)| *f);
         let (first, second) = (missed.next(), missed.next());
         if first.is_none() {
             shown.sounds.push(s.clone());
@@ -129,6 +164,90 @@ pub fn show(all: &[Arc<Sound>], filter: &Filter) -> Shown {
         }
     }
     shown
+}
+
+/// A folder in the grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub name: String,
+    /// How many of the sounds that show are in it and below.
+    pub count: usize,
+    /// Four of these, from all over the folder.
+    pub previews: Vec<PathBuf>,
+}
+
+/// Up to four of `paths`, as far apart as they get.
+pub fn previews<'a>(paths: impl ExactSizeIterator<Item = &'a Path> + Clone) -> Vec<PathBuf> {
+    let count = paths.len();
+    (0..count.min(4))
+        .filter_map(|i| paths.clone().nth(i * count / count.min(4)))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// What the grid shows of a folder: the folders in it with any of `sounds`, by name, and the sounds that are
+/// in the folder itself. `None`: the library, which begins with its folders, or with what is in the only one.
+pub fn in_folder(
+    sounds: &[Arc<Sound>],
+    folder: Option<&Path>,
+    roots: &[PathBuf],
+) -> (Vec<Folder>, Vec<Arc<Sound>>) {
+    let folder = folder.or(if let [only] = roots { Some(only) } else { None });
+    let mut folders: Vec<(PathBuf, Vec<&Arc<Sound>>)> = vec![];
+    let mut own = vec![];
+    enum At {
+        Here,
+        Below(usize),
+        Elsewhere,
+    }
+    let mut find = |parent: &Path| {
+        let child = match folder {
+            Some(f) if f == parent => return At::Here,
+            Some(f) => parent.strip_prefix(f).ok().and_then(|b| Some(f.join(b.components().next()?))),
+            None => roots.iter().find(|r| parent.starts_with(r)).cloned(),
+        };
+        let Some(child) = child else { return At::Elsewhere };
+        At::Below(folders.iter().position(|(p, _)| *p == child).unwrap_or_else(|| {
+            folders.push((child, vec![]));
+            folders.len() - 1
+        }))
+    };
+    // Where the sounds of each folder go. (By its text: comparing paths part by part takes longer.)
+    let mut places = HashMap::<&OsStr, At>::new();
+    let mut below = vec![];
+    for s in sounds {
+        let Some(parent) = s.path.parent() else { continue };
+        match places.entry(parent.as_os_str()).or_insert_with(|| find(parent)) {
+            At::Here => own.push(s.clone()),
+            At::Below(at) => below.push((*at, s)),
+            At::Elsewhere => {}
+        }
+    }
+    for (at, s) in below {
+        folders[at].1.push(s);
+    }
+    let make = |(path, sounds): (PathBuf, Vec<&Arc<Sound>>)| Folder {
+        name: crate::fsx::name_of(&path),
+        path,
+        count: sounds.len(),
+        previews: previews(sounds.iter().map(|s| s.path.as_path())),
+    };
+    let mut folders: Vec<Folder> = folders.into_iter().map(make).collect();
+    folders.sort_by_cached_key(|f| (name_key(&f.name), f.path.clone()));
+    (folders, own)
+}
+
+/// The folders from the library's own to `folder`, itself the last.
+pub fn way_to(folder: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let root = roots.iter().filter(|r| folder.starts_with(r)).min_by_key(|r| r.components().count());
+    let mut way: Vec<PathBuf> = folder
+        .ancestors()
+        .take_while(|a| root.is_some_and(|r| a.starts_with(r)))
+        .map(Path::to_path_buf)
+        .collect();
+    way.reverse();
+    way
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -218,6 +337,7 @@ mod tests {
             rate: None,
             channels: None,
             bits: None,
+            format: "".into(),
             instrument: instrument.into(),
             genre: genre.into(),
             kind: "".into(),
@@ -248,7 +368,8 @@ mod tests {
         let sort = |t: &str| Value::Text(t.into());
         let named = |id| Named { id, name: String::new() };
         let of = |f, chosen: Option<&Value>, named: &[Named]| {
-            rows(f, counts.get(&f).unwrap_or(&HashMap::new()), chosen, named)
+            let chosen = chosen.map(|v| HashSet::from([v.clone()]));
+            rows(f, counts.get(&f).unwrap_or(&HashMap::new()), chosen.as_ref(), named)
         };
         // In their own order, the unsorted ones last.
         assert_eq!(of(Facet::Instrument, None, &[]), [sort("kick"), sort("hihat"), sort("")]);
@@ -266,14 +387,58 @@ mod tests {
     }
 
     #[test]
+    fn folders_of_the_grid() {
+        let at = |id, path: &str| {
+            Arc::new(Sound {
+                path: path.into(),
+                ..(*sound(id, crate::fsx::stem_of(Path::new(path)).as_str(), "", "", &[])).clone()
+            })
+        };
+        let all = vec![
+            at(1, "/s/A/x/1.wav"),
+            at(2, "/s/A/2.wav"),
+            at(3, "/s/B 10/3.wav"),
+            at(4, "/s/B 2/4.wav"),
+            at(5, "/s/5.wav"),
+        ];
+        let roots = vec![PathBuf::from("/s")];
+        let show = |folder: Option<&str>, roots: &[PathBuf]| {
+            let (folders, own) = in_folder(&all, folder.map(Path::new), roots);
+            (folders.iter().map(|f| (f.name.clone(), f.count)).collect::<Vec<_>>(), ids(&own))
+        };
+        let folders =
+            |all: &[(&str, usize)]| all.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>();
+        assert_eq!(show(None, &roots), (folders(&[("A", 2), ("B 2", 1), ("B 10", 1)]), vec![5]));
+        assert_eq!(show(Some("/s/A"), &roots), (folders(&[("x", 1)]), vec![2]));
+        assert_eq!(show(None, &["/s/A".into(), "/s/B 2".into()]).0, folders(&[("A", 2), ("B 2", 1)]));
+        assert_eq!(way_to(Path::new("/s/A/x"), &roots), ["/s", "/s/A", "/s/A/x"].map(PathBuf::from));
+        let nine: Vec<PathBuf> = (0..9).map(|i| i.to_string().into()).collect();
+        assert_eq!(previews(nine.iter().map(PathBuf::as_path)), ["0", "2", "4", "6"].map(PathBuf::from));
+        assert_eq!(previews(nine[..1].iter().map(PathBuf::as_path)), [PathBuf::from("0")]);
+    }
+
+    #[test]
+    fn several_of_a_group() {
+        let (all, mut f) = (some(), Filter::default());
+        let kick = Value::Text("kick".into());
+        f.toggle(Facet::Instrument, kick.clone());
+        f.toggle(Facet::Instrument, Value::Text("hihat".into()));
+        assert_eq!(ids(&show(&all, &f).sounds), [1, 2, 3]);
+        f.only(Facet::Instrument, kick.clone());
+        assert_eq!(ids(&show(&all, &f).sounds), [1, 2]);
+        f.only(Facet::Instrument, kick);
+        assert!(f.is_empty());
+    }
+
+    #[test]
     fn choices_go_together_and_are_counted() {
         let all = some();
         let shown = |f: &Filter| ids(&show(&all, f).sounds);
         let mut f = Filter::default();
         assert_eq!(shown(&f), [1, 2, 3, 4]);
-        f.chosen.insert(Facet::Machine, Value::Id(909));
+        f.only(Facet::Machine, Value::Id(909));
         assert_eq!(shown(&f), [1, 2, 3]);
-        f.chosen.insert(Facet::Instrument, Value::Text("kick".into()));
+        f.only(Facet::Instrument, Value::Text("kick".into()));
         assert_eq!(shown(&f), [1, 2]);
         let counts = show(&all, &f).counts;
         // The group's own choice doesn't hide what else could be chosen there.
@@ -283,10 +448,13 @@ mod tests {
         assert!(!counts[&Facet::Instrument].contains_key(&Value::Text("".into())));
         f.text = "HOUSE ki".into();
         assert_eq!(shown(&f), [2]);
-        let unsorted =
-            Filter { chosen: [(Facet::Instrument, Value::Text("".into()))].into(), ..Default::default() };
+        let unsorted = Filter {
+            chosen: [(Facet::Instrument, HashSet::from([Value::Text("".into())]))].into(),
+            ..Default::default()
+        };
         assert_eq!(shown(&unsorted), [4]);
-        let no_machine = Filter { chosen: [(Facet::Machine, Value::None)].into(), ..Default::default() };
+        let no_machine =
+            Filter { chosen: [(Facet::Machine, HashSet::from([Value::None]))].into(), ..Default::default() };
         assert_eq!(shown(&no_machine), [4]);
         assert_eq!(shown(&Filter { favourites: true, ..Default::default() }), [2]);
         assert_eq!(shown(&Filter { folder: Some("/s/Techno".into()), ..Default::default() }), [1, 3]);
