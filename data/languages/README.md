@@ -33,23 +33,30 @@ punctuation your language uses. Then either:
   it: it reads, has only keys English has, fills the same `{name}`s, and has the number forms its
   language needs.
 
+## Texts in the package tiph
+
+Some texts are in the package [tiph](https://github.com/ostropunk/tiph/tree/main/languages), which Digistiph shares
+with the picture viewer Apertiph: those about backups, and `format.decimal_mark`. For a new language, translate those
+there. In your own file you can have them with the others. The same key in a file here also counts before tiph's.
+
 ## Numbers
 
 A text with a number is a table of forms, chosen by `{count}`: `one` and `other` in English and
 Swedish; other languages use more (`zero`, `two`, `few`, `many`), by
 [CLDR's rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html):
 Polish has `one`, `few` and `many`, Japanese only `other`. Which form a number takes is `form` in
-`core/src/lang.rs`; a language not there uses English's rule. A missing form falls back to `other`.
+the package `tiph` (`src/lang.rs`); a language not there uses English's rule. A missing form falls back to
+`other`.
 
 ## Decimal mark
 
-It comes from the system's `LC_NUMERIC`. `[format] decimal_mark` here is only for when the system gives none.
+It comes from the system's `LC_NUMERIC`. If the system gives none, it is `[format] decimal_mark` of the language.
 
 ## For the code
 
 Every text goes through `t!("section.key")`, `t!("section.key", name = value)`, or, with a number,
 `tn!("section.key", n)` (fills `{count}`). Never a sentence put together from pieces: give the
 whole sentence a key, so each language orders it its own way. A key made in the code
-(`lang::text(&format!("kind.{k}"), …)`) is fine; add its start to `made` in `src/lang_tests.rs`.
+(`lang::text(&format!("kind.{k}"), …)`) is fine; add its start to `key_starts` in `src/lang_tests.rs`.
 `cargo test` fails on a key the code asks for that English lacks, and on English text no code
 asks for.

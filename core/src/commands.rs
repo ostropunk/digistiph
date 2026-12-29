@@ -10,11 +10,11 @@ use rusqlite::Connection;
 use crate::audio::ChannelMode;
 use crate::library::{self, Collection, CollectionKind, backup};
 use crate::samplers::{AnyError, Sampler};
-use crate::{export, lang, settings};
+use crate::{export, settings};
 
 /// Carries out a command from the terminal. `arguments`: what was typed after the program's name.
 pub fn run(arguments: &[&str]) -> ExitCode {
-    lang::use_system_locale();
+    crate::start();
     let library_path = library::default_path();
     let result = match arguments {
         ["kits"] => list_collections(&library_path),
@@ -29,7 +29,8 @@ pub fn run(arguments: &[&str]) -> ExitCode {
             export_collection(&library_path, name, Path::new(target), Some(sampler))
         }
         ["backups"] => success_output(backup::list_text(&library_path)),
-        ["restore", name] => backup::restore(&library_path, name)
+        ["restore", name] => library::TABLES
+            .restore_backup(&library_path, name)
             .map_err(AnyError::from)
             .and_then(|restored| success_output(restored.text())),
         ["--help" | "-h"] => success_output(usage()),
@@ -78,7 +79,7 @@ fn open_if_exists(library_path: &Path) -> Result<Option<Connection>, AnyError> {
     if !library_path.exists() && backup::list(library_path).is_empty() {
         return Ok(None);
     }
-    library::open(library_path).map(Some).map_err(library_fault)
+    library::TABLES.open(library_path).map(Some).map_err(library_fault)
 }
 
 fn library_fault(e: rusqlite::Error) -> AnyError {
@@ -189,7 +190,7 @@ mod tests {
         assert!(!library_path.exists());
         std::fs::create_dir(&sounds_folder).unwrap();
         std::fs::write(sounds_folder.join("Kick.wav"), audio::to_wav_16(&tone(48000, 1, 0.1, 60.0))).unwrap();
-        let conn = library::open(&library_path).unwrap();
+        let conn = library::TABLES.open(&library_path).unwrap();
         library::add_root(&conn, &sounds_folder).unwrap();
         library::scan(&conn, &|_, _| (), &mut library::ScanReport::default()).unwrap();
         let kit_id = library::create_collection(&conn, "My Kit", CollectionKind::Kit, Sampler::default())

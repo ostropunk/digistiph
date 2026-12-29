@@ -64,7 +64,7 @@ fn read_library(
     old_sounds: &[Arc<Sound>],
     groups: &Arc<Groups>,
 ) -> rusqlite::Result<LibraryData> {
-    let conn = library::open_to_read(db_path)?;
+    let conn = library::TABLES.open_to_read(db_path)?;
     let mut sounds = library::sounds(&conn)?;
     reuse_unchanged_sounds(old_sounds, &mut sounds);
     browse::sort_sounds(&mut sounds, order.0, order.1);
@@ -160,9 +160,9 @@ type This = Rc<Window>;
 impl Window {
     pub fn new(app: &adw::Application) -> This {
         let db_path = library::default_path();
-        let (conn, open_error) = match library::open_to_read(&db_path) {
+        let (conn, open_error) = match library::TABLES.open_to_read(&db_path) {
             Ok(conn) => (conn, None),
-            Err(e) => (library::open_in_memory().expect("a library in memory"), Some(e)),
+            Err(e) => (library::TABLES.open_in_memory().expect("a library in memory"), Some(e)),
         };
         let (scanner, events) = Scanner::start(db_path.clone());
         let window = adw::ApplicationWindow::builder()
@@ -241,7 +241,7 @@ impl Window {
                 stop_flag: RefCell::default(),
                 is_working: Cell::new(false),
                 is_closing: Cell::new(false),
-                writer: Writer::start(db_path.clone()),
+                writer: Writer::start(&library::TABLES, db_path.clone()),
                 db_path,
                 conn,
                 scanner,
@@ -1166,7 +1166,7 @@ impl Window {
         if self.has_asked_about_damage.replace(true) {
             return;
         }
-        let latest_backup = backup::latest_good(&self.db_path);
+        let latest_backup = library::TABLES.latest_good_backup(&self.db_path);
         let body = match &latest_backup {
             Some(backup) => t!("backup.damaged_body", time = backup.time()),
             None => t!("backup.damaged_body_none"),
@@ -1187,8 +1187,8 @@ impl Window {
             let answer = dialog.choose_future(Some(&window)).await;
             let Some(w) = weak.upgrade() else { return };
             let result = match answer.as_str() {
-                "back" => backup::restore(&w.db_path, backup::LATEST_GOOD),
-                "empty" => backup::start_empty(&w.db_path),
+                "back" => library::TABLES.restore_backup(&w.db_path, backup::LATEST_GOOD),
+                "empty" => library::TABLES.start_empty(&w.db_path),
                 _ => return,
             };
             match result {

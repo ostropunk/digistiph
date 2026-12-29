@@ -1,9 +1,7 @@
 //! The library file's tables. `PRAGMA user_version` says which version a file has; an older one
 //! is brought up to date when it is opened.
 
-use std::time::Duration;
-
-use rusqlite::Connection;
+use tiph::library::Tables;
 
 /// The first version of the tables.
 ///
@@ -106,64 +104,15 @@ const ADD_ZIPS: &str = "
 /// Adds which sampler a kit or pack is made for: the sampler's `saved_name`.
 const ADD_SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
 
-/// The version of the tables that this Digistiph works with.
-pub(super) const SCHEMA_VERSION: i64 = UPGRADES.len() as i64;
-
 /// The SQL that brings the tables from each version to the next. The first makes them in an empty file.
 const UPGRADES: &[&str] = &[CREATE_TABLES, ADD_ZIPS, ADD_SAMPLER];
 
-/// How the version of a library file's tables compares with the one that this Digistiph uses.
-pub(super) enum SchemaAge {
-    /// The file has no tables yet.
-    New,
-    Old,
-    Current,
-    FromNewerDigistiph,
-}
-
-fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-}
-
-pub(super) fn schema_age(conn: &Connection) -> rusqlite::Result<SchemaAge> {
-    Ok(match schema_version(conn)? {
-        ..=0 => SchemaAge::New,
-        SCHEMA_VERSION => SchemaAge::Current,
-        version if version < SCHEMA_VERSION => SchemaAge::Old,
-        _ => SchemaAge::FromNewerDigistiph,
-    })
-}
-
-/// Makes the tables in a new file, or brings those of an older file up to date. Either all of it is done, or nothing.
-/// For an older file `back_up` is called first, while no other connection can change the file. (Another Digistiph may
-/// be doing the same just now. So the version is read again once this one has the right to write.)
-pub(super) fn bring_up_to_date(
-    conn: &Connection,
-    back_up: impl FnOnce() -> rusqlite::Result<()>,
-) -> rusqlite::Result<()> {
-    if schema_version(conn)? >= SCHEMA_VERSION {
-        return Ok(());
-    }
-    // (If another Digistiph is upgrading a large library, that takes a while. Wait for it.)
-    conn.busy_timeout(Duration::from_secs(60))?;
-    let transaction = super::begin_transaction(conn)?;
-    let from_version = schema_version(&transaction)?;
-    if from_version < SCHEMA_VERSION {
-        if from_version > 0 {
-            back_up()?;
-        }
-        upgrade(&transaction, from_version, SCHEMA_VERSION)?;
-        transaction.commit()?;
-    } else {
-        drop(transaction);
-    }
-    conn.busy_timeout(super::MAX_LOCK_WAIT)
-}
-
-/// Brings the tables from one version to another. The caller has begun the transaction, and commits it.
-pub(super) fn upgrade(transaction: &Connection, from_version: i64, to_version: i64) -> rusqlite::Result<()> {
-    for upgrade_sql in &UPGRADES[from_version.max(0) as usize..to_version as usize] {
-        transaction.execute_batch(upgrade_sql)?;
-    }
-    transaction.pragma_update(None, "user_version", to_version)
-}
+/// Opens the library and its backups.
+pub static TABLES: Tables = Tables {
+    version: UPGRADES.len() as i64,
+    upgrade: |transaction, from_version, to_version| {
+        UPGRADES[from_version as usize..to_version as usize]
+            .iter()
+            .try_for_each(|upgrade_sql| transaction.execute_batch(upgrade_sql))
+    },
+};

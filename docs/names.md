@@ -15,7 +15,7 @@ sees only the name, where it is used, can say what it is or does.**
   library, and `w` for the window in the files of `src/window`.
 - **No metaphors.**
 
-A test, `src/name_tests.rs`, refuses the words that say least, such as `what` and `done`.
+A test in `src/lang_tests.rs` refuses the words that say least, such as `what` and `done`.
 
 ## One thing, one word
 

@@ -9,11 +9,7 @@ delete = "Delete"
 rename = "Rename"
 stop = "Stop"
 
-[format]
-decimal_mark = "."
-
 [error]
-not_a_file = "“{name}” isn't a file"
 file = "“{name}”: {error}"
 library = "The library: {error}"
 
@@ -24,24 +20,7 @@ no_such = "No kit or pack is called “{name}”: `digistiph kits` lists them"
 exported = "In {folder}"
 only_sounds = "Only the sounds were exported, not a project. For a project, Digistiph needs an empty one from your {sampler}: open the kit in the window, choose Export…, and choose it there. You do that once."
 
-[files]
-there_already = "“{name}” is there already"
-
 [backup]
-daily = "daily"
-for_upgrade = "before an upgrade"
-for_restore = "before going back to another"
-before_upgrade = "couldn't keep a copy of the library before bringing it up to date: {error}"
-damaged = "the library file is damaged: {error}"
-newer = "“{name}” was made by a newer Digistiph"
-no_such = "No backup is called “{name}”: `digistiph backups` lists them"
-none = "There are no backups yet. Digistiph makes one a day, if something has changed."
-none_good = "There is no good backup"
-not_a_library = "it isn't a library"
-gone = "the library file is gone, but there are backups of it: `digistiph backups` lists them"
-restored = "The library is as it was at {time}"
-restored_and_kept = "{done}. The one before is kept: {path}"
-emptied = "The library is empty now"
 failed = "Couldn't back up the library: {error}"
 damaged_heading = "The Library Can't Be Read"
 damaged_body = "The file with your corrections, tags, machines, kits and packs is damaged or gone. Your sound files aren't affected.\n\nThe newest good backup is from {time}. What was changed after that is lost."
@@ -51,7 +30,6 @@ start_empty = "Start with an Empty Library"
 not_now = "Not Now"
 
 [library]
-newer = "it was changed by a newer Digistiph, and this one doesn't know all that is in it. Update Digistiph"
 couldnt_open = "Couldn't open the library; nothing done here is kept: {error}"
 
 [sound]

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use md5::{Digest, Md5};
 use rusqlite::{Connection, params};
 
-use super::{KEEP_MISSING_SOUNDS_SECS, Sound, begin_transaction, modified_secs, now_secs, path_text};
+use super::{KEEP_MISSING_SOUNDS_SECS, Sound, begin_transaction, mtime_of, now, path_text};
 use crate::{audio, classify, threads, zips};
 
 /// How many new sounds are written in one transaction. Few enough that other connections needn't wait long to write.
@@ -59,12 +59,6 @@ pub fn leave_out_folder(conn: &Connection, path: &Path) -> rusqlite::Result<()> 
 pub fn take_folder_back_in(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM left_out WHERE path = ?1", params![path_text(path)])?;
     Ok(())
-}
-
-/// Whether a library folder is missing or empty. Its disk is probably not plugged in then (the folder where a disk
-/// was may be left, but empty), so its sounds don't count as gone.
-pub fn is_unavailable(root: &Path) -> bool {
-    std::fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none())
 }
 
 /// How many sounds a scan found to be new, changed, and so on.
@@ -131,7 +125,7 @@ pub(super) fn find_files(root: &Path, left_out: &HashSet<PathBuf>, found_files: 
             if metadata.is_file() {
                 let file_state = FileState {
                     size: metadata.size() as i64,
-                    mtime: modified_secs(&metadata),
+                    mtime: mtime_of(&metadata),
                     arrival_secs: super::arrival_secs(&metadata),
                 };
                 files_of_type.insert(path_key.to_owned(), file_state);
@@ -344,7 +338,8 @@ pub fn scan(
 ) -> rusqlite::Result<()> {
     let guesser = Guesser::new(conn)?;
     let left_out: HashSet<PathBuf> = left_out_folders(conn)?.into_iter().collect();
-    let unavailable_roots: Vec<&PathBuf> = guesser.roots.iter().filter(|root| is_unavailable(root)).collect();
+    let unavailable_roots: Vec<&PathBuf> =
+        guesser.roots.iter().filter(|root| tiph::watch::is_away(root)).collect();
     let is_in_unavailable_root =
         |path: &str| unavailable_roots.iter().any(|root| Path::new(path).starts_with(root));
     let mut found_files = FoundFiles::default();
@@ -398,7 +393,7 @@ pub fn scan(
         transaction.execute("UPDATE sounds SET missing_since = NULL WHERE id = ?1", [sound_id])?;
     }
     for (sound_id, _) in &gone_sounds {
-        transaction.execute("UPDATE sounds SET missing_since = ?2 WHERE id = ?1", [*sound_id, now_secs()])?;
+        transaction.execute("UPDATE sounds SET missing_since = ?2 WHERE id = ?1", [*sound_id, now()])?;
     }
     transaction.commit()?;
     report.returned += returned_ids.len();
@@ -475,10 +470,8 @@ pub(super) fn update_zips(
     let zip_contents = threads::process_in_parallel(&new_zips, 8, || false, read_contents);
     let transaction = begin_transaction(conn)?;
     for path in &gone_paths {
-        transaction.execute(
-            "UPDATE zips SET missing_since = ?2 WHERE path = ?1",
-            params![path, super::now_secs()],
-        )?;
+        transaction
+            .execute("UPDATE zips SET missing_since = ?2 WHERE path = ?1", params![path, super::now()])?;
     }
     for path in &returned {
         transaction.execute("UPDATE zips SET missing_since = NULL WHERE path = ?1", [path])?;
@@ -513,7 +506,7 @@ pub(super) fn update_zips(
     }
     transaction.execute(
         "DELETE FROM zips WHERE missing_since < ?1",
-        [super::now_secs() - super::KEEP_MISSING_SOUNDS_SECS],
+        [super::now() - super::KEEP_MISSING_SOUNDS_SECS],
     )?;
     transaction.commit()
 }
@@ -745,6 +738,6 @@ fn update_guesses(conn: &Connection, guesser: &Guesser, report: &mut ScanReport)
 /// something with them.
 fn forget_long_missing_sounds(conn: &Connection) -> rusqlite::Result<()> {
     let sql = format!("DELETE FROM sounds WHERE missing_since < ?1 AND NOT {}", super::marks::HAS_MARKS);
-    conn.execute(&sql, [now_secs() - KEEP_MISSING_SOUNDS_SECS])?;
+    conn.execute(&sql, [now() - KEEP_MISSING_SOUNDS_SECS])?;
     Ok(())
 }

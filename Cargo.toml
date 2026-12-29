@@ -19,7 +19,9 @@ description = "Finds, sorts and plays samples, and builds kits and packs for the
 
 [workspace.dependencies]
 async-channel = "2"
+# (tiph takes and gives types of rusqlite and toml: use the same versions as it does.)
 rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.0" }
 
 [dependencies]
 digistiph-core = { path = "core" }
@@ -38,6 +40,7 @@ objc2-core-audio = { version = "0.3.2", default-features = false, features = ["s
 
 [dev-dependencies]
 digistiph-core = { path = "core", features = ["testing"] }
+tiph = { workspace = true, features = ["testing"] }
 
 [profile.dev.package."*"]
 opt-level = 3

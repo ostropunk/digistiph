@@ -15,8 +15,6 @@ mod list;
 #[cfg(target_os = "macos")]
 mod mac_app;
 mod midi;
-#[cfg(test)]
-mod name_tests;
 mod panel;
 mod playbar;
 mod rows;
@@ -38,6 +36,7 @@ pub const APP_ID: &str = "io.github.ostropunk.Digistiph";
 fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     mac_app::prepare_environment();
+    digistiph_core::start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
         return commands::run(&args.iter().map(String::as_str).collect::<Vec<_>>());

@@ -11,7 +11,6 @@ pub mod commands;
 pub mod covers;
 pub mod export;
 pub mod format;
-pub mod fsx;
 pub mod groups;
 pub mod library;
 pub mod names;
@@ -23,3 +22,20 @@ pub mod settings;
 pub mod testutil;
 pub mod threads;
 pub mod zips;
+
+pub use tiph::fsx;
+
+/// What `tiph`, the package with what Digistiph shares with Apertiph, needs to know about Digistiph.
+pub static APP: tiph::App = tiph::App {
+    command: "digistiph",
+    name: "Digistiph",
+    old_commands: &[],
+    languages: lang::BUILT_IN,
+    language: settings::language,
+};
+
+/// Tells `tiph` which program this is, and takes the system's locale. The program calls it first of all, before there
+/// are other threads. Later calls do nothing.
+pub fn start() {
+    tiph::start(&APP);
+}

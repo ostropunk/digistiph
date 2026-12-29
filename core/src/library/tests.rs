@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -17,7 +18,7 @@ impl TestLibrary {
     fn new(name: &str) -> TestLibrary {
         let temp_dir = TempDir::new(name);
         std::fs::create_dir(temp_dir.path().join("Packs")).unwrap();
-        let conn = open(&temp_dir.path().join("lib/library.db")).unwrap();
+        let conn = TABLES.open(&temp_dir.path().join("lib/library.db")).unwrap();
         let library = TestLibrary { temp_dir, conn };
         add_root(&library.conn, &library.root()).unwrap();
         library
@@ -615,7 +616,6 @@ fn a_path_that_is_not_text_is_skipped() {
     assert!(is_written || cfg!(target_os = "macos"));
     library.scan();
     assert_eq!(library.sound_names(), ["ok"]);
-    assert!(is_unavailable(Path::new("/nowhere")));
 }
 
 /// `DIGISTIPH_ZIPS=… cargo test --release real_zips -- --ignored --nocapture`: only looks into the zip files in
@@ -689,4 +689,27 @@ fn real_packs() {
             sound.path.strip_prefix(&packs_folder).unwrap().display()
         );
     }
+}
+
+/// What the user made in the first version of Digistiph is there after all upgrades, and a backup is made first.
+#[test]
+fn a_library_from_the_first_version_keeps_everything() {
+    let temp_dir = TempDir::new("library-first-version");
+    let library_path = temp_dir.path().join("library.db");
+    let old_conn = Connection::open(&library_path).unwrap();
+    TABLES.upgrade_to(&old_conn, 0, 1).unwrap();
+    old_conn
+        .execute_batch(
+            "INSERT INTO roots VALUES ('/samples');
+             INSERT INTO collections (name, kind, created) VALUES ('My Kit', 'kit', 5);",
+        )
+        .unwrap();
+    drop(old_conn);
+    let conn = TABLES.open(&library_path).unwrap();
+    assert_eq!(roots(&conn).unwrap(), [PathBuf::from("/samples")]);
+    let kits = collections(&conn).unwrap();
+    assert_eq!((kits.len(), kits[0].name.as_str(), kits[0].sampler), (1, "My Kit", Sampler::default()));
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM zips", [], |row| row.get::<_, i64>(0)), Ok(0));
+    let backups = backup::list(&library_path);
+    assert!(backups.len() == 1 && backups[0].why == backup::Why::BeforeUpgrade);
 }

@@ -1,17 +1,6 @@
 //! Turns sizes, lengths and dates into text for the user.
 
-/// The size of a file, such as "1.5 MB".
-pub fn file_size(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    let units = ["B", "kB", "MB", "GB", "TB"];
-    let mut unit = 0;
-    while size >= 999.5 && unit < units.len() - 1 {
-        size /= 1000.0;
-        unit += 1;
-    }
-    let decimals = usize::from(unit > 0 && size < 9.95);
-    format!("{} {}", crate::lang::decimal(format!("{size:.decimals$}")), units[unit])
-}
+pub use tiph::lang::file_size;
 
 /// The length of a sound, such as "0.45 s", "12.3 s" or "3:05" (minutes and seconds).
 pub fn duration(seconds: f64) -> String {

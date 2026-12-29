@@ -16,7 +16,7 @@ use gtk::{gdk, gdk_pixbuf, glib};
 use digistiph_core::audio::{self, Outline};
 use digistiph_core::browse::evenly_spaced;
 use digistiph_core::covers::covers_of;
-use digistiph_core::fsx::lock;
+use digistiph_core::fsx::lock_mutex;
 
 /// How many bars wide a sound's shape is at most.
 const MAX_SHAPE_BARS: usize = 80;
@@ -66,7 +66,7 @@ struct SharedCovers {
 
 /// The pictures on a folder's tile: its own cover, or else some of the covers of the packs in it, spread evenly among them.
 fn read_covers(folder: &Path, shared: &SharedCovers) -> Vec<gdk::Texture> {
-    let left_out = lock(&shared.left_out_folders).clone();
+    let left_out = lock_mutex(&shared.left_out_folders).clone();
     let files = covers_of(folder, &left_out);
     evenly_spaced(&files, MAX_COVERS_ON_TILE).filter_map(|file| read_cover(file.clone(), shared)).collect()
 }
@@ -75,7 +75,7 @@ fn read_covers(folder: &Path, shared: &SharedCovers) -> Vec<gdk::Texture> {
 fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
     let modified = file.metadata().ok()?.modified().ok()?;
     if let Some((_, cover)) =
-        lock(&shared.by_file).get(&file).filter(|(known_modified, _)| *known_modified == modified)
+        lock_mutex(&shared.by_file).get(&file).filter(|(known_modified, _)| *known_modified == modified)
     {
         return Some(cover.clone());
     }
@@ -84,7 +84,7 @@ fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
     let (bytes, row_bytes) = (pixbuf.read_pixel_bytes(), pixbuf.rowstride() as usize);
     let cover: gdk::Texture =
         gdk::MemoryTexture::new(pixbuf.width(), pixbuf.height(), format, &bytes, row_bytes).upcast();
-    let mut kept_covers = lock(&shared.by_file);
+    let mut kept_covers = lock_mutex(&shared.by_file);
     if kept_covers.len() >= MAX_KEPT_COVERS {
         kept_covers.clear();
     }
@@ -110,7 +110,7 @@ pub struct TilePictures {
 impl Drop for TilePictures {
     fn drop(&mut self) {
         for queue in [&self.shape_queue, &self.cover_queue] {
-            lock(&queue.0).take();
+            lock_mutex(&queue.0).take();
             queue.1.notify_all();
         }
     }
@@ -255,7 +255,7 @@ impl TilePictures {
     fn request_job(&self, picture: &Picture, job: ReadJob) {
         self.waiting_pictures.borrow_mut().entry(job.clone()).or_default().push(picture.downgrade());
         let queue = if matches!(job, ReadJob::Covers(_)) { &self.cover_queue } else { &self.shape_queue };
-        if let Some(jobs) = lock(&queue.0).as_mut() {
+        if let Some(jobs) = lock_mutex(&queue.0).as_mut() {
             jobs.retain(|queued_job| *queued_job != job);
             jobs.push(job);
         }
@@ -279,7 +279,7 @@ impl TilePictures {
     /// The folders that are left out of the library: their covers don't count.
     pub fn set_left_out_folders(&self, folders: Vec<PathBuf>) {
         let left_out_folders: HashSet<PathBuf> = folders.into_iter().collect();
-        if std::mem::replace(&mut *lock(&self.shared_covers.left_out_folders), left_out_folders.clone())
+        if std::mem::replace(&mut *lock_mutex(&self.shared_covers.left_out_folders), left_out_folders.clone())
             != left_out_folders
         {
             self.reload_all(false);
@@ -305,7 +305,7 @@ impl TilePictures {
             }
         }
         for queue in [&self.shape_queue, &self.cover_queue] {
-            if let Some(jobs) = lock(&queue.0).as_mut().filter(|_| !unwanted_jobs.is_empty()) {
+            if let Some(jobs) = lock_mutex(&queue.0).as_mut().filter(|_| !unwanted_jobs.is_empty()) {
                 jobs.retain(|job| !unwanted_jobs.contains(job));
             }
         }
@@ -314,7 +314,7 @@ impl TilePictures {
 
 /// Waits until there is something to read, and takes it from the queue. `None`: the queue is closed.
 fn wait_for_job(queue: &Queue) -> Option<ReadJob> {
-    let mut jobs = lock(&queue.0);
+    let mut jobs = lock_mutex(&queue.0);
     loop {
         if let Some(job) = jobs.as_mut()?.pop() {
             return Some(job);
@@ -568,7 +568,7 @@ mod tests {
         );
         let queue_in_thread = queue.clone();
         let waiting_thread = std::thread::spawn(move || wait_for_job(&queue_in_thread));
-        lock(&queue.0).take();
+        lock_mutex(&queue.0).take();
         queue.1.notify_all();
         assert_eq!(waiting_thread.join().unwrap(), None);
     }

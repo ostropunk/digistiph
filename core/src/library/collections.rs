@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::now_secs;
+use super::now;
 use crate::samplers::Sampler;
 
 /// The slots of a kit: one for each of the Digitakt II's tracks, or the pads of a bank on the MPC Sample.
@@ -72,7 +72,7 @@ pub fn create_collection(
     let kind = if kind == CollectionKind::Kit { "kit" } else { "pack" };
     conn.execute(
         "INSERT INTO collections (name, kind, created, sampler) VALUES (?1, ?2, ?3, ?4)",
-        params![name, kind, now_secs(), sampler.saved_name()],
+        params![name, kind, now(), sampler.saved_name()],
     )?;
     Ok(Some(conn.last_insert_rowid()))
 }

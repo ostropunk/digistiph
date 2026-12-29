@@ -3,8 +3,8 @@
 This page is for those who want to change Digistiph or know how it works inside. What it does and how to use it is in
 [design.md](design.md).
 
-Digistiph is written in Rust (edition 2024). It began with code from Apertiph, a picture viewer by the same author:
-the scanner, the backups, the language files and the safe writing of files come from there.
+Digistiph is written in Rust (edition 2024). It began with code from Apertiph, a picture viewer by the same author.
+What the two still have in common is in a package of its own, [tiph](https://github.com/ostropunk/tiph).
 
 ## The code
 
@@ -13,8 +13,8 @@ that draws the window, so that the commands work without a screen.
 
 - **`digistiph-core`**, in `core/`: the library (`library`, `scanner`, `classify`), sound (`audio`, `player`), what is
   shown and in what order (`browse`, `groups`, `covers`, `names`), packs in zip files (`zips`), exports (`samplers`,
-  `export`), the settings and texts (`settings`, `lang`), and the terminal's commands (`commands`). `fsx`, `threads`
-  and `format` are help for the others: files, work on several threads, and how numbers are written. The core uses
+  `export`), the settings and texts (`settings`, `lang`), and the terminal's commands (`commands`). `threads` and
+  `format` are help for the others: work on several threads, and how numbers are written. The core uses
   GLib and GIO for the system's folders, dates and the room on a disk.
 - **`digistiph`**, in `src/`: the window (`window`, `list`, `grid`, `sidebar`, `filterbar`, `panel`, `playbar`,
   `dialogs`), the pictures on the tiles (`shapes`), the shortcuts (`keys`), MIDI keyboards (`midi`), and whether the
@@ -23,8 +23,14 @@ that draws the window, so that the commands work without a screen.
   The view with tiles is called the grid in the code. The list and the grid share `items`
   (the rows, which of them are chosen, dragging), the sidebar and the filters share `rows`, and all share `ui`.
 
-The names in the code follow [names.md](names.md). `cargo test` tests both packages. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`,
-which only the window's tests turn on.
+- **`tiph`**, at GitHub: opening the library file and bringing its tables up to date, its backups, the thread that
+  writes to it, looking up texts, safe writing of files, the settings file, and watching folders. `core/src/lib.rs`
+  tells it which program this is (`APP`), and `core/src/library/schema.rs` what the tables are (`TABLES`). A fault in
+  one of these parts is mended in `tiph`. Then `Cargo.toml` gets its new version number.
+
+The names in the code follow [names.md](names.md). `cargo test` tests the core and the window; `tiph` has tests of its
+own. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`, which only the window's
+tests turn on.
 
 ### Linux and Mac
 
@@ -35,9 +41,8 @@ each system. The common file says at its top what a system's file has to have.
 | --- | --- | --- |
 | `src/midi.rs` | `midi/linux.rs`: ALSA's sequencer | `midi/mac.rs`: CoreMIDI |
 | `src/system_sound.rs` | `system_sound/linux.rs`: `pactl` | `system_sound/mac.rs`: CoreAudio |
-| `core/src/fsx.rs` | `fsx/linux.rs` | `fsx/mac.rs` |
 
-Two other places ask which system it is: `src/keys.rs`, for the main key of the shortcuts (`keys::MAIN_MODIFIER`:
+`tiph` does the same for files. Two other places ask which system it is: `src/keys.rs`, for the main key of the shortcuts (`keys::MAIN_MODIFIER`:
 Ctrl, or Cmd on a Mac), and `src/main.rs`, which uses `src/mac_app.rs` only on a Mac. A program that is started from
 the Finder isn't told the language or where other programs are; `mac_app.rs` finds that out.
 
@@ -193,9 +198,10 @@ into a folder `Packs` there, and lists how each sound was sorted. Use copies in 
 | zip | packs | MIT |
 | flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |
 | glib, gio | the system's folders, dates, room on a disk | MIT (the C libraries: LGPL) |
-| notify | seeing changes in folders | CC0-1.0 |
+| tiph | what Digistiph shares with Apertiph | MIT |
+| notify (through tiph) | seeing changes in folders | CC0-1.0 |
 | md-5 | knowing files that were moved | MIT or Apache-2.0 |
 | async-channel | messages between threads | MIT or Apache-2.0 |
 | toml | settings and language files | MIT or Apache-2.0 |
-| libc | the system's locale, files, and stopping Elektroid | MIT or Apache-2.0 |
+| libc | stopping Elektroid | MIT or Apache-2.0 |
 | thiserror | error messages | MIT or Apache-2.0 |

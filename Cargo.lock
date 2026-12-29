@@ -323,6 +323,7 @@ dependencies = [
  "libadwaita",
  "objc2-core-audio",
  "rusqlite",
+ "tiph",
 ]
 
 [[package]]
@@ -336,12 +337,12 @@ dependencies = [
  "glib",
  "libc",
  "md-5",
- "notify",
  "rubato",
  "rusqlite",
  "serde_json",
  "symphonia",
  "thiserror 2.0.27",
+ "tiph",
  "toml 0.9.12+spec-1.1.0",
  "zip",
 ]
@@ -1756,6 +1757,20 @@ dependencies = [
  "quote",
  "syn 3.0.12",
  "unicode-ident",
+]
+
+[[package]]
+name = "tiph"
+version = "0.2.0"
+source = "git+https://github.com/ostropunk/tiph?tag=v0.2.0#95f38ea9cc336f31d148c025a3bea5aed2e64669"
+dependencies = [
+ "async-channel",
+ "glib",
+ "libc",
+ "notify",
+ "rusqlite",
+ "thiserror 2.0.27",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

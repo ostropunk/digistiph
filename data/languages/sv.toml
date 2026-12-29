@@ -9,11 +9,7 @@ delete = "Ta bort"
 rename = "Byt namn"
 stop = "Stoppa"
 
-[format]
-decimal_mark = ","
-
 [error]
-not_a_file = "”{name}” är ingen fil"
 file = "”{name}”: {error}"
 library = "Biblioteket: {error}"
 
@@ -24,24 +20,7 @@ no_such = "Inget kit eller paket heter ”{name}”: `digistiph kits` listar dem
 exported = "I {folder}"
 only_sounds = "Bara ljuden exporterades, inte ett projekt. För ett projekt behöver Digistiph ett tomt sådant från din {sampler}: öppna kitet i fönstret, välj Exportera… och välj det där. Det gör du en gång."
 
-[files]
-there_already = "”{name}” finns redan"
-
 [backup]
-daily = "daglig"
-for_upgrade = "före en uppgradering"
-for_restore = "före återgång till en annan"
-before_upgrade = "kunde inte spara en kopia av biblioteket innan det uppdaterades: {error}"
-damaged = "biblioteksfilen är skadad: {error}"
-newer = "”{name}” gjordes av en nyare Digistiph"
-no_such = "Ingen säkerhetskopia heter ”{name}”: `digistiph backups` listar dem"
-none = "Det finns inga säkerhetskopior än. Digistiph gör en om dagen, om något har ändrats."
-none_good = "Det finns ingen hel säkerhetskopia"
-not_a_library = "det är inget bibliotek"
-gone = "biblioteksfilen är borta, men det finns säkerhetskopior: `digistiph backups` listar dem"
-restored = "Biblioteket är som det var {time}"
-restored_and_kept = "{done}. Det förra är sparat: {path}"
-emptied = "Biblioteket är tomt nu"
 failed = "Kunde inte säkerhetskopiera biblioteket: {error}"
 damaged_heading = "Biblioteket går inte att läsa"
 damaged_body = "Filen med dina rättelser, taggar, maskiner, kit och paket är skadad eller borta. Dina ljudfiler är inte berörda.\n\nDen senaste hela säkerhetskopian är från {time}. Det som ändrats efter det är förlorat."
@@ -51,7 +30,6 @@ start_empty = "Börja med ett tomt bibliotek"
 not_now = "Inte nu"
 
 [library]
-newer = "det ändrades av en nyare Digistiph, och den här känner inte till allt i det. Uppdatera Digistiph"
 couldnt_open = "Kunde inte öppna biblioteket; inget som görs här sparas: {error}"
 
 [sound]

@@ -38,7 +38,7 @@ impl Window {
         let (db_path, weak) = (self.db_path.clone(), Rc::downgrade(self));
         glib::spawn_future_local(async move {
             let read_collection = move || {
-                let conn = library::open_to_read(&db_path)?;
+                let conn = library::TABLES.open_to_read(&db_path)?;
                 let collection =
                     library::collections(&conn)?.into_iter().find(|collection| collection.id == id);
                 collection

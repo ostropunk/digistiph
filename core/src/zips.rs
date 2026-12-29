@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gio::prelude::FileExt;
 use zip::ZipArchive;
 
-use crate::fsx::lock;
+use crate::fsx::lock_mutex;
 use crate::{audio, fsx, threads};
 
 #[derive(Debug, thiserror::Error)]
@@ -354,7 +354,7 @@ struct RoomReservation<'a> {
 impl RoomReservations {
     fn reserve(&self, dir: &Path, bytes: u64) -> Result<RoomReservation<'_>, Error> {
         let disk = std::fs::metadata(dir)?.dev();
-        let mut reserved_by_disk = lock(&self.0);
+        let mut reserved_by_disk = lock_mutex(&self.0);
         let reserved = reserved_by_disk.entry(disk).or_default();
         let needed = reserved.saturating_add(bytes);
         if free_disk_bytes(dir).is_some_and(|free| !(Room { needed, free }).is_enough()) {
@@ -367,7 +367,7 @@ impl RoomReservations {
 
 impl Drop for RoomReservation<'_> {
     fn drop(&mut self) {
-        if let Some(reserved) = lock(&self.reservations.0).get_mut(&self.disk) {
+        if let Some(reserved) = lock_mutex(&self.reservations.0).get_mut(&self.disk) {
             *reserved = reserved.saturating_sub(self.bytes);
         }
     }

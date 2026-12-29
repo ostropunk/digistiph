@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::audio::{self, AudioData, ChannelMode, Outline};
-use crate::fsx::lock;
+use crate::fsx::lock_mutex;
 
 /// How long a sound takes to fade out when it is stopped.
 const STOP_FADE_SECS: f32 = 0.004;
@@ -379,7 +379,7 @@ struct SharedState {
 /// Opens the stream to the sound card, unless it is open and works. (It stops working if the sound card is unplugged,
 /// for example.) Gives the sound card's sample rate.
 fn open_output(shared: &Arc<SharedState>) -> Result<u32, String> {
-    let mut output_stream = lock(&shared.output_stream);
+    let mut output_stream = lock_mutex(&shared.output_stream);
     let rate = shared.output_rate.load(Ordering::Relaxed);
     if rate > 0 {
         return Ok(rate);
@@ -398,7 +398,7 @@ fn open_output(shared: &Arc<SharedState>) -> Result<u32, String> {
             move |out: &mut [f32], _| {
                 let frame_count = out.len() / channels.max(1);
                 stereo.resize(frame_count * 2, 0.0);
-                lock(&callback_shared.mixer).fill_output(&mut stereo, rate as f32);
+                lock_mutex(&callback_shared.mixer).fill_output(&mut stereo, rate as f32);
                 for (out_frame, stereo_frame) in
                     out.chunks_exact_mut(channels.max(1)).zip(stereo.chunks_exact(2))
                 {
@@ -441,7 +441,7 @@ impl SharedState {
     /// ended.
     fn with_mixer<T>(&self, action: impl FnOnce(&mut Mixer) -> T) -> T {
         let (result, ended) = {
-            let mut mixer = lock(&self.mixer);
+            let mut mixer = lock_mutex(&self.mixer);
             // (The new list has room in advance, so that the sound card's thread needn't ask the system for memory.)
             let ended = match mixer.ended_voices.is_empty() && mixer.ended_voices.capacity() > 0 {
                 true => vec![],
@@ -461,14 +461,14 @@ impl SharedState {
         is_wanted: &dyn Fn() -> bool,
     ) -> Result<Option<Arc<LoadedSound>>, audio::Error> {
         let modified = modified_time(path);
-        let cached = lock(&self.cache).find_and_mark_used(path);
+        let cached = lock_mutex(&self.cache).find_and_mark_used(path);
         if let Some(sound) = cached.filter(|sound| modified.is_some() && sound.modified == modified) {
             return Ok(Some(sound));
         }
         let rate =
             Some(self.output_rate.load(Ordering::Relaxed)).filter(|rate| *rate > 0).unwrap_or(DEFAULT_RATE);
         let Some(sound) = LoadedSound::read(path, rate, is_wanted)?.map(Arc::new) else { return Ok(None) };
-        lock(&self.cache).insert(sound.clone());
+        lock_mutex(&self.cache).insert(sound.clone());
         Ok(Some(sound))
     }
 
@@ -495,7 +495,7 @@ impl SharedState {
         self.with_mixer(|mixer| {
             // (Looked up while the mixer is locked: if the key is let go just now, `release_keys` has to wait, and
             // then finds the sound that it is to end.)
-            let is_down = lock(&self.keys_down).contains(&key_press.key_id);
+            let is_down = lock_mutex(&self.keys_down).contains(&key_press.key_id);
             if self.stop_count.load(Ordering::Relaxed) == stops_seen
                 && (is_down || !mixer.ends_on_release(&sound, key_press.speed))
             {
@@ -584,7 +584,7 @@ fn run_key_jobs(
         match job {
             KeyJob::Preload(kit_paths, group_paths) => {
                 paths_to_preload = kit_paths.iter().chain(&group_paths).cloned().collect();
-                lock(&shared.cache).reserve_for(kit_paths, group_paths);
+                lock_mutex(&shared.cache).reserve_for(kit_paths, group_paths);
             }
             KeyJob::Play { path, key_press, stops_seen } => {
                 match open_output(shared) {
@@ -675,8 +675,8 @@ impl Player {
     /// false if the file has to be read first.
     pub fn press_key(&self, path: &Path, key_press: KeyPress) -> bool {
         self.shared.key_press_count.fetch_add(1, Ordering::Relaxed);
-        lock(&self.shared.keys_down).insert(key_press.key_id);
-        let cached = lock(&self.shared.cache).find_and_mark_used(path);
+        lock_mutex(&self.shared.keys_down).insert(key_press.key_id);
+        let cached = lock_mutex(&self.shared.cache).find_and_mark_used(path);
         if let Some(sound) = cached.filter(|_| self.shared.output_rate.load(Ordering::Relaxed) > 0) {
             self.shared.with_mixer(|mixer| mixer.play_key(sound, key_press));
             return true;
@@ -690,7 +690,7 @@ impl Player {
     /// Keys have been let go: those that `is_let_go` says yes to. Their sounds end if they are long, or if Repeat is
     /// on.
     pub fn release_keys(&self, is_let_go: impl Fn(u32) -> bool) {
-        lock(&self.shared.keys_down).retain(|id| !is_let_go(*id));
+        lock_mutex(&self.shared.keys_down).retain(|id| !is_let_go(*id));
         self.shared.with_mixer(|mixer| mixer.release_keys(is_let_go));
     }
 
@@ -984,13 +984,13 @@ mod tests {
     fn what_comes_too_late_isnt_played() {
         let shared = SharedState::default();
         let (short, long) = (sound_of(vec![0.5; 9600]), sound_of(vec![0.5; 48000 * 2 * 3]));
-        let count_key_voices = |shared: &SharedState| lock(&shared.mixer).key_voices.len();
+        let count_key_voices = |shared: &SharedState| lock_mutex(&shared.mixer).key_voices.len();
         shared.play_key_if_wanted(long.clone(), key_press(1, 1.0), 0);
         assert_eq!(count_key_voices(&shared), 0);
         shared.play_key_if_wanted(short.clone(), key_press(1, 1.0), 0);
         assert_eq!(count_key_voices(&shared), 1);
-        assert!(lock(&shared.mixer).key_voices[0].is_let_go);
-        lock(&shared.keys_down).insert(2);
+        assert!(lock_mutex(&shared.mixer).key_voices[0].is_let_go);
+        lock_mutex(&shared.keys_down).insert(2);
         shared.play_key_if_wanted(long, key_press(2, 1.0), 0);
         assert_eq!(count_key_voices(&shared), 2);
         shared.stop_count.fetch_add(1, Ordering::Relaxed);
@@ -999,12 +999,12 @@ mod tests {
         // A key was hit while the file was read.
         shared.key_press_count.fetch_add(1, Ordering::Relaxed);
         shared.play_main_unless_key_hit(short.clone(), 0.0, 0, &|| true);
-        assert_eq!((count_key_voices(&shared), lock(&shared.mixer).main_voice.is_some()), (2, false));
+        assert_eq!((count_key_voices(&shared), lock_mutex(&shared.mixer).main_voice.is_some()), (2, false));
         // Nor if it was stopped meanwhile.
         shared.play_main_unless_key_hit(short.clone(), 0.0, 1, &|| false);
-        assert!(lock(&shared.mixer).main_voice.is_none());
+        assert!(lock_mutex(&shared.mixer).main_voice.is_none());
         shared.play_main_unless_key_hit(short, 0.0, 1, &|| true);
-        assert_eq!((count_key_voices(&shared), lock(&shared.mixer).main_voice.is_some()), (0, true));
+        assert_eq!((count_key_voices(&shared), lock_mutex(&shared.mixer).main_voice.is_some()), (0, true));
     }
 
     /// A file is read once, and again when it has changed.
@@ -1026,7 +1026,7 @@ mod tests {
         write_tone(0.2, 2000);
         assert!(!Arc::ptr_eq(&first_load, &load()));
         assert!((load().seconds - 0.2).abs() < 0.001);
-        assert_eq!(lock(&shared.cache).sounds.len(), 1);
+        assert_eq!(lock_mutex(&shared.cache).sounds.len(), 1);
         write_tone(0.3, 3000);
         assert!(shared.load_sound(&file, &|| false).unwrap().is_none());
     }

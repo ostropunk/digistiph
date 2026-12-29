@@ -10,16 +10,16 @@ publish = false
 [features]
 # Help for tests: folders of their own, made-up sounds, and texts in English. The window's tests turn this on.
 # The program itself never does.
-testing = []
+testing = ["tiph/testing"]
 
 # No GTK here, so that the commands work without a screen.
 [dependencies]
 glib = "0.22"
 gio = "0.22"
 rusqlite.workspace = true
-notify = "9"
 md-5 = "0.11"
 async-channel.workspace = true
+tiph.workspace = true
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
 libc = "0.2"
 symphonia = { version = "0.6", features = ["mp3", "aiff"] }
@@ -29,3 +29,6 @@ flate2 = { version = "1.2", default-features = false, features = ["zlib-rs"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 thiserror = "2"
+
+[dev-dependencies]
+tiph = { workspace = true, features = ["testing"] }
