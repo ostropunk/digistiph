@@ -145,6 +145,9 @@ texture = "Texture"
 any = "Alla"
 
 [group]
+multisample = "Multisample"
+is_open = "öppen"
+is_closed = "stängd"
 instrument = "Instrument"
 machine = "Maskin"
 genre = "Genre"
@@ -345,6 +348,7 @@ not_empty = "Det finns ljud i det här projektet. Välj ett tomt"
 comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers"
 
 [keys]
+open_group = "Öppna eller stäng ett ljud med flera filer"
 mute = "Ljud på eller av"
 groups = "Toner och format av ett ljud som ett, eller varje fil"
 grid = "Rutor eller lista"

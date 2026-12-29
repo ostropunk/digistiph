@@ -305,7 +305,7 @@ pub enum Look {
     Sound,
     /// One sound on others.
     Group,
-    /// A folder with its cover or four shapes on it, or the covers of the packs in it.
+    /// A folder: its cover, or those of the packs in it, or four of its sounds.
     Folder(PathBuf),
     /// Four beside each other: a kit or pack.
     Collection,
@@ -473,36 +473,21 @@ mod picture {
                 return;
             }
             let covers = self.covers.borrow();
-            if covers.len() > 1 {
-                let card = graphene::Rect::new(left, 0.0, w, h);
-                block(snapshot, &card, 10.0, &faint(0.1));
+            let card = graphene::Rect::new(left, 0.0, w, h);
+            block(snapshot, &card, 10.0, &faint(0.1));
+            if !covers.is_empty() {
                 for (cover, at) in covers.iter().zip(places(covers.len(), &card.inset_r(5.0, 5.0))) {
                     draw_cover(snapshot, &at, cover);
                 }
                 return;
             }
-            let accent = adw::StyleManager::default().accent_color_rgba();
-            let is_folder = matches!(*look, Look::Folder(_));
-            let top = if is_folder { 12.0 } else { 0.0 };
-            if is_folder {
-                // The folder's tab, which its front lies over.
-                block(
-                    snapshot,
-                    &graphene::Rect::new(left, 0.0, w * 0.4, 30.0),
-                    7.0,
-                    &accent.with_alpha(0.75),
-                );
-            }
-            let body = graphene::Rect::new(left, top, w, h - top);
-            block(snapshot, &body, 10.0, &if is_folder { accent.with_alpha(0.45) } else { faint(0.1) });
-            if let Some(cover) = covers.first() {
-                draw_cover(snapshot, &body.inset_r(6.0, 6.0), cover);
-                return;
-            }
-            let (gap, inner) = (6.0, body.inset_r(8.0, 8.0));
-            let (cw, ch) = ((inner.width() - gap) / 2.0, (inner.height() - gap) / 2.0);
-            for i in 0..sounds.len().min(4) {
-                let (column, row) = ((i % 2) as f32, (i / 2) as f32);
+            let (gap, inner) = (6.0, card.inset_r(8.0, 8.0));
+            let count = sounds.len().min(4);
+            let (columns, rows) = (if count > 2 { 2 } else { 1 }, if count > 1 { 2 } else { 1 });
+            let part = |all: f32, of: usize| (all - (of - 1) as f32 * gap) / of as f32;
+            let (cw, ch) = (part(inner.width(), columns), part(inner.height(), rows));
+            for i in 0..count {
+                let (column, row) = ((i % columns) as f32, (i / columns) as f32);
                 let card = graphene::Rect::new(
                     inner.x() + column * (cw + gap),
                     inner.y() + row * (ch + gap),

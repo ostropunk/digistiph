@@ -40,11 +40,13 @@ computer's own sound is off; a click then turns that on.
 
 ## Two views
 
-The **list** has one line for each sound. The **tiles** (Ctrl+G) show your kits and packs, the folders, and the sounds
-with their shapes. Open a folder to see what is in it. The line above shows the way back, and Backspace goes up one
-folder. A folder with a cover shows that instead of the shapes: a JPEG or PNG picture in the folder itself with a word
-such as "Cover" or "Artwork" in its name. A folder without one, that has packs with covers in it, shows a collage of up to
-six of those instead of a folder. A search shows the sounds it finds, whatever folder they are in below this one.
+The **list** has one line for each sound. The **tiles** (Ctrl+G) show your kits and packs, the sample packs and other
+folders, and the sounds with their shapes. Open a folder to see what is in it. The line above shows the way back, and
+Backspace goes up one folder. A search shows the sounds it finds, whatever folder they are in below this one.
+
+No tile looks like a folder. A sample pack shows its cover: a JPEG or PNG picture in the folder itself with a word such as
+"Cover" or "Artwork" in its name. A folder without one, that has packs with covers in it, shows a collage of up to six of
+those. If there are none, it shows the shapes of up to four of its sounds.
 
 ## The same sound in several files
 
@@ -52,7 +54,10 @@ Packs often have a file for each note of an instrument, or the same sounds with 
 stereo. Digistiph shows these as one: "Solid Bass · 72 notes", or "Kick 01 · 16 + 24-bit". It finds them by the names of
 the files and their folders.
 
-- **Open it** with Return or a double click to see each file. Backspace goes back.
+- **In the list** it has an arrow before its name, and beside it what it is, such as "Multisample · 72 notes". Click the
+  arrow, or press the right arrow key, to see each file below it. The left arrow key goes back to the name, and closes it.
+  Return and a double click open and close it too.
+- **In the tiles** it looks like a stack. Open it with Return or a double click to see each file. Backspace goes back.
 - **It plays** the note nearest middle C (C3), in the best format there is. That is also the one that goes into a kit or
   pack. Open it to choose another.
 - **On a MIDI keyboard** each key plays the nearest note there is, at the key's pitch.

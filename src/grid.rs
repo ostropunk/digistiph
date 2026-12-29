@@ -172,8 +172,8 @@ impl Grid {
             };
             let (Some(p), Some(of)) = (parts(item), item.item().and_then(|o| item_of(&o))) else { return };
             let (name, about) = match &of {
-                Item::Sound(s) => (s.name.clone(), about_sound(s, None)),
-                Item::Group(g) => (g.name.clone(), about_sound(&g.sound, Some(g))),
+                Item::Sound(s) | Item::Part(s) => (s.name.clone(), about_sound(s, None)),
+                Item::Group(g, _) => (g.name.clone(), about_sound(&g.sound, Some(g))),
                 Item::Tile(t) => (t.name.clone(), about_tile(t)),
             };
             item.set_selectable(of.sound().is_some());
@@ -187,8 +187,8 @@ impl Grid {
             p.star.set_visible(of.is_favourite());
             item.set_accessible_label(&format!("{name}, {about}"));
             let (look, sounds) = match &of {
-                Item::Sound(s) => (Look::Sound, vec![s.path.clone()]),
-                Item::Group(g) => (Look::Group, vec![g.sound.path.clone()]),
+                Item::Sound(s) | Item::Part(s) => (Look::Sound, vec![s.path.clone()]),
+                Item::Group(g, _) => (Look::Group, vec![g.sound.path.clone()]),
                 Item::Tile(t) => match &t.place {
                     Place::Folder(path) => (Look::Folder(path.clone()), t.previews.clone()),
                     Place::Collection(..) => (Look::Collection, t.previews.clone()),

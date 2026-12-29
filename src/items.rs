@@ -13,22 +13,25 @@ use gtk::{gdk, gio, glib};
 
 use crate::ui;
 use digistiph_core::browse::Tile;
-use digistiph_core::groups::{Group, Row};
+use digistiph_core::groups::{Group, Id, Row};
 use digistiph_core::library::Sound;
 
 /// What is in one place of the list or the grid.
 #[derive(Clone, Debug)]
 pub enum Item {
     Sound(Arc<Sound>),
-    Group(Rc<Group>),
+    /// And whether it is open: then its sounds follow, as parts.
+    Group(Rc<Group>, bool),
+    /// A sound of the open group above it.
+    Part(Arc<Sound>),
     Tile(Rc<Tile>),
 }
 
 impl Item {
     fn is_same(&self, other: &Item) -> bool {
         match (self, other) {
-            (Item::Sound(a), Item::Sound(b)) => Arc::ptr_eq(a, b),
-            (Item::Group(a), Item::Group(b)) => a == b,
+            (Item::Sound(a), Item::Sound(b)) | (Item::Part(a), Item::Part(b)) => Arc::ptr_eq(a, b),
+            (Item::Group(a, open), Item::Group(b, was_open)) => open == was_open && a == b,
             (Item::Tile(a), Item::Tile(b)) => a == b,
             _ => false,
         }
@@ -37,8 +40,8 @@ impl Item {
     /// The sound, or the one that stands for a group.
     pub fn sound(&self) -> Option<&Arc<Sound>> {
         match self {
-            Item::Sound(s) => Some(s),
-            Item::Group(g) => Some(&g.sound),
+            Item::Sound(s) | Item::Part(s) => Some(s),
+            Item::Group(g, _) => Some(&g.sound),
             Item::Tile(_) => None,
         }
     }
@@ -46,14 +49,14 @@ impl Item {
     /// The sound, or all of a group.
     pub fn sounds(&self) -> &[Arc<Sound>] {
         match self {
-            Item::Sound(s) => std::slice::from_ref(s),
-            Item::Group(g) => &g.sounds,
+            Item::Sound(s) | Item::Part(s) => std::slice::from_ref(s),
+            Item::Group(g, _) => &g.sounds,
             Item::Tile(_) => &[],
         }
     }
 
     pub fn group(&self) -> Option<&Rc<Group>> {
-        if let Item::Group(g) = self { Some(g) } else { None }
+        if let Item::Group(g, _) = self { Some(g) } else { None }
     }
 
     pub fn is_favourite(&self) -> bool {
@@ -65,9 +68,30 @@ impl From<Row> for Item {
     fn from(row: Row) -> Item {
         match row {
             Row::One(s) => Item::Sound(s),
-            Row::Group(g) => Item::Group(Rc::new(g)),
+            Row::Group(g) => Item::Group(Rc::new(g), false),
         }
     }
+}
+
+/// Where these sounds and groups are. A sound that has no row of its own is found in its group.
+fn places(items: &[Item], sounds: &HashSet<i64>, groups: &HashSet<&Id>) -> Vec<u32> {
+    let has_row = |i: &Item| if let Item::Part(s) = i { Some(s.id) } else { None };
+    let parts: HashSet<i64> = items.iter().filter_map(has_row).collect();
+    let is_it = |i: &Item| match i {
+        Item::Sound(s) | Item::Part(s) => sounds.contains(&s.id),
+        Item::Group(g, _) => {
+            let is_in = |s: &Arc<Sound>| sounds.contains(&s.id) && !parts.contains(&s.id);
+            groups.contains(&g.id) || g.sounds.iter().any(is_in)
+        }
+        Item::Tile(_) => false,
+    };
+    items.iter().enumerate().filter(|(_, i)| is_it(i)).map(|(at, _)| at as u32).collect()
+}
+
+/// Each once: a group and its parts can be chosen together.
+fn once(sounds: impl Iterator<Item = Arc<Sound>>) -> Vec<Arc<Sound>> {
+    let mut seen = HashSet::new();
+    sounds.filter(|s| seen.insert(s.id)).collect()
 }
 
 /// The item that an object of the model stands for.
@@ -176,18 +200,9 @@ impl Items {
         if (removed, added) == (0, 0) {
             return;
         }
-        let were = self.chosen_items();
-        let chosen: HashSet<i64> = were.iter().filter_map(|i| i.sound()).map(|s| s.id).collect();
-        // (Another sound may stand for the group now.)
-        let groups: HashSet<_> = were.iter().filter_map(Item::group).map(|g| &g.id).collect();
         let has_focus = ui::focus_in(&self.view).is_some();
         self.is_restoring.set(true);
-        let is_chosen = |i: &Item| {
-            i.sounds().iter().any(|s| chosen.contains(&s.id))
-                || i.group().is_some_and(|g| groups.contains(&g.id))
-        };
-        let places: Vec<u32> =
-            items.iter().enumerate().filter(|(_, i)| is_chosen(i)).map(|(at, _)| at as u32).collect();
+        let places = self.chosen_among(&items);
         let (before, after) = (self.model.n_items(), items.len() as u32);
         self.model.imp().items.replace(items);
         self.model.items_changed(kept, removed, added);
@@ -200,10 +215,49 @@ impl Items {
         // (The row with the focus may be gone: it isn't to be lost.)
         let lost_focus = has_focus && ui::focus_in(&self.view).is_none_or(|f| f == self.view);
         if after > 0 && before > 0 && (begins || lost_focus) {
-            let to = places.first().copied().unwrap_or(0);
+            // (If only something changed, it is there that the focus was.)
+            let to = if begins { places.first().copied().unwrap_or(0) } else { kept.min(after - 1) };
             let flags = if has_focus { gtk::ListScrollFlags::FOCUS } else { gtk::ListScrollFlags::NONE };
             (self.scroll)(to, flags);
         }
+    }
+
+    /// Where in `items` what is chosen here is.
+    fn chosen_among(&self, items: &[Item]) -> Vec<u32> {
+        let were = self.chosen_items();
+        // (Groups by their names: another sound may stand for one now. If it is gone, the one that stood for it is meant.)
+        let groups: HashSet<&Id> = were.iter().filter_map(Item::group).map(|g| &g.id).collect();
+        let there: HashSet<&Id> = items.iter().filter_map(Item::group).map(|g| &g.id).collect();
+        let is_there = |i: &&Item| i.group().is_some_and(|g| there.contains(&g.id));
+        let sounds = were.iter().filter(|i| !is_there(i)).filter_map(|i| i.sound()).map(|s| s.id).collect();
+        places(items, &sounds, &groups)
+    }
+
+    /// Opens a group, so that its sounds follow it as `parts`, or closes it. Nothing else changes, so this is quick in a
+    /// large library too.
+    pub fn fold(self: &Rc<Self>, id: &Id, parts: Option<Vec<Arc<Sound>>>) {
+        let mut items = self.model.imp().items.borrow().clone();
+        let Some(at) = items.iter().position(|i| i.group().is_some_and(|g| g.id == *id)) else { return };
+        let is_part = |i: &&Item| matches!(i, Item::Part(_));
+        let end = at + 1 + items[at + 1..].iter().take_while(is_part).count();
+        if let Item::Group(_, is_open) = &mut items[at] {
+            *is_open = parts.is_some();
+        }
+        items.splice(at + 1..end, parts.into_iter().flatten().map(Item::Part));
+        let had_focus = ui::focus_in(&self.view).is_some();
+        self.set(items, false);
+        // (A row's widget may stand for another now, with the focus.)
+        if had_focus {
+            self.focus_at(at as u32);
+        }
+        // (Once more when the rows have their places: until then it can end up just outside.)
+        let (weak, id) = (Rc::downgrade(self), id.clone());
+        glib::idle_add_local_once(move || {
+            let Some(l) = weak.upgrade() else { return };
+            if l.at(at as u32).is_some_and(|i| i.group().is_some_and(|g| g.id == id)) {
+                (l.scroll)(at as u32, gtk::ListScrollFlags::NONE);
+            }
+        });
     }
 
     pub fn at(&self, position: u32) -> Option<Item> {
@@ -222,18 +276,33 @@ impl Items {
 
     /// The chosen sounds; of a group the one that stands for it.
     pub fn chosen(&self) -> Vec<Arc<Sound>> {
-        self.chosen_items().iter().filter_map(|i| i.sound().cloned()).collect()
+        once(self.chosen_items().iter().filter_map(|i| i.sound().cloned()))
     }
 
     /// The chosen sounds, with all of each group.
     pub fn chosen_all(&self) -> Vec<Arc<Sound>> {
-        self.chosen_items().iter().flat_map(|i| i.sounds().to_vec()).collect()
+        once(self.chosen_items().iter().flat_map(|i| i.sounds().to_vec()))
     }
 
     /// The group that is chosen, if it is all that is.
     pub fn chosen_group(&self) -> Option<Rc<Group>> {
+        self.only_chosen()?.1.group().cloned()
+    }
+
+    /// What is chosen, and where, if it is only one.
+    pub fn only_chosen(&self) -> Option<(u32, Item)> {
         let set = self.selection.selection();
-        self.at(set.minimum()).filter(|_| set.size() == 1)?.group().cloned()
+        let at = set.minimum();
+        Some((at, self.at(at).filter(|_| set.size() == 1)?))
+    }
+
+    /// Goes from a part to its group, as an arrow key goes to the row above.
+    pub fn choose_group_above(&self, at: u32) {
+        let up = |i: &u32| matches!(self.at(*i), Some(Item::Group(..)));
+        if let Some(group) = (0..at).rev().find(up) {
+            self.selection.select_item(group, true);
+            self.focus_at(group);
+        }
     }
 
     /// How many sounds are chosen, and the first of them.
@@ -247,21 +316,23 @@ impl Items {
         (if sound.is_some() { set.size_in_range(tiles, items.len() as u32) } else { 0 }, sound)
     }
 
-    /// Chooses these sounds, as far as they are here.
-    pub fn choose(&self, sounds: &[Arc<Sound>]) {
-        let ids: HashSet<i64> = sounds.iter().map(|s| s.id).collect();
+    /// Chooses what is chosen in the other view, as far as it is here.
+    pub fn choose_as(&self, other: &Items) {
         let set = gtk::Bitset::new_empty();
         let items = self.model.imp().items.borrow();
-        for (at, _) in
-            items.iter().enumerate().filter(|(_, i)| i.sounds().iter().any(|s| ids.contains(&s.id)))
-        {
-            set.add(at as u32);
+        for at in other.chosen_among(&items) {
+            set.add(at);
         }
         let all = gtk::Bitset::new_range(0, items.len() as u32);
         drop(items);
         self.is_restoring.set(true);
         self.selection.set_selection(&set, &all);
         self.is_restoring.set(false);
+    }
+
+    /// What `f` gives for the first item that it gives something for.
+    pub fn find<T>(&self, f: impl Fn(&Item) -> Option<T>) -> Option<T> {
+        self.model.imp().items.borrow().iter().find_map(f)
     }
 
     /// Puts the focus on the first like this. False: there is none.
@@ -381,4 +452,35 @@ pub fn add_input(
 pub enum Dragged {
     Sounds(Vec<i64>),
     Slot(i64),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sound_is_chosen_in_its_own_row_or_in_its_group() {
+        let sound = |id: i64| Arc::new(digistiph_core::testutil::sound(id, "/a.wav"));
+        let (a, b, c) = (sound(1), sound(2), sound(3));
+        let group = Rc::new(Group {
+            id: "g".into(),
+            name: "G".into(),
+            sound: a.clone(),
+            sounds: vec![a.clone(), b.clone()],
+            notes: vec![],
+        });
+        let closed = [Item::Group(group.clone(), false), Item::Sound(c.clone())];
+        let open =
+            [Item::Group(group, true), Item::Part(a.clone()), Item::Part(b.clone()), Item::Sound(c.clone())];
+        let ids = |all: &[i64]| all.iter().copied().collect::<HashSet<_>>();
+        let (none, g): (_, Id) = (HashSet::new(), "g".into());
+        assert_eq!(places(&closed, &ids(&[2, 3]), &none), [0, 1]);
+        assert_eq!(places(&open, &ids(&[2, 3]), &none), [2, 3]);
+        // The group itself, open or not.
+        assert_eq!(places(&closed, &ids(&[]), &HashSet::from([&g])), [0]);
+        assert_eq!(places(&open, &ids(&[]), &HashSet::from([&g])), [0]);
+        // Chosen with its parts, each sound counts once.
+        let all = once(open.iter().flat_map(|i| i.sounds().to_vec()));
+        assert_eq!(all.iter().map(|s| s.id).collect::<Vec<_>>(), [1, 2, 3]);
+    }
 }

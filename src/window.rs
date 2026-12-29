@@ -28,7 +28,7 @@ use crate::rows::{Contents, OnPick, Pick};
 use crate::sidebar::Sidebar;
 use crate::{dialogs, keys, ui};
 use digistiph_core::browse::{self, Filter, SortBy};
-use digistiph_core::groups::{Group, Groups};
+use digistiph_core::groups::{Group, Groups, Id};
 use digistiph_core::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
 use digistiph_core::scanner::{Command, Event, Scanner};
 use digistiph_core::{fsx, settings};
@@ -110,6 +110,8 @@ pub struct Window {
     midi: std::cell::OnceCell<Rc<Midi>>,
     /// Whether its keys play the slots of the open kit, not the sound in the player.
     midi_plays_kit: Cell<bool>,
+    /// The groups that are open in the list.
+    open_groups: RefCell<HashSet<Id>>,
     /// The group that was chosen last, if it has notes: each MIDI key plays the nearest one.
     instrument: RefCell<Option<Rc<Group>>>,
     /// Puts off reading its notes until the choice rests.
@@ -219,6 +221,7 @@ impl Window {
                 bar: PlayBar::new(),
                 midi: Default::default(),
                 midi_plays_kit: Cell::new(settings::midi_plays_kit()),
+                open_groups: RefCell::default(),
                 instrument: RefCell::default(),
                 resting: ui::Rest::default(),
                 slot_keys: RefCell::default(),
@@ -631,6 +634,8 @@ impl Window {
                 gdk::Key::Menu => w.show_menu_at_focus(),
                 gdk::Key::F10 if mods == gdk::ModifierType::SHIFT_MASK => w.show_menu_at_focus(),
                 gdk::Key::BackSpace if mods == none => w.go_up(),
+                gdk::Key::Right if mods == none && w.fold_by_key(true) => {}
+                gdk::Key::Left if mods == none && w.fold_by_key(false) => {}
                 _ => return Proceed,
             }
             Stop
@@ -642,7 +647,7 @@ impl Window {
     fn activate(self: &This, at: u32) {
         match self.items().at(at) {
             Some(items::Item::Tile(tile)) => self.open_place(&tile.place),
-            Some(items::Item::Group(group)) => self.open_group(group.id.clone()),
+            Some(items::Item::Group(group, _)) => self.open_group(group.id.clone()),
             _ if self.panel.open_id().is_some() => self.add_to_open(),
             _ => self.bar.play_again(),
         }
@@ -748,12 +753,7 @@ impl Window {
         let filter = self.filter.borrow().clone();
         let of_group = filter.group.as_ref().map(|id| {
             let mut sounds = data.groups.open(id, &data.sounds);
-            // (They come by note, which is better than by name.)
-            match self.list.sort() {
-                (SortBy::Name, false) => {}
-                (SortBy::Name, true) => sounds.reverse(),
-                (by, reverse) => browse::sort(&mut sounds, by, reverse),
-            }
+            self.sort_parts(&mut sounds);
             sounds
         });
         let shown = browse::show(of_group.as_ref().unwrap_or(&data.sounds), &filter);
@@ -992,8 +992,9 @@ impl Window {
         };
         let menu = gio::Menu::new();
         let section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
-        if let Some(group) = self.items().chosen_group() {
-            section(&[(t!("menu.open"), ui::action_on("win.open-group", &&*group.id))]);
+        if let Some((_, items::Item::Group(group, is_open))) = self.items().only_chosen() {
+            let name = if is_open { t!("common.close") } else { t!("menu.open") };
+            section(&[(name, ui::action_on("win.open-group", &&*group.id))]);
         }
         section(&[
             (t!("menu.correct"), "win.correct".into()),

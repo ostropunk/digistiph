@@ -144,6 +144,9 @@ texture = "Texture"
 any = "Any"
 
 [group]
+multisample = "Multisample"
+is_open = "open"
+is_closed = "closed"
 instrument = "Instrument"
 machine = "Machine"
 genre = "Genre"
@@ -344,6 +347,7 @@ not_empty = "There are sounds in this project. Choose an empty one"
 comments = "Finds, sorts and plays samples, and builds kits and packs for samplers"
 
 [keys]
+open_group = "Open or close a sound with several files"
 mute = "Sound on or off"
 groups = "Notes and formats of a sound as one, or each file"
 grid = "Tiles or list"

@@ -77,6 +77,7 @@ pub const KEYS: &[Key] = &[
     key(SORTING, "keys.undo", "win.undo", &["<Ctrl>z"], "<Ctrl>z"),
     key(SORTING, "keys.grid", "win.grid", &["<Ctrl>g"], "<Ctrl>g"),
     key(SORTING, "keys.groups", "win.groups", &["<Ctrl><Shift>g"], "<Ctrl><Shift>g"),
+    listed(SORTING, "keys.open_group", "Right Left"),
     listed(SORTING, "keys.folder_up", "BackSpace"),
     listed(SORTING, "keys.choose_more", "<Shift>Down <Ctrl>a"),
 

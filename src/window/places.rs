@@ -27,9 +27,13 @@ impl Window {
         settings::set_shows_grid(on);
         let (now, before) =
             if on { (&self.grid.items, &self.list.items) } else { (&self.list.items, &self.grid.items) };
-        let chosen = before.chosen();
+        // (A group that is open as a place in the grid is open below its name in the list.)
+        if let Some(id) = self.filter.borrow_mut().group.take() {
+            self.open_groups.borrow_mut().insert(id);
+        }
         self.show();
-        now.choose(&chosen);
+        now.choose_as(before);
+        self.set_instrument(now.chosen_group());
         before.set(vec![], true);
         now.focus();
     }
@@ -44,7 +48,8 @@ impl Window {
         }
     }
 
-    /// The rows for these sounds, with the notes and formats of a sound in one, unless a group is open.
+    /// The rows for these sounds, with the notes and formats of a sound in one. In the list the sounds of an open
+    /// group follow it; in the grid it is a place of its own.
     pub(super) fn rows(&self, data: &Data, filter: &Filter, sounds: Vec<Arc<Sound>>) -> Vec<Item> {
         if filter.group.is_some() || !self.is_on("groups") {
             return sounds.into_iter().map(Item::Sound).collect();
@@ -52,7 +57,59 @@ impl Window {
         let rows = data.groups.rows(sounds);
         let (by, reverse) = self.list.sort();
         let rows = if by == SortBy::Name { browse::sort_groups(rows, reverse) } else { rows };
-        rows.into_iter().map(Item::from).collect()
+        let open = self.open_groups.borrow();
+        if open.is_empty() || self.is_on("grid") {
+            return rows.into_iter().map(Item::from).collect();
+        }
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            match Item::from(row) {
+                Item::Group(group, _) if open.contains(&group.id) => {
+                    let mut parts = group.sounds.clone();
+                    self.sort_parts(&mut parts);
+                    items.push(Item::Group(group, true));
+                    items.extend(parts.into_iter().map(Item::Part));
+                }
+                item => items.push(item),
+            }
+        }
+        items
+    }
+
+    /// Puts the sounds of a group in the order that the list has. (They come by note, which is better than by name.)
+    pub(super) fn sort_parts(&self, sounds: &mut [Arc<Sound>]) {
+        match self.list.sort() {
+            (SortBy::Name, false) => {}
+            (SortBy::Name, true) => sounds.reverse(),
+            (by, reverse) => browse::sort(sounds, by, reverse),
+        }
+    }
+
+    /// Opens a group in the list, or closes it.
+    fn fold(self: &This, id: &groups::Id) {
+        let was_open = self.open_groups.borrow_mut().remove(id);
+        let find = |i: &Item| i.group().filter(|g| g.id == *id).map(|g| g.sounds.clone());
+        let mut parts = self.list.items.find(find).filter(|_| !was_open);
+        if let Some(parts) = &mut parts {
+            self.sort_parts(parts);
+            self.open_groups.borrow_mut().insert(id.clone());
+        }
+        self.list.items.fold(id, parts);
+        self.set_instrument(self.list.items.chosen_group());
+    }
+
+    /// Opens the chosen group in the list, or closes it; from one of its sounds, goes back to it. False: there is
+    /// nothing to open or close.
+    pub(super) fn fold_by_key(self: &This, opens: bool) -> bool {
+        if self.is_on("grid") {
+            return false;
+        }
+        match self.items().only_chosen() {
+            Some((_, Item::Group(group, is_open))) if is_open != opens => self.fold(&group.id),
+            Some((at, Item::Part(_))) if !opens => self.items().choose_group_above(at),
+            _ => return false,
+        }
+        true
     }
 
     /// The grid's items: the folders in the one that shows, the kits and packs, and its sounds. A search finds
@@ -133,8 +190,11 @@ impl Window {
         }
     }
 
-    /// Shows the sounds of a group one by one.
+    /// Shows the sounds of a group: in the list below it, or takes them away again; in the grid one by one.
     pub(super) fn open_group(self: &This, id: groups::Id) {
+        if !self.is_on("grid") {
+            return self.fold(&id);
+        }
         let filter = Filter { group: Some(id), ..self.filter.borrow().clone() };
         self.set_filter(filter);
         self.items().focus();
@@ -145,7 +205,7 @@ impl Window {
         let filter = self.filter.borrow().clone();
         if let Some(id) = filter.group {
             self.set_filter(Filter { group: None, ..filter });
-            self.items().focus_on(|i| matches!(i, Item::Group(g) if g.id == id));
+            self.items().focus_on(|i| matches!(i, Item::Group(g, _) if g.id == id));
             return;
         }
         let way = self.way.borrow().as_ref().map(|(way, _)| way.clone()).unwrap_or_default();
@@ -215,7 +275,11 @@ impl Window {
                 if w.window.visible_dialog().is_some() || *w.filter.borrow() != filter {
                     return;
                 }
-                if !before.and_then(|b| b.upgrade()).is_some_and(|b| b.is_mapped() && b.grab_focus()) {
+                // (The row may have been opened or closed: its widget can stand for another now.)
+                let in_items = |b: &gtk::Widget| b.is_ancestor(&w.items().view);
+                let before = before.and_then(|b| b.upgrade());
+                let is_row = before.as_ref().is_some_and(in_items) && w.items().only_chosen().is_some();
+                if is_row || !before.is_some_and(|b| b.is_mapped() && b.grab_focus()) {
                     w.items().focus_again();
                 }
             });

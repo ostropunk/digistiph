@@ -12,6 +12,9 @@ use digistiph_core::{format, names};
 
 type Heard = RefCell<Option<Box<dyn Fn()>>>;
 
+/// How far the names of a group's sounds are moved in.
+const INDENT: i32 = 22;
+
 pub struct SoundList {
     pub items: Rc<Items>,
     pub view: gtk::ColumnView,
@@ -20,6 +23,70 @@ pub struct SoundList {
     /// The columns that the sounds can be put in order by.
     sorts: RefCell<Vec<(gtk::ColumnViewColumn, SortBy)>>,
     on_sort: Heard,
+}
+
+/// The cell of a name: an arrow, if it is of a group, the name, what the group is, and the star.
+struct NameCell {
+    row: gtk::Box,
+    arrow: gtk::Image,
+    name: gtk::Label,
+    hint: gtk::Label,
+    star: gtk::Image,
+}
+
+impl NameCell {
+    fn new(name: gtk::Label) -> NameCell {
+        // (There is room for it in every row, so that all names begin at the same place.)
+        let arrow = gtk::Image::builder().icon_name("pan-end-symbolic").opacity(0.0).build();
+        // (It gives way before the name does.)
+        let hint = gtk::Label::builder()
+            .hexpand(true)
+            .xalign(0.0)
+            .max_width_chars(1)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let star = gtk::Image::from_icon_name("starred-symbolic");
+        star.update_property(&[gtk::accessible::Property::Label(&t!("column.favourite"))]);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&arrow);
+        row.append(&name);
+        row.append(&hint);
+        row.append(&star);
+        NameCell { row, arrow, name, hint, star }
+    }
+
+    fn of(item: &gtk::ListItem) -> Option<NameCell> {
+        let row = item.child().and_downcast::<gtk::Box>()?;
+        let arrow = row.first_child().and_downcast::<gtk::Image>()?;
+        let name = arrow.next_sibling().and_downcast::<gtk::Label>()?;
+        let hint = name.next_sibling().and_downcast::<gtk::Label>()?;
+        let star = hint.next_sibling().and_downcast::<gtk::Image>()?;
+        Some(NameCell { row, arrow, name, hint, star })
+    }
+
+    fn show(&self, item: &gtk::ListItem, of: &Item) {
+        let (name, hint, is_open) = match of {
+            Item::Group(g, is_open) => (g.name.clone(), names::group_hint(g), Some(*is_open)),
+            Item::Sound(s) | Item::Part(s) => (s.name.clone(), String::new(), None),
+            Item::Tile(_) => return,
+        };
+        self.row.set_margin_start(if matches!(of, Item::Part(_)) { INDENT } else { 0 });
+        self.arrow.set_opacity(if is_open.is_some() { 1.0 } else { 0.0 });
+        let is_open = is_open.unwrap_or(false);
+        self.arrow.set_icon_name(Some(if is_open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+        self.star.set_visible(of.is_favourite());
+        self.hint.set_text(&hint);
+        let state = |_: &_| if is_open { t!("group.is_open") } else { t!("group.is_closed") };
+        let about = [name.clone(), hint].into_iter().chain(of.group().map(state));
+        item.set_accessible_label(&about.filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "));
+        show_text(&self.name, &name);
+    }
+}
+
+fn show_text(label: &gtk::Label, text: &str) {
+    label.set_text(text);
+    label.set_tooltip_text(Some(text).filter(|t| t.chars().count() > 24));
 }
 
 /// What a column shows of a sound.
@@ -67,7 +134,7 @@ impl SoundList {
             of.join(", ")
         };
         let length = |s: &Sound| s.seconds.map(format::length).unwrap_or_default();
-        self.add(&t!("column.name"), Some(SortBy::Name), 230, true, |s| s.name.clone());
+        self.add(&t!("column.name"), Some(SortBy::Name), 270, true, |s| s.name.clone());
         self.add(&t!("group.instrument"), Some(SortBy::Instrument), 100, false, |s| {
             names::instrument(&s.instrument)
         });
@@ -106,36 +173,30 @@ impl SoundList {
                 item.set_child(Some(&label));
                 return;
             }
-            label.set_hexpand(true);
-            let star = gtk::Image::from_icon_name("starred-symbolic");
-            star.update_property(&[gtk::accessible::Property::Label(&t!("column.favourite"))]);
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            row.append(&label);
-            row.append(&star);
-            add_input(&weak, item, row.upcast_ref(), |_, _, _| ());
-            item.set_child(Some(&row));
+            let cell = NameCell::new(label);
+            add_input(&weak, item, cell.row.upcast_ref(), |_, _, _| ());
+            let click = gtk::GestureClick::new();
+            let at = item.downgrade();
+            click.connect_pressed(move |click, _, _, _| {
+                let of = at.upgrade().and_then(|i| i.item()).and_then(|o| item_of(&o));
+                let Some(Item::Group(group, _)) = of else { return };
+                // (It isn't chosen by that, nor played.)
+                click.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(arrow) = click.widget() {
+                    let _ = arrow.activate_action("win.open-group", Some(&group.id.to_variant()));
+                }
+            });
+            cell.arrow.add_controller(click);
+            item.set_child(Some(&cell.row));
         });
         factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
             let Some(of) = item.item().and_then(|o| item_of(&o)) else { return };
-            let text = match (&of, of.sound()) {
-                (Item::Group(g), _) if is_name => format!("{} · {}", g.name, names::group(g)),
-                (_, Some(sound)) => shows(sound),
-                _ => return,
-            };
-            let label = match item.child() {
-                Some(row) if is_name => {
-                    if let Some(star) = row.last_child() {
-                        star.set_visible(of.is_favourite());
-                    }
-                    item.set_accessible_label(&text);
-                    row.first_child()
-                }
-                child => child,
-            };
-            if let Some(label) = label.and_downcast::<gtk::Label>() {
-                label.set_text(&text);
-                label.set_tooltip_text(Some(text.as_str()).filter(|t| t.chars().count() > 24));
+            if let Some(cell) = NameCell::of(item).filter(|_| is_name) {
+                cell.show(item, &of);
+            } else if let (Some(label), Some(sound)) = (item.child().and_downcast::<gtk::Label>(), of.sound())
+            {
+                show_text(&label, &shows(sound));
             }
         });
         let column = gtk::ColumnViewColumn::builder()

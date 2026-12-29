@@ -53,6 +53,11 @@ pub fn group(g: &Group) -> String {
     [notes, formats].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
+/// What a group is, to stand beside its name: "Multisample · 72 notes".
+pub fn group_hint(g: &Group) -> String {
+    if g.notes.is_empty() { group(g) } else { format!("{} · {}", t!("group.multisample"), group(g)) }
+}
+
 fn channels(count: u32) -> String {
     match count {
         1 => t!("sound.mono"),
