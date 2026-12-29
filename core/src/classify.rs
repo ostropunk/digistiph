@@ -194,14 +194,17 @@ impl<'a> NameWords<'a> {
 
     /// Every place where `phrase` is in the name: the index of its first word, and how many words it takes. The phrase
     /// is in small letters. It is found even if the name has it without spaces: "hi hat" in "Hihat", and "2 step" in
-    /// "2Step".
+    /// "2Step". But single letters have to stand apart: "r b" is in "R&B" and not in "RB-338".
     fn find_phrase(&self, phrase: &str) -> impl Iterator<Item = (usize, usize)> {
+        let are_single_letters =
+            phrase.contains(' ') && phrase.split(' ').all(|word| word.chars().count() == 1);
+        let min_word_count = if are_single_letters { phrase.split(' ').count() } else { 1 };
         (0..self.lowercase.len()).filter_map(move |i| {
             let mut remaining = phrase;
             for (offset, word) in self.lowercase[i..].iter().enumerate() {
                 remaining = strip_word(remaining, word)?;
                 if remaining.is_empty() {
-                    return Some((i, offset + 1));
+                    return Some((i, offset + 1)).filter(|(_, word_count)| *word_count >= min_word_count);
                 }
             }
             None
@@ -443,6 +446,8 @@ mod tests {
         assert_eq!(genre("lo-fi keys", &["Techno"]), "Lo-Fi");
         assert_eq!(genre("skweee lead", &["Techno"]), "Skweee");
         assert_eq!(genre("Kick", &["Kicks", "Popular"]), "");
+        assert_eq!(genre("Keys", &["R&B"]), "Soul");
+        assert_eq!(genre("RB-338 Kick", &[]), "");
     }
 
     #[test]

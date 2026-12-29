@@ -17,7 +17,7 @@ pub fn file_size(bytes: u64) -> String {
 pub fn duration(seconds: f64) -> String {
     let with_unit = |number: String| format!("{} s", crate::lang::decimal(number));
     match seconds {
-        unix_secs if unix_secs < 9.995 => with_unit(format!("{unix_secs:.2}")),
+        secs if secs < 9.995 => with_unit(format!("{secs:.2}")),
         secs if secs < 59.95 => with_unit(format!("{secs:.1}")),
         secs => {
             let whole_secs = secs.round() as u64;

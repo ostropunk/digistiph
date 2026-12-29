@@ -50,7 +50,7 @@ const SCAN_DELAY: Duration = Duration::from_millis(800);
 
 /// The longest wait for the folders to be left alone. After this they are scanned anyway: else a file that is written
 /// to for an hour, such as a recording, would keep other new sounds from showing.
-const MAX_SCAN_DELAY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+const MAX_SCAN_DELAY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 /// How long to wait before trying again after a scan has failed, perhaps because another program has the library
 /// locked. The wait doubles with each failure in a row, up to `MAX_RETRY_DELAY`: some faults last, such as a full
@@ -195,6 +195,7 @@ impl Scanner {
                 let mut failures = ScanFailures::default();
                 // Since when a scan has been waiting to be made.
                 let mut waiting_since: Option<Instant> = None;
+                let mut last_command: Option<Instant> = None;
                 loop {
                     // (The first backup waits for the first scan, so that what that finds is in it.)
                     if !has_scan_pending && !is_damaged && Instant::now() >= next_backup {
@@ -259,6 +260,9 @@ impl Scanner {
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
                     };
+                    if command.is_some() {
+                        last_command = Some(Instant::now());
+                    }
                     match command {
                         Some(ScannerCommand::Scan) if is_damaged => {}
                         Some(ScannerCommand::Scan) => {
@@ -293,9 +297,10 @@ impl Scanner {
                             failures = ScanFailures::default();
                         }
                         None => {
-                            has_scan_pending = false;
-                            let is_quiet =
-                                waiting_since.take().is_none_or(|since| since.elapsed() < MAX_SCAN_DELAY);
+                            waiting_since = None;
+                            let is_quiet = last_command.is_none_or(|time| time.elapsed() >= SCAN_DELAY);
+                            // (If files are still coming, another scan has to follow, even if these were the last.)
+                            has_scan_pending = !is_quiet;
                             unavailable_roots = update_watches(&conn, &unavailable_roots);
                             let _ = event_sender.send_blocking(ScannerEvent::ScanRunning(true));
                             let scan_start = std::time::Instant::now();
@@ -342,5 +347,35 @@ impl Scanner {
 
     pub fn send(&self, command: ScannerCommand) {
         let _ = self.command_sender.send(command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    /// The window asks about new zip files only after a quiet scan, so that one has to come, also after scans that
+    /// failed for longer than `MAX_SCAN_DELAY`.
+    #[test]
+    fn a_scan_that_works_after_failures_is_quiet() {
+        let temp_dir = TempDir::new("scanner-failures");
+        let root = temp_dir.path().join("Packs");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        let library_path = temp_dir.path().join("library.db");
+        let conn = library::open(&library_path).unwrap();
+        library::add_root(&conn, &root).unwrap();
+        conn.execute_batch("ALTER TABLE sounds RENAME TO hidden_sounds").unwrap();
+        let (_scanner, events) = Scanner::start(library_path);
+        let next_scan = || loop {
+            if let ScannerEvent::Scanned { is_quiet, .. } = events.recv_blocking().unwrap() {
+                return is_quiet;
+            }
+        };
+        // (Failures are counted: the waits after them are 0.3, 0.6 and 1.2 seconds.)
+        (0..3).for_each(|_| drop(next_scan()));
+        conn.execute_batch("ALTER TABLE hidden_sounds RENAME TO sounds").unwrap();
+        assert!(next_scan());
     }
 }
