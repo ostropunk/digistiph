@@ -435,6 +435,7 @@ impl Window {
         });
         add("close-kit", |w| w.close_collection());
         add("export", |w| w.export());
+        add("send", |w| w.send());
         add("stop", |w| w.stop.borrow().store(true, std::sync::atomic::Ordering::Relaxed));
         add("heard-to-new-kit", |w| w.new_collection(library::Kind::Kit, w.heard()));
         add("heard-to-new-pack", |w| w.new_collection(library::Kind::Pack, w.heard()));

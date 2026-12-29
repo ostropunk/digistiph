@@ -10,7 +10,8 @@ url='https://localhost'  # not published
 license=('MIT')
 depends=('gtk4' 'libadwaita' 'glib2' 'pango' 'cairo' 'graphene' 'alsa-lib' 'libgcc' 'glibc')
 optdepends=('pipewire-alsa: sound through PipeWire'
-            'libpulse: shows when the computer is muted')
+            'libpulse: shows when the computer is muted'
+            'elektroid: sends kits to the Digitakt II')
 makedepends=('cargo' 'git')
 options=('!lto' '!debug')
 source=("$pkgname::git+file://${DIGISTIPH_REPO:-$HOME/src/digistiph}#branch=main")

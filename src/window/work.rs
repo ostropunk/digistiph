@@ -1,4 +1,4 @@
-//! What takes a while: folders and zip files into the library, and exports. All of it off the window's thread.
+//! What takes a while: folders and zip files into the library, exports, and what goes to the Digitakt. All of it off the window's thread.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::dialogs::{self, FolderAct};
+use crate::digitakt::{self, Elektroid};
 use crate::library::ZipState;
 use crate::scanner::Command;
 use crate::{export, fsx, library, settings, ui, zips};
@@ -254,12 +255,9 @@ impl Window {
             self.scanner.send(Command::Scan);
             self.tell(&tn!("zip.done", count));
         }
-        if !out.failed.is_empty() {
-            let line =
-                |(zip, e): &(PathBuf, zips::Error)| t!("error.file", name = fsx::name_of(zip), error = e);
-            let lines: Vec<String> = out.failed.iter().map(line).collect();
-            dialogs::tell_all(&self.window, &t!("zip.done_heading"), &lines);
-        }
+        let failed: Vec<(String, String)> =
+            out.failed.iter().map(|(zip, e)| (fsx::name_of(zip), e.to_string())).collect();
+        self.tell_failed(&t!("zip.done_heading"), &failed);
         count
     }
 
@@ -268,8 +266,7 @@ impl Window {
         if self.tells_busy() {
             return;
         }
-        let sounds: Vec<(i64, PathBuf)> =
-            self.panel.items.borrow().iter().map(|i| (i.position, i.path.clone())).collect();
+        let sounds = self.open_sounds();
         if sounds.is_empty() {
             return self.tell(&t!("export.nothing"));
         }
@@ -280,19 +277,90 @@ impl Window {
             let Some((into, channels)) = asked else { return };
             settings::set_export_folder(&into);
             settings::set_export_channels(channels);
-            let name = open.name.clone();
+            let folder = match export::new_folder(&into, &open.name) {
+                Ok(folder) => folder,
+                Err(e) => return w.tell(&t!("error.file", name = open.name, error = e)),
+            };
+            // Before anything is in it: its sounds are in the library already.
+            let roots = library::roots(&w.conn).unwrap_or_default();
+            let left_out = export::in_library(&folder, &roots);
+            if let Some(folder) = &left_out {
+                w.scanner.send(Command::LeaveOut(folder.clone()));
+            }
             let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
-                let text = t!("export.working", name = name);
+                let text = t!("export.working", name = open.name);
                 let mut progress =
                     |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
-                export::export(&sounds, &into, &name, channels, stop, &mut progress)
+                export::export(&sounds, folder, channels, stop, &mut progress)
+            };
+            let Some(done) = w.work(work).await else { return };
+            if let (0, Some(folder)) = (done.sounds, left_out) {
+                w.scanner.send(Command::TakeBackIn(folder));
+            }
+            w.tell_exported(&done);
+        });
+    }
+
+    /// The sounds of the open kit or pack, each with its number.
+    fn open_sounds(&self) -> Vec<(i64, PathBuf)> {
+        self.panel.items.borrow().iter().map(|i| (i.position, i.path.clone())).collect()
+    }
+
+    /// Sends the open kit or pack to the Digitakt II, if there is one and the user says yes.
+    pub(super) fn send(self: &This) {
+        let (Some(open), Some(elektroid)) = (self.panel.open.borrow().clone(), Elektroid::find()) else {
+            return;
+        };
+        let sounds = self.open_sounds();
+        if self.tells_busy() || sounds.is_empty() {
+            return;
+        }
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            let e = elektroid.clone();
+            if let Ok(Err(e)) = gio::spawn_blocking(move || e.digitakt()).await {
+                return w.tell(&e.to_string());
+            }
+            // (Asked twice while it looked.)
+            if w.window.visible_dialog().is_some() {
+                return;
+            }
+            let channels = settings::export_channels();
+            let Some(channels) = dialogs::send(&w.window, &open.name, sounds.len(), channels).await else {
+                return;
+            };
+            settings::set_export_channels(channels);
+            let name = open.name.clone();
+            let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
+                let text = t!("send.working", name = name);
+                let mut progress =
+                    |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
+                let place = glib::user_cache_dir().join("digistiph");
+                elektroid.send(&sounds, &name, channels, &place, stop, &mut progress)
             };
             match w.work(work).await {
-                Some(Ok(done)) => w.tell_exported(&done),
+                Some(Ok(sent)) => w.tell_sent(&sent),
                 Some(Err(e)) => w.tell(&t!("error.file", name = open.name, error = e)),
                 None => {}
             }
         });
+    }
+
+    fn tell_sent(self: &This, sent: &digitakt::Sent) {
+        if sent.was_stopped {
+            self.tell(&tn!("send.stopped", sent.sounds, folder = sent.folder));
+        } else if sent.sounds > 0 {
+            self.tell(&tn!("send.done", sent.sounds, folder = sent.folder));
+        }
+        self.tell_failed(&t!("send.failed_heading"), &sent.failed);
+    }
+
+    fn tell_failed(&self, heading: &str, failed: &[(String, String)]) {
+        if !failed.is_empty() {
+            let lines: Vec<String> =
+                failed.iter().map(|(n, e)| t!("error.file", name = n, error = e)).collect();
+            dialogs::tell_all(&self.window, heading, &lines);
+        }
     }
 
     fn tell_exported(self: &This, done: &export::Exported) {
@@ -311,11 +379,7 @@ impl Window {
             });
             self.show_toast(toast);
         }
-        if !done.failed.is_empty() {
-            let lines: Vec<String> =
-                done.failed.iter().map(|(n, e)| t!("error.file", name = n, error = e)).collect();
-            dialogs::tell_all(&self.window, &t!("export.failed_heading"), &lines);
-        }
+        self.tell_failed(&t!("export.failed_heading"), &done.failed);
     }
 
     pub(super) fn launch_folder(&self, folder: &Path) {

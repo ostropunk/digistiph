@@ -464,6 +464,35 @@ pub fn folders(
     dialog.present(Some(parent));
 }
 
+/// A list with a row to choose the channels in, and that row.
+fn channels_row(channels: Channels) -> (gtk::ListBox, adw::ComboRow) {
+    let rows =
+        gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let named = Channels::ALL.map(|c| match c {
+        Channels::AsTheyAre => t!("export.as_they_are"),
+        Channels::Mono => t!("export.mono"),
+        Channels::Stereo => t!("export.stereo"),
+    });
+    let named = named.each_ref().map(String::as_str);
+    let which =
+        adw::ComboRow::builder().title(t!("export.channels")).model(&gtk::StringList::new(&named)).build();
+    which.set_selected(Channels::ALL.iter().position(|c| *c == channels).unwrap_or(0) as u32);
+    rows.append(&which);
+    (rows, which)
+}
+
+fn chosen_channels(row: &adw::ComboRow) -> Channels {
+    Channels::ALL.get(row.selected() as usize).copied().unwrap_or_default()
+}
+
+/// Says too if a project on the Digitakt has no room for so many sounds.
+fn with_most(body: String, count: usize) -> String {
+    if count <= library::PROJECT_MOST {
+        return body;
+    }
+    format!("{body}\n\n{}", t!("export.too_many", most = library::PROJECT_MOST))
+}
+
 /// Asks how to export; gives the folder to make the new one in, and the channels.
 pub async fn export(
     window: &adw::ApplicationWindow,
@@ -477,18 +506,7 @@ pub async fn export(
         .or_else(|| glib::user_special_dir(glib::UserDirectory::Music))
         .unwrap_or_else(glib::home_dir);
     let folder = Rc::new(RefCell::new(folder));
-    let rows =
-        gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let named = Channels::ALL.map(|c| match c {
-        Channels::AsTheyAre => t!("export.as_they_are"),
-        Channels::Mono => t!("export.mono"),
-        Channels::Stereo => t!("export.stereo"),
-    });
-    let named = named.each_ref().map(String::as_str);
-    let which =
-        adw::ComboRow::builder().title(t!("export.channels")).model(&gtk::StringList::new(&named)).build();
-    which.set_selected(Channels::ALL.iter().position(|c| *c == channels).unwrap_or(0) as u32);
-    rows.append(&which);
+    let (rows, which) = channels_row(channels);
     let place = adw::ActionRow::builder()
         .title(t!("export.folder"))
         .subtitle(glib::markup_escape_text(&folder.borrow().to_string_lossy()))
@@ -510,10 +528,7 @@ pub async fn export(
             }
         });
     });
-    let mut body = tn!("export.body", count);
-    if count > library::PROJECT_MOST {
-        body = format!("{body}\n\n{}", t!("export.too_many", most = library::PROJECT_MOST));
-    }
+    let body = with_most(tn!("export.body", count), count);
     let dialog = adw::AlertDialog::builder()
         .heading(t!("export.title", name = name))
         .body(body)
@@ -522,8 +537,23 @@ pub async fn export(
     if !ui::ask(&dialog, window, &t!("export.button"), false).await {
         return None;
     }
-    let channels = Channels::ALL.get(which.selected() as usize).copied().unwrap_or_default();
-    Some((folder.borrow().clone(), channels))
+    Some((folder.borrow().clone(), chosen_channels(&which)))
+}
+
+/// Asks whether to send to the Digitakt II; gives the channels.
+pub async fn send(
+    window: &adw::ApplicationWindow,
+    name: &str,
+    count: usize,
+    channels: Channels,
+) -> Option<Channels> {
+    let (rows, which) = channels_row(channels);
+    let dialog = adw::AlertDialog::builder()
+        .heading(t!("send.title", name = name))
+        .body(with_most(tn!("send.body", count), count))
+        .extra_child(&rows)
+        .build();
+    ui::ask(&dialog, window, &t!("send.button"), false).await.then(|| chosen_channels(&which))
 }
 
 pub async fn choose_folder(

@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::{This, Window};
+use crate::digitakt::Elektroid;
 use crate::library::{self, Collection, Item, Kind, SLOTS};
 use crate::panel::Act;
 use crate::{browse, dialogs, fsx, ui};
@@ -54,7 +55,9 @@ impl Window {
     /// Shows which kit or pack is open, everywhere but in the panel. `all`: those there are.
     pub(super) fn show_open(&self, all: &[Collection]) {
         self.bar.show_add(self.panel.open.borrow().as_ref().map(|c| c.name.as_str()));
-        self.enable("export", !self.panel.items.borrow().is_empty());
+        let has_sounds = !self.panel.items.borrow().is_empty();
+        self.enable("export", has_sounds);
+        self.enable("send", has_sounds && Elektroid::find().is_some());
         self.sidebar.show_collections(all, self.panel.open_id());
     }
 

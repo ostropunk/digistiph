@@ -98,6 +98,17 @@ Ctrl+Z takes back a change to sorting, machines, kits and packs, up to 100 steps
 anything: if the folder is there, the new one gets a number. It tells you when there are more sounds than the 1016
 that a Digitakt II project has room for.
 
+An export into a folder of the library is left out of the library, so that its sounds don't show twice. **Folders**
+in the menu lists it, and can take it back in.
+
+## Sending to the Digitakt II
+
+**Send to Digitakt…** (Ctrl+Shift+S) converts the sounds as an export does and sends them by USB into a new folder on
+the Digitakt: `Digistiph/Name of the kit`. Nothing on the Digitakt is replaced, moved or deleted: if the folder is
+there, the new one gets a number, and Digistiph checks that the new folder is empty before it sends. Names are cut to
+32 characters, and characters that the Digitakt lacks become `-`. Digistiph asks first, and reminds you to save your project. The button shows when
+Elektroid is installed. It sends sounds only, not the Digitakt's own kits: you choose the sounds on its tracks.
+
 ## Backups
 
 Digistiph backs up its library once a day when something has changed. `digistiph backups` lists the backups, and

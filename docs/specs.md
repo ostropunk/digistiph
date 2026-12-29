@@ -1,7 +1,7 @@
 # How Digistiph is built
 
 Rust 2024. `src/` has three parts: the core, which knows nothing of GTK (`library`, `scanner`, `classify`, `audio`,
-`browse`, `zips`, `export`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
+`browse`, `zips`, `export`, `digitakt`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
 `filterbar`, `panel`, `playbar`, `dialogs`). The list and the grid share `items` (the model, what is chosen, dragging), and
 the sidebar and the filters share `rows`. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there.
 
@@ -12,6 +12,9 @@ the sidebar and the filters share `rows`. It started from Apertiph's code: the s
 - The **scanner** watches the folders and has its own connection. It reads new files on several threads.
 - The **player** reads a file on one thread and plays on the sound card's.
 - The **shapes** on the tiles are read on two threads, those asked for last first, and only for tiles on the screen.
+
+Sounds go to the Digitakt II with `elektroid-cli` (Elektroid 3.4, GPL-3.0, run as its own program and not part of
+Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/digistiph` first, and removed when sent.
 
 Whether the computer's sound is off is heard from `pactl subscribe`. Without `pactl` it counts as on.
 

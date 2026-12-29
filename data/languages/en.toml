@@ -162,7 +162,7 @@ folder = "Folder"
 added = "Added"
 
 [window]
-busy = "Something is being unpacked or exported. Try again when that is done."
+busy = "Something is being unpacked, exported or sent. Try again when that is done."
 stopping = "Stopping…"
 library = "Library"
 grid = "Folders and packs as tiles"
@@ -264,6 +264,7 @@ empty_slot = "Empty"
 slot = "Slot {nr}: {name}"
 slot_key = "Key {key}"
 missing = "The file is gone"
+send = "Send to Digitakt…"
 export = "Export…"
 close = "Close"
 more = "More"
@@ -295,6 +296,20 @@ open = "Open Folder"
 failed_heading = "Not All Sounds Were Exported"
 stopped = { one = "Stopped after {count} sound", other = "Stopped after {count} sounds" }
 
+[send]
+not_there = "No Digitakt II found. Turn it on, connect it by USB, and try again."
+no_answer = "the Digitakt II doesn’t answer"
+title = "Send “{name}” to the Digitakt II?"
+body = { one = "{count} sound goes into a new folder on the Digitakt, in the folder Digistiph. Nothing there is replaced. Save your project on the Digitakt first.", other = "{count} sounds go into a new folder on the Digitakt, in the folder Digistiph. Nothing there is replaced. Save your project on the Digitakt first." }
+button = "Send"
+working = "Sending “{name}” to the Digitakt II"
+done = { one = "{count} sound sent to {folder} on the Digitakt", other = "{count} sounds sent to {folder} on the Digitakt" }
+stopped = { one = "Stopped after {count} sound, in {folder} on the Digitakt", other = "Stopped after {count} sounds, in {folder} on the Digitakt" }
+no_folder = "the Digitakt II didn’t make a new, empty folder, so nothing was sent"
+not_shown = "it was sent, but the Digitakt doesn’t show it"
+not_checked = "the Digitakt stopped answering, so it isn’t known whether all sounds are there"
+failed_heading = "Not All Sounds Were Sent"
+
 [about]
 comments = "Finds, sorts and plays samples, and builds kits and packs for the Digitakt II"
 
@@ -320,6 +335,7 @@ put_in_slot = "Put in the chosen slot, in place of what is there"
 play_slots = "In a kit: play slots, four on each row of keys"
 move_slot = "Move a sound up or down"
 empty_slot = "Take a sound out"
+send = "Send the open kit or pack to the Digitakt II"
 export = "Export the open kit or pack"
 close_kit = "Close the kit or pack"
 the_menu = "Menu"

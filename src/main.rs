@@ -6,6 +6,7 @@ mod audio;
 mod browse;
 mod classify;
 mod dialogs;
+mod digitakt;
 mod export;
 mod filterbar;
 mod format;

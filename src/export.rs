@@ -21,7 +21,7 @@ pub struct Exported {
 }
 
 /// A name that every file system takes, and the Digitakt II's too.
-fn safe(name: &str) -> String {
+pub fn safe(name: &str) -> String {
     let ok = |c: char| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c };
     let name: String = name.chars().map(ok).collect();
     let name = name.trim().trim_start_matches('.').trim_end_matches('.').trim();
@@ -34,7 +34,7 @@ fn safe(name: &str) -> String {
 }
 
 /// The bytes of the sound's file as the Digitakt II takes it.
-fn convert(path: &Path, channels: Channels) -> Result<Vec<u8>, audio::Error> {
+pub fn convert(path: &Path, channels: Channels) -> Result<Vec<u8>, audio::Error> {
     let sound = audio::read(path, audio::LONGEST_SECS)?;
     // (The Digitakt II has 400 MB of memory for a whole project.)
     if sound.is_cut {
@@ -43,36 +43,43 @@ fn convert(path: &Path, channels: Channels) -> Result<Vec<u8>, audio::Error> {
     Ok(audio::wav_16(&audio::at_rate(audio::with_channels(sound, channels), RATE)?))
 }
 
-/// Writes `sounds` (each with its number) into a new folder in `into`, called `name`, or that with a
-/// number if there is one already.
-pub fn export(
-    sounds: &[(i64, PathBuf)],
-    into: &Path,
-    name: &str,
-    channels: Channels,
-    stop: &AtomicBool,
-    progress: &mut dyn FnMut(usize, usize),
-) -> std::io::Result<Exported> {
+/// The name for a sound among `sounds`, its number first.
+pub fn numbered(sounds: &[(i64, PathBuf)], nr: i64, path: &Path) -> String {
+    let last = sounds.iter().map(|(nr, _)| *nr).max().unwrap_or(0);
+    let digits = last.to_string().len().max(2);
+    format!("{nr:0digits$} {}", safe(&fsx::stem_of(path)))
+}
+
+/// Makes a folder in `into` called `name`, or that with a number if there is one already.
+pub fn new_folder(into: &Path, name: &str) -> std::io::Result<PathBuf> {
     fsx::make_folder(into)?;
     let name = Some(safe(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Digistiph".into());
     let mut n = 1;
-    let folder = loop {
+    loop {
         let folder = into.join(if n == 1 { name.clone() } else { format!("{name} {n}") });
         match std::fs::create_dir(&folder) {
-            Ok(()) => break folder,
+            Ok(()) => return Ok(folder),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             Err(e) => return Err(e),
         }
-    };
-    let last = sounds.iter().map(|(nr, _)| *nr).max().unwrap_or(0);
-    let digits = last.to_string().len().max(2);
+    }
+}
+
+/// Writes `sounds` (each with its number) into `folder`, a new one. It is removed if none could be.
+pub fn export(
+    sounds: &[(i64, PathBuf)],
+    folder: PathBuf,
+    channels: Channels,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Exported {
     let mut out = Exported { folder, sounds: 0, failed: vec![], was_stopped: false };
     // (On several threads, but few: a long sound takes much memory.)
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
     let next = AtomicUsize::new(0);
     let (tell, told) = mpsc::channel();
     let write = |(nr, path): &(i64, PathBuf)| -> Result<(), audio::Error> {
-        let to = out.folder.join(format!("{nr:0digits$} {}.wav", safe(&fsx::stem_of(path))));
+        let to = out.folder.join(format!("{}.wav", numbered(sounds, *nr, path)));
         Ok(fsx::write_new(&to, &convert(path, channels)?)?)
     };
     let mut written = std::thread::scope(|s| {
@@ -107,7 +114,14 @@ pub fn export(
         // (Only if it is empty.)
         let _ = std::fs::remove_dir(&out.folder);
     }
-    Ok(out)
+    out
+}
+
+/// `folder` as the library has it, if it is in one of its folders, `roots`: an export there is left out of it, or
+/// its sounds would show twice. (It can be reached by another way, through a link.)
+pub fn in_library(folder: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let real = folder.canonicalize().ok()?;
+    roots.iter().find_map(|root| Some(root.join(real.strip_prefix(root.canonicalize().ok()?).ok()?)))
 }
 
 #[cfg(test)]
@@ -117,7 +131,8 @@ mod tests {
     use crate::testutil::TempDir;
 
     fn all(sounds: &[(i64, PathBuf)], into: &Path, name: &str, channels: Channels) -> Exported {
-        export(sounds, into, name, channels, &AtomicBool::new(false), &mut |_, _| {}).unwrap()
+        let folder = new_folder(into, name).unwrap();
+        export(sounds, folder, channels, &AtomicBool::new(false), &mut |_, _| {})
     }
 
     #[test]
@@ -160,5 +175,21 @@ mod tests {
         assert_eq!(safe(" .. "), "");
         assert_eq!(safe(&"å".repeat(300)).len(), 200);
         assert_eq!(safe("F#2 kick"), "F#2 kick");
+    }
+
+    #[test]
+    fn an_export_in_the_library() {
+        let d = TempDir::new("export-library");
+        let (root, other) = (d.path().join("Samples"), d.path().join("Other"));
+        let kit = new_folder(&root.join("Out"), "Kit").unwrap();
+        fsx::make_folder(&other).unwrap();
+        let roots = [other.join("gone"), root.clone()];
+        assert_eq!(in_library(&kit, &roots), Some(kit.clone()));
+        assert_eq!(in_library(&new_folder(&other, "Kit").unwrap(), &roots), None);
+        // Through a link: as the library has it.
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert_eq!(in_library(&link.join("Out/Kit"), &roots), Some(kit));
+        assert_eq!(in_library(&root.join("Out/Kit"), &[link.clone()]), Some(link.join("Out/Kit")));
     }
 }

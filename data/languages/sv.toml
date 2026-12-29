@@ -163,7 +163,7 @@ folder = "Mapp"
 added = "Tillagt"
 
 [window]
-busy = "Något håller på att packas upp eller exporteras. Försök igen när det är klart."
+busy = "Något håller på att packas upp, exporteras eller skickas. Försök igen när det är klart."
 stopping = "Stoppar…"
 library = "Bibliotek"
 grid = "Mappar och paket som rutor"
@@ -265,6 +265,7 @@ empty_slot = "Tom"
 slot = "Plats {nr}: {name}"
 slot_key = "Tangent {key}"
 missing = "Filen är borta"
+send = "Skicka till Digitakt…"
 export = "Exportera…"
 close = "Stäng"
 more = "Mer"
@@ -296,6 +297,20 @@ open = "Öppna mappen"
 failed_heading = "Alla ljud exporterades inte"
 stopped = { one = "Stoppat efter {count} ljud", other = "Stoppat efter {count} ljud" }
 
+[send]
+not_there = "Ingen Digitakt II hittades. Slå på den, anslut den med USB och försök igen."
+no_answer = "Digitakt II svarar inte"
+title = "Skicka ”{name}” till Digitakt II?"
+body = { one = "{count} ljud läggs i en ny mapp på Digitakt, i mappen Digistiph. Inget där ersätts. Spara ditt projekt på Digitakt först.", other = "{count} ljud läggs i en ny mapp på Digitakt, i mappen Digistiph. Inget där ersätts. Spara ditt projekt på Digitakt först." }
+button = "Skicka"
+working = "Skickar ”{name}” till Digitakt II"
+done = { one = "{count} ljud skickat till {folder} på Digitakt", other = "{count} ljud skickade till {folder} på Digitakt" }
+stopped = { one = "Stoppat efter {count} ljud, i {folder} på Digitakt", other = "Stoppat efter {count} ljud, i {folder} på Digitakt" }
+no_folder = "Digitakt II skapade ingen ny, tom mapp, så inget skickades"
+not_shown = "det skickades, men Digitakt visar det inte"
+not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud är där"
+failed_heading = "Alla ljud skickades inte"
+
 [about]
 comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till Digitakt II"
 
@@ -321,6 +336,7 @@ put_in_slot = "Lägg på den valda platsen, i stället för det som finns där"
 play_slots = "I ett kit: spela platser, fyra på varje tangentrad"
 move_slot = "Flytta ett ljud uppåt eller nedåt"
 empty_slot = "Ta ut ett ljud"
+send = "Skicka det öppna kitet eller paketet till Digitakt II"
 export = "Exportera det öppna kitet eller paketet"
 close_kit = "Stäng kitet eller paketet"
 the_menu = "Meny"

@@ -65,6 +65,7 @@ pub const KEYS: &[Key] = &[
     listed(KITS, "keys.move_slot", "<Alt>Up <Alt>Down"),
     listed(KITS, "keys.empty_slot", "Delete"),
     key(KITS, "keys.export", "win.export", &["<Ctrl><Shift>e"], "<Ctrl><Shift>e"),
+    key(KITS, "keys.send", "win.send", &["<Ctrl><Shift>s"], "<Ctrl><Shift>s"),
     key(KITS, "keys.close_kit", "win.close-kit", &["<Ctrl><Shift>w"], "<Ctrl><Shift>w"),
 
     listed(WINDOW, "keys.the_menu", "F10"),

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
+use crate::digitakt::Elektroid;
 use crate::items::Dragged;
 use crate::library::{Collection, Item, Kind, SLOTS};
 use crate::{fsx, keys, ui};
@@ -68,17 +69,29 @@ impl Panel {
             .vexpand(true)
             .child(&rows)
             .build();
-        let export = gtk::Button::builder()
-            .label(t!("kit.export"))
-            .action_name("win.export")
-            .css_classes(["suggested-action", "pill"])
+        let buttons = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
             .halign(gtk::Align::Center)
             .margin_top(8)
             .margin_bottom(10)
             .build();
+        let add_button = |label: String, action: &str, is_main: bool| {
+            let button =
+                gtk::Button::builder().label(label).action_name(action).css_classes(["pill"]).build();
+            if is_main {
+                button.add_css_class("suggested-action");
+            }
+            buttons.append(&button);
+        };
+        let can_send = Elektroid::find().is_some();
+        if can_send {
+            add_button(t!("kit.send"), "win.send", true);
+        }
+        add_button(t!("kit.export"), "win.export", !can_send);
         let widget = adw::ToolbarView::builder().content(&scroll).build();
         widget.add_top_bar(&header);
-        widget.add_bottom_bar(&export);
+        widget.add_bottom_bar(&buttons);
         let panel = Rc::new(Panel {
             widget,
             title,

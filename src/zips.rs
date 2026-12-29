@@ -167,15 +167,6 @@ pub fn free_room(dir: &Path) -> Option<u64> {
     info.has_attribute(free).then(|| info.attribute_uint64(free))
 }
 
-/// The folder a pack is unpacked in until it is whole. Removed again unless it got its name.
-struct Unfinished(PathBuf);
-
-impl Drop for Unfinished {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// What unpacking a zip file gives.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contents {
@@ -360,12 +351,11 @@ pub fn unpack(
     fsx::make_folder(packs)?;
     let _promise = promises.make(packs, total)?;
 
-    let part = Unfinished(packs.join(fsx::name_of_unfinished()));
-    std::fs::create_dir(&part.0)?;
+    let part = fsx::Unfinished::in_folder(packs)?;
     let mut done = 0;
     let mut buffer = vec![0; 256 * 1024];
     for w in &wanted {
-        let to = part.0.join(&w.to);
+        let to = part.path().join(&w.to);
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -397,7 +387,7 @@ pub fn unpack(
     // (Another pack may have got the name meanwhile.)
     let folder = loop {
         let folder = packs.join(contents.free_name(zip, packs)?);
-        match fsx::rename_new(&part.0, &folder) {
+        match fsx::rename_new(part.path(), &folder) {
             Ok(()) => break folder,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),

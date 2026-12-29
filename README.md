@@ -36,10 +36,10 @@ packaging/arch/local-repo.sh
 sudo pacman -Syu digistiph
 ```
 
-## Send an export to the Digitakt II
+## Send to the Digitakt II
 
-Digistiph makes the files; another program sends them. Elektron's Transfer doesn't run on Linux, but
-[Elektroid](https://github.com/dagargo/elektroid) does the same job there.
+Install [Elektroid](https://github.com/dagargo/elektroid) and connect the Digitakt II by USB. An open kit or pack then
+has the button **Send to Digitakt…**. Without Elektroid you can still export, and send the files another way.
 
 ## Licence
 

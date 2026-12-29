@@ -102,8 +102,31 @@ pub fn make_folder(dir: &Path) -> io::Result<()> {
 /// How long a `.digistiph-….part` file is left alone, whoever wrote it.
 const KEEP_PART_SECS: i64 = 24 * 3600;
 
+/// A hidden folder for what isn't finished. Removed again, unless it got another name.
+pub struct Unfinished(PathBuf);
+
+impl Unfinished {
+    pub fn in_folder(dir: &Path) -> io::Result<Unfinished> {
+        make_folder(dir)?;
+        tidy_once(dir);
+        let folder = Unfinished(dir.join(name_of_unfinished()));
+        fs::create_dir(&folder.0)?;
+        Ok(folder)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The hidden name of a folder that something is being unpacked in.
-pub fn name_of_unfinished() -> String {
+fn name_of_unfinished() -> String {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
     format!(".digistiph-{}-{n}.unpacking", std::process::id())
