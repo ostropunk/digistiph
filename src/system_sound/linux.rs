@@ -21,7 +21,7 @@ pub struct System {
     listener: RefCell<Option<gio::Subprocess>>,
     on_muted: Box<dyn Fn(bool)>,
     /// Waits for a moment without changes before asking, for turning the volume gives many changes in a row.
-    check_delay: ui::Rest,
+    check_delay: ui::DelayedCall,
 }
 
 impl Drop for System {
@@ -61,7 +61,7 @@ impl System {
         let system = Rc::new(System {
             listener: RefCell::default(),
             on_muted: Box::new(on_muted),
-            check_delay: ui::Rest::default(),
+            check_delay: ui::DelayedCall::default(),
         });
         let weak = Rc::downgrade(&system);
         glib::spawn_future_local(async move {
@@ -94,7 +94,7 @@ impl System {
     /// Asks `pactl` whether the sound is off now, and passes the answer on.
     fn check_muted(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.check_delay.after(40, move || {
+        self.check_delay.call_after(40, move || {
             glib::spawn_future_local(async move {
                 let Ok(process) = start_pactl(&["get-sink-mute", "@DEFAULT_SINK@"]) else { return };
                 let output = process.communicate_utf8_future(None).await.ok().and_then(|(text, _)| text);

@@ -5,35 +5,35 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::rows::{Contents, OnPick, Pick, Row, Rows};
+use crate::rows::{ChoiceList, ChoiceRow, FilterContents, OnRowAction, RowAction};
 use digistiph_core::browse::Facet;
 use digistiph_core::library::{Collection, CollectionKind};
 use digistiph_core::names;
 
-/// The groups here. (The rest are only among the filters.)
+/// The groups in the sidebar. (Format is only among the filters.)
 const GROUPS: [Facet; 5] = [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag];
 
-struct Group {
+struct Section {
     expander: gtk::Expander,
-    rows: Rc<Rows>,
+    rows: Rc<ChoiceList>,
 }
 
 pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
-    top: Group,
-    collections: Group,
-    groups: Vec<(Facet, Group)>,
+    top_section: Section,
+    collection_section: Section,
+    facet_sections: Vec<(Facet, Section)>,
 }
 
 impl Sidebar {
-    pub fn new(on_pick: OnPick) -> Sidebar {
+    pub fn new(on_pick: OnRowAction) -> Sidebar {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
         column.set_margin_top(6);
         column.set_margin_bottom(12);
         column.set_margin_start(6);
         column.set_margin_end(6);
-        let make = |title: Option<&str>| {
-            let rows = Rows::new(on_pick.clone());
+        let make_section = |title: Option<&str>| {
+            let rows = ChoiceList::new(on_pick.clone());
             let expander = gtk::Expander::builder().expanded(true).build();
             match title {
                 Some(title) => {
@@ -45,67 +45,67 @@ impl Sidebar {
                 }
                 None => column.append(&rows.list),
             }
-            Group { expander, rows }
+            Section { expander, rows }
         };
-        let top = make(None);
-        let collections = make(Some(&t!("sidebar.collections")));
-        let groups = GROUPS.map(|f| (f, make(Some(&names::facet(f))))).into();
+        let top_section = make_section(None);
+        let collection_section = make_section(Some(&t!("sidebar.collections")));
+        let facet_sections = GROUPS.map(|facet| (facet, make_section(Some(&names::facet(facet))))).into();
         let widget = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&column)
             .vexpand(true)
             .build();
-        Sidebar { widget, top, collections, groups }
+        Sidebar { widget, top_section, collection_section, facet_sections }
     }
 
     /// The kits and packs, and which of them is open.
-    pub fn show_collections(&self, all: &[Collection], open: Option<i64>) {
-        let of = |k: &Collection| Row {
-            pick: Pick::Open(k.id),
-            name: k.name.clone(),
-            count: Some(k.sound_count),
-            is_on: open == Some(k.id),
-            icon: Some(if k.kind == CollectionKind::Kit {
+    pub fn show_collections(&self, collections: &[Collection], open_id: Option<i64>) {
+        let make_row = |collection: &Collection| ChoiceRow {
+            action: RowAction::OpenCollection(collection.id),
+            name: collection.name.clone(),
+            count: Some(collection.sound_count),
+            is_on: open_id == Some(collection.id),
+            icon: Some(if collection.kind == CollectionKind::Kit {
                 "view-grid-symbolic"
             } else {
                 "view-list-symbolic"
             }),
         };
-        self.collections.rows.fill(all.iter().map(of).collect());
-        self.collections.expander.set_visible(!all.is_empty());
+        self.collection_section.rows.show_rows(collections.iter().map(make_row).collect());
+        self.collection_section.expander.set_visible(!collections.is_empty());
     }
 
-    pub fn show(&self, c: &Contents) {
-        let f = c.filter;
-        self.top.rows.fill(vec![
-            Row {
-                pick: Pick::All,
+    pub fn show_contents(&self, contents: &FilterContents) {
+        let filter = contents.filter;
+        self.top_section.rows.show_rows(vec![
+            ChoiceRow {
+                action: RowAction::ShowAll,
                 name: t!("sidebar.all"),
-                count: Some(c.all),
-                is_on: f.is_empty(),
+                count: Some(contents.sound_count),
+                is_on: filter.is_empty(),
                 icon: Some("audio-x-generic-symbolic"),
             },
-            Row {
-                pick: Pick::Favourites,
+            ChoiceRow {
+                action: RowAction::ToggleFavourites,
                 name: t!("sidebar.favourites"),
-                count: Some(c.favourites),
-                is_on: f.is_favourites_only,
+                count: Some(contents.favourite_count),
+                is_on: filter.is_favourites_only,
                 icon: Some("starred-symbolic"),
             },
         ]);
-        for (facet, group) in &self.groups {
-            let mut rows = c.rows(*facet, Pick::Only);
-            group.expander.set_visible(!rows.is_empty() || *facet == Facet::Machine);
+        for (facet, section) in &self.facet_sections {
+            let mut rows = contents.rows_of(*facet, RowAction::Only);
+            section.expander.set_visible(!rows.is_empty() || *facet == Facet::Machine);
             if *facet == Facet::Machine {
-                rows.push(Row {
-                    pick: Pick::NewMachine,
+                rows.push(ChoiceRow {
+                    action: RowAction::NewMachine,
                     name: t!("sidebar.new_machine"),
                     count: None,
                     is_on: false,
                     icon: Some("list-add-symbolic"),
                 });
             }
-            group.rows.fill(rows);
+            section.rows.show_rows(rows);
         }
     }
 }

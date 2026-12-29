@@ -18,180 +18,188 @@ use digistiph_core::browse::evenly_spaced;
 use digistiph_core::covers::covers_of;
 use digistiph_core::fsx::lock;
 
-/// The parts that a shape is drawn in.
-const COLUMNS: usize = 80;
-/// No more of a long sound is read for its shape.
-const LONGEST_SECS: u32 = 60;
-/// More than these aren't kept.
-const MOST: usize = 20_000;
-/// The same for covers.
-const MOST_COVERS: usize = 500;
+/// How many bars wide a sound's shape is at most.
+const SHAPE_COLUMNS: usize = 80;
+/// Only this much of a long sound is read for its shape.
+const MAX_SHAPE_SECS: u32 = 60;
+/// When this many shapes are kept, all are thrown away and reading begins anew.
+const MAX_KEPT_SHAPES: usize = 20_000;
+/// When this many covers are kept, all are thrown away and reading begins anew.
+const MAX_KEPT_COVERS: usize = 500;
 /// The size covers are kept in: sharp on a screen with double the dots too.
 const COVER_SIZE: i32 = 2 * picture::HEIGHT;
 /// The most covers on one tile.
-const MOST_ON_TILE: usize = 6;
-/// The outline of each channel; none for a file that can't be read.
+const MAX_COVERS_ON_TILE: usize = 6;
+/// The outline of each channel. Empty for a file that can't be read.
 type Shape = Rc<Vec<Outline>>;
 
 /// Something to read.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Job {
+enum ReadJob {
     Shape(PathBuf),
-    /// Of the folder, or of the packs in it.
+    /// The covers of this folder, or of the packs in it.
     Covers(PathBuf),
 }
 
-enum Read {
-    /// The number is the round it was read in. So below.
+enum ReadResult {
+    /// The file, its shape, and the value of `SharedCovers::sound_generation` when the reading began.
     Shape(PathBuf, Vec<Outline>, u64),
     Covers(PathBuf, Vec<gdk::Texture>, u64),
 }
 
 /// What is to be read, the next one last. `None`: nothing more will be.
-type Queue = Arc<(Mutex<Option<Vec<Job>>>, Condvar)>;
+type Queue = Arc<(Mutex<Option<Vec<ReadJob>>>, Condvar)>;
 
 /// What is known of covers, on all threads.
 #[derive(Default)]
-struct Covers {
+struct SharedCovers {
     /// Those that have been read, by their files, and when each was changed.
-    read: Mutex<HashMap<PathBuf, (SystemTime, gdk::Texture)>>,
+    by_file: Mutex<HashMap<PathBuf, (SystemTime, gdk::Texture)>>,
     /// The folders that the user left out of the library.
-    left_out: Mutex<HashSet<PathBuf>>,
+    left_out_folders: Mutex<HashSet<PathBuf>>,
     /// Goes up when files may have changed: what was looked for before is out of date.
-    round: AtomicU64,
-    /// The same for the shapes of sounds.
-    sound_round: AtomicU64,
+    generation: AtomicU64,
+    /// The same number for the shapes of sounds.
+    sound_generation: AtomicU64,
 }
 
-/// What a folder's tile shows: its cover, or else some of those of the packs in it, from all through them.
-fn read_covers(folder: &Path, known: &Covers) -> Vec<gdk::Texture> {
-    let left_out = lock(&known.left_out).clone();
+/// The pictures on a folder's tile: its own cover, or else some of the covers of the packs in it, spread evenly among them.
+fn read_covers(folder: &Path, shared: &SharedCovers) -> Vec<gdk::Texture> {
+    let left_out = lock(&shared.left_out_folders).clone();
     let files = covers_of(folder, &left_out);
-    evenly_spaced(&files, MOST_ON_TILE).filter_map(|file| read_cover(file.clone(), known)).collect()
+    evenly_spaced(&files, MAX_COVERS_ON_TILE).filter_map(|file| read_cover(file.clone(), shared)).collect()
 }
 
-/// A cover, only read if it isn't among `known` as the file is now.
-fn read_cover(file: PathBuf, known: &Covers) -> Option<gdk::Texture> {
-    let changed = file.metadata().ok()?.modified().ok()?;
-    if let Some((_, cover)) = lock(&known.read).get(&file).filter(|(at, _)| *at == changed) {
+/// A cover. It is only read if it isn't in `shared` already, or if the file has changed since.
+fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
+    let modified = file.metadata().ok()?.modified().ok()?;
+    if let Some((_, cover)) = lock(&shared.by_file).get(&file).filter(|(read_when, _)| *read_when == modified)
+    {
         return Some(cover.clone());
     }
-    let small = gdk_pixbuf::Pixbuf::from_file_at_scale(&file, COVER_SIZE, COVER_SIZE, true).ok()?;
-    let format = if small.has_alpha() { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
-    let (bytes, row) = (small.read_pixel_bytes(), small.rowstride() as usize);
+    let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&file, COVER_SIZE, COVER_SIZE, true).ok()?;
+    let format = if pixbuf.has_alpha() { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
+    let (bytes, row_bytes) = (pixbuf.read_pixel_bytes(), pixbuf.rowstride() as usize);
     let cover: gdk::Texture =
-        gdk::MemoryTexture::new(small.width(), small.height(), format, &bytes, row).upcast();
-    let mut known = lock(&known.read);
-    if known.len() >= MOST_COVERS {
-        known.clear();
+        gdk::MemoryTexture::new(pixbuf.width(), pixbuf.height(), format, &bytes, row_bytes).upcast();
+    let mut kept_covers = lock(&shared.by_file);
+    if kept_covers.len() >= MAX_KEPT_COVERS {
+        kept_covers.clear();
     }
-    known.insert(file, (changed, cover.clone()));
+    kept_covers.insert(file, (modified, cover.clone()));
     Some(cover)
 }
 
-pub struct Shapes {
-    known: RefCell<HashMap<PathBuf, Shape>>,
-    /// What the tiles of folders show; empty: there is no cover.
-    covers: RefCell<HashMap<PathBuf, Vec<gdk::Texture>>>,
-    /// The tiles that wait for each.
-    waiting: RefCell<HashMap<Job, Vec<glib::WeakRef<Picture>>>>,
+pub struct TilePictures {
+    kept_shapes: RefCell<HashMap<PathBuf, Shape>>,
+    /// The covers for each folder's tile. Empty: the folder has none.
+    kept_covers: RefCell<HashMap<PathBuf, Vec<gdk::Texture>>>,
+    /// The tiles that wait for each file or folder to be read.
+    waiting_pictures: RefCell<HashMap<ReadJob, Vec<glib::WeakRef<Picture>>>>,
     /// Those on screen, and just off it.
-    showing: RefCell<Vec<glib::WeakRef<Picture>>>,
-    /// What the threads know of covers.
-    on_disk: Arc<Covers>,
-    /// Sounds to read, and covers: looking for these can take long, which sounds don't wait for.
-    sound_queue: Queue,
+    shown_pictures: RefCell<Vec<glib::WeakRef<Picture>>>,
+    /// The covers that the reading threads share.
+    shared_covers: Arc<SharedCovers>,
+    /// Sounds and covers have a queue each, because looking for covers can take long and sounds shouldn't wait for it.
+    shape_queue: Queue,
     cover_queue: Queue,
 }
 
-impl Drop for Shapes {
+impl Drop for TilePictures {
     fn drop(&mut self) {
-        for queue in [&self.sound_queue, &self.cover_queue] {
+        for queue in [&self.shape_queue, &self.cover_queue] {
             lock(&queue.0).take();
             queue.1.notify_all();
         }
     }
 }
 
-impl Shapes {
-    pub fn new() -> Rc<Shapes> {
-        let queue = || -> Queue { Arc::new((Mutex::new(Some(vec![])), Condvar::new())) };
-        let (sound_queue, cover_queue) = (queue(), queue());
-        let on_disk = Arc::new(Covers::default());
-        let (tell, told) = async_channel::unbounded::<Read>();
-        for queue in [&sound_queue, &sound_queue, &cover_queue, &cover_queue] {
-            let (queue, tell, covers) = (queue.clone(), tell.clone(), on_disk.clone());
-            let work = move || {
-                while let Some(job) = next(&queue) {
-                    let read = match job {
-                        Job::Shape(path) => {
-                            let round = covers.sound_round.load(Ordering::SeqCst);
-                            let sound = audio::read_sound(&path, LONGEST_SECS);
-                            let shape =
-                                sound.map(|s| audio::channel_outlines(&s, COLUMNS)).unwrap_or_default();
-                            Read::Shape(path, shape, round)
+impl TilePictures {
+    pub fn new() -> Rc<TilePictures> {
+        let new_queue = || -> Queue { Arc::new((Mutex::new(Some(vec![])), Condvar::new())) };
+        let (shape_queue, cover_queue) = (new_queue(), new_queue());
+        let shared_covers = Arc::new(SharedCovers::default());
+        let (sender, receiver) = async_channel::unbounded::<ReadResult>();
+        for queue in [&shape_queue, &shape_queue, &cover_queue, &cover_queue] {
+            let (queue, sender, shared_covers) = (queue.clone(), sender.clone(), shared_covers.clone());
+            let read_jobs = move || {
+                while let Some(job) = wait_for_job(&queue) {
+                    let result = match job {
+                        ReadJob::Shape(path) => {
+                            let generation = shared_covers.sound_generation.load(Ordering::SeqCst);
+                            let sound = audio::read_sound(&path, MAX_SHAPE_SECS);
+                            let shape = sound
+                                .map(|samples| audio::channel_outlines(&samples, SHAPE_COLUMNS))
+                                .unwrap_or_default();
+                            ReadResult::Shape(path, shape, generation)
                         }
-                        Job::Covers(folder) => {
-                            let round = covers.round.load(Ordering::SeqCst);
-                            let found = read_covers(&folder, &covers);
-                            Read::Covers(folder, found, round)
+                        ReadJob::Covers(folder) => {
+                            let generation = shared_covers.generation.load(Ordering::SeqCst);
+                            let covers = read_covers(&folder, &shared_covers);
+                            ReadResult::Covers(folder, covers, generation)
                         }
                     };
-                    if tell.send_blocking(read).is_err() {
+                    if sender.send_blocking(result).is_err() {
                         return;
                     }
                 }
             };
-            std::thread::Builder::new().name("digistiph-shapes".into()).spawn(work).expect("a thread");
+            std::thread::Builder::new().name("digistiph-shapes".into()).spawn(read_jobs).expect("a thread");
         }
-        let shapes = Rc::new(Shapes {
-            known: RefCell::default(),
-            covers: RefCell::default(),
-            waiting: RefCell::default(),
-            showing: RefCell::default(),
-            on_disk,
-            sound_queue,
+        let pictures = Rc::new(TilePictures {
+            kept_shapes: RefCell::default(),
+            kept_covers: RefCell::default(),
+            waiting_pictures: RefCell::default(),
+            shown_pictures: RefCell::default(),
+            shared_covers,
+            shape_queue,
             cover_queue,
         });
-        let weak = Rc::downgrade(&shapes);
+        let weak = Rc::downgrade(&pictures);
         glib::spawn_future_local(async move {
-            while let Ok(read) = told.recv().await {
-                let Some(s) = weak.upgrade() else { return };
-                match read {
-                    // (If it is out of date, the tiles wait for the next: it has been asked for.)
-                    Read::Shape(path, shape, round) => {
-                        if round == s.on_disk.sound_round.load(Ordering::SeqCst) {
-                            s.shape_has_come(path, Rc::new(shape));
+            while let Ok(result) = receiver.recv().await {
+                let Some(pictures) = weak.upgrade() else { return };
+                match result {
+                    // (What is out of date is dropped. It has been asked for again, and the tiles wait for that.)
+                    ReadResult::Shape(path, shape, generation) => {
+                        if generation == pictures.shared_covers.sound_generation.load(Ordering::SeqCst) {
+                            pictures.receive_shape(path, Rc::new(shape));
                         }
                     }
-                    Read::Covers(folder, covers, round) => {
-                        if round == s.on_disk.round.load(Ordering::SeqCst) {
-                            s.covers_have_come(folder, covers);
+                    ReadResult::Covers(folder, covers, generation) => {
+                        if generation == pictures.shared_covers.generation.load(Ordering::SeqCst) {
+                            pictures.receive_covers(folder, covers);
                         }
                     }
                 }
             }
         });
-        shapes
+        pictures
     }
 
-    /// The tiles that waited for it.
-    fn waited(&self, job: &Job) -> Vec<Picture> {
-        self.waiting.borrow_mut().remove(job).into_iter().flatten().filter_map(|p| p.upgrade()).collect()
+    /// Gives the tiles that waited for this, and takes them off the waiting list.
+    fn take_waiting_pictures(&self, job: &ReadJob) -> Vec<Picture> {
+        self.waiting_pictures
+            .borrow_mut()
+            .remove(job)
+            .into_iter()
+            .flatten()
+            .filter_map(|picture| picture.upgrade())
+            .collect()
     }
 
-    fn covers_have_come(&self, folder: PathBuf, found: Vec<gdk::Texture>) {
-        let pictures = self.waited(&Job::Covers(folder.clone()));
-        pictures.iter().for_each(|p| self.put_covers(p, found.clone()));
-        let mut covers = self.covers.borrow_mut();
-        if covers.values().map(Vec::len).sum::<usize>() >= MOST_COVERS {
-            covers.clear();
+    fn receive_covers(&self, folder: PathBuf, covers: Vec<gdk::Texture>) {
+        let pictures = self.take_waiting_pictures(&ReadJob::Covers(folder.clone()));
+        pictures.iter().for_each(|picture| self.show_covers_or_shapes(picture, covers.clone()));
+        let mut kept_covers = self.kept_covers.borrow_mut();
+        if kept_covers.values().map(Vec::len).sum::<usize>() >= MAX_KEPT_COVERS {
+            kept_covers.clear();
         }
-        covers.insert(folder, found);
+        kept_covers.insert(folder, covers);
     }
 
     /// Shows the folder's covers, or if there are none the shapes of its sounds.
-    fn put_covers(&self, picture: &Picture, covers: Vec<gdk::Texture>) {
+    fn show_covers_or_shapes(&self, picture: &Picture, covers: Vec<gdk::Texture>) {
         let has_covers = !covers.is_empty();
         picture.imp().covers.replace(covers);
         picture.queue_draw();
@@ -200,123 +208,130 @@ impl Shapes {
         }
     }
 
-    fn shape_has_come(&self, path: PathBuf, shape: Shape) {
-        for picture in self.waited(&Job::Shape(path.clone())) {
-            picture.put(&path, &shape);
+    fn receive_shape(&self, path: PathBuf, shape: Shape) {
+        for picture in self.take_waiting_pictures(&ReadJob::Shape(path.clone())) {
+            picture.set_shape(&path, &shape);
         }
-        // (One that couldn't be read may be another time: it isn't there, or is still being copied.)
+        // (A file that couldn't be read isn't remembered, so that it is tried again later. It may still be being copied.)
         if shape.is_empty() {
             return;
         }
-        let mut known = self.known.borrow_mut();
-        if known.len() >= MOST {
-            known.clear();
+        let mut kept_shapes = self.kept_shapes.borrow_mut();
+        if kept_shapes.len() >= MAX_KEPT_SHAPES {
+            kept_shapes.clear();
         }
-        known.insert(path, shape);
+        kept_shapes.insert(path, shape);
     }
 
     /// Has `picture` show these sounds, as soon as they have been read, or the folder's covers if there are any.
-    pub fn show(&self, picture: &Picture, look: Look, sounds: Vec<PathBuf>) {
-        self.forget(picture);
-        picture.begin(look, sounds);
-        self.showing.borrow_mut().push(picture.downgrade());
-        self.fill(picture);
+    pub fn fill_picture(&self, picture: &Picture, look: TileLook, sound_paths: Vec<PathBuf>) {
+        self.stop_loading(picture);
+        picture.reset(look, sound_paths);
+        self.shown_pictures.borrow_mut().push(picture.downgrade());
+        self.load_picture(picture);
     }
 
-    fn fill(&self, picture: &Picture) {
+    fn load_picture(&self, picture: &Picture) {
         let Some(folder) = picture.folder() else { return self.show_shapes(picture) };
-        let known = self.covers.borrow().get(&folder).cloned();
-        match known {
-            Some(covers) => self.put_covers(picture, covers),
-            None => self.ask(picture, Job::Covers(folder)),
+        let kept_covers = self.kept_covers.borrow().get(&folder).cloned();
+        match kept_covers {
+            Some(covers) => self.show_covers_or_shapes(picture, covers),
+            None => self.request_job(picture, ReadJob::Covers(folder)),
         }
     }
 
     fn show_shapes(&self, picture: &Picture) {
-        for path in picture.sounds() {
-            let known = self.known.borrow().get(&path).cloned();
-            match known {
-                Some(shape) => picture.put(&path, &shape),
-                None => self.ask(picture, Job::Shape(path)),
+        for path in picture.sound_paths() {
+            let kept_shape = self.kept_shapes.borrow().get(&path).cloned();
+            match kept_shape {
+                Some(shape) => picture.set_shape(&path, &shape),
+                None => self.request_job(picture, ReadJob::Shape(path)),
             }
         }
     }
 
-    fn ask(&self, picture: &Picture, job: Job) {
-        self.waiting.borrow_mut().entry(job.clone()).or_default().push(picture.downgrade());
-        let queue = if matches!(job, Job::Covers(_)) { &self.cover_queue } else { &self.sound_queue };
-        if let Some(todo) = lock(&queue.0).as_mut() {
-            todo.retain(|j| *j != job);
-            todo.push(job);
+    fn request_job(&self, picture: &Picture, job: ReadJob) {
+        self.waiting_pictures.borrow_mut().entry(job.clone()).or_default().push(picture.downgrade());
+        let queue = if matches!(job, ReadJob::Covers(_)) { &self.cover_queue } else { &self.shape_queue };
+        if let Some(jobs) = lock(&queue.0).as_mut() {
+            jobs.retain(|queued_job| *queued_job != job);
+            jobs.push(job);
         }
         queue.1.notify_one();
     }
 
-    /// Files may have changed: looks for the covers again, and reads the shapes again if it was among the
-    /// sounds. Those on screen now, the others when they show.
-    pub fn read_again(&self, sounds_changed: bool) {
-        self.on_disk.round.fetch_add(1, Ordering::SeqCst);
-        self.covers.borrow_mut().clear();
-        if sounds_changed {
-            self.on_disk.sound_round.fetch_add(1, Ordering::SeqCst);
-            self.known.borrow_mut().clear();
+    /// Call this when files may have changed. It looks for the covers again, and if `have_sounds_changed`, it reads the shapes
+    /// again too: at once for the tiles on screen, and for the others when they show.
+    pub fn reload_all(&self, have_sounds_changed: bool) {
+        self.shared_covers.generation.fetch_add(1, Ordering::SeqCst);
+        self.kept_covers.borrow_mut().clear();
+        if have_sounds_changed {
+            self.shared_covers.sound_generation.fetch_add(1, Ordering::SeqCst);
+            self.kept_shapes.borrow_mut().clear();
         }
-        let showing: Vec<Picture> = self.showing.borrow().iter().filter_map(|p| p.upgrade()).collect();
-        showing.iter().for_each(|p| self.fill(p));
+        let shown_pictures: Vec<Picture> =
+            self.shown_pictures.borrow().iter().filter_map(|picture| picture.upgrade()).collect();
+        shown_pictures.iter().for_each(|picture| self.load_picture(picture));
     }
 
     /// The folders that are left out of the library: their covers don't count.
-    pub fn leave_out(&self, folders: Vec<PathBuf>) {
-        let new: HashSet<PathBuf> = folders.into_iter().collect();
-        if std::mem::replace(&mut *lock(&self.on_disk.left_out), new.clone()) != new {
-            self.read_again(false);
+    pub fn set_left_out_folders(&self, folders: Vec<PathBuf>) {
+        let left_out_folders: HashSet<PathBuf> = folders.into_iter().collect();
+        if std::mem::replace(&mut *lock(&self.shared_covers.left_out_folders), left_out_folders.clone())
+            != left_out_folders
+        {
+            self.reload_all(false);
         }
     }
 
-    /// The picture has gone off the screen: what only it waited for needn't be read.
-    pub fn forget(&self, picture: &Picture) {
-        self.showing.borrow_mut().retain(|p| p.upgrade().is_some_and(|p| p != *picture));
-        let mut waiting = self.waiting.borrow_mut();
-        let mut unwanted = vec![];
-        let folder = picture.folder().map(Job::Covers);
-        for job in picture.sounds().into_iter().map(Job::Shape).chain(folder) {
-            let Some(all) = waiting.get_mut(&job) else { continue };
-            all.retain(|p| p.upgrade().is_some_and(|p| p != *picture));
-            if all.is_empty() {
-                waiting.remove(&job);
-                unwanted.push(job);
+    /// Call this when the picture has gone off the screen. What only this picture waited for is no longer read.
+    pub fn stop_loading(&self, picture: &Picture) {
+        self.shown_pictures.borrow_mut().retain(|weak_picture| {
+            weak_picture.upgrade().is_some_and(|other_picture| other_picture != *picture)
+        });
+        let mut waiting_pictures = self.waiting_pictures.borrow_mut();
+        let mut unwanted_jobs = vec![];
+        let cover_job = picture.folder().map(ReadJob::Covers);
+        for job in picture.sound_paths().into_iter().map(ReadJob::Shape).chain(cover_job) {
+            let Some(pictures) = waiting_pictures.get_mut(&job) else { continue };
+            pictures.retain(|weak_picture| {
+                weak_picture.upgrade().is_some_and(|other_picture| other_picture != *picture)
+            });
+            if pictures.is_empty() {
+                waiting_pictures.remove(&job);
+                unwanted_jobs.push(job);
             }
         }
-        for queue in [&self.sound_queue, &self.cover_queue] {
-            if let Some(todo) = lock(&queue.0).as_mut().filter(|_| !unwanted.is_empty()) {
-                todo.retain(|p| !unwanted.contains(p));
+        for queue in [&self.shape_queue, &self.cover_queue] {
+            if let Some(jobs) = lock(&queue.0).as_mut().filter(|_| !unwanted_jobs.is_empty()) {
+                jobs.retain(|job| !unwanted_jobs.contains(job));
             }
         }
     }
 }
 
-/// Waits for something to read.
-fn next(queue: &Queue) -> Option<Job> {
-    let mut todo = lock(&queue.0);
+/// Waits until there is something to read, and takes it from the queue. `None`: the queue is closed.
+fn wait_for_job(queue: &Queue) -> Option<ReadJob> {
+    let mut jobs = lock(&queue.0);
     loop {
-        if let Some(job) = todo.as_mut()?.pop() {
+        if let Some(job) = jobs.as_mut()?.pop() {
             return Some(job);
         }
-        todo = queue.1.wait(todo).unwrap_or_else(|e| e.into_inner());
+        jobs = queue.1.wait(jobs).unwrap_or_else(|e| e.into_inner());
     }
 }
 
 /// What a tile of the grid looks like.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub enum Look {
+pub enum TileLook {
     /// One shape.
     #[default]
     Sound,
-    /// One sound on others.
+    /// One shape, with the edges of two cards behind it, like a stack.
     Group,
-    /// A folder: its cover, or those of the packs in it, or four of its sounds.
+    /// A folder: its cover, or those of the packs in it, or the shapes of up to four of its sounds.
     Folder(PathBuf),
-    /// Four beside each other: a kit or pack.
+    /// A kit or pack: the shapes of up to four of its sounds.
     Collection,
 }
 
@@ -332,28 +347,30 @@ impl Picture {
         glib::Object::new()
     }
 
-    fn sounds(&self) -> Vec<PathBuf> {
-        self.imp().sounds.borrow().iter().map(|(p, _)| p.clone()).collect()
+    fn sound_paths(&self) -> Vec<PathBuf> {
+        self.imp().sounds.borrow().iter().map(|(path, _)| path.clone()).collect()
     }
 
-    /// The one that it is of, if it is of a folder.
+    /// The folder that the picture is of. `None`: it is of something else.
     fn folder(&self) -> Option<PathBuf> {
         match &*self.imp().look.borrow() {
-            Look::Folder(folder) => Some(folder.clone()),
+            TileLook::Folder(folder) => Some(folder.clone()),
             _ => None,
         }
     }
 
-    fn begin(&self, look: Look, sounds: Vec<PathBuf>) {
+    fn reset(&self, look: TileLook, sound_paths: Vec<PathBuf>) {
         self.imp().look.replace(look);
         self.imp().covers.replace(vec![]);
-        self.imp().sounds.replace(sounds.into_iter().map(|path| (path, None)).collect());
+        self.imp().sounds.replace(sound_paths.into_iter().map(|path| (path, None)).collect());
         self.queue_draw();
     }
 
-    fn put(&self, path: &PathBuf, shape: &Shape) {
-        for (_, place) in self.imp().sounds.borrow_mut().iter_mut().filter(|(p, _)| p == path) {
-            *place = Some(shape.clone());
+    fn set_shape(&self, path: &PathBuf, shape: &Shape) {
+        for (_, sound_shape) in
+            self.imp().sounds.borrow_mut().iter_mut().filter(|(sound_path, _)| sound_path == path)
+        {
+            *sound_shape = Some(shape.clone());
         }
         self.queue_draw();
     }
@@ -368,7 +385,7 @@ mod picture {
 
     #[derive(Default)]
     pub struct Picture {
-        pub look: RefCell<Look>,
+        pub look: RefCell<TileLook>,
         /// The sounds it is of, and the shapes of those that have been read.
         pub sounds: RefCell<Vec<(PathBuf, Option<Shape>)>>,
         /// The folder's own, or those of the packs in it, once they have been read.
@@ -384,48 +401,57 @@ mod picture {
 
     impl ObjectImpl for Picture {}
 
-    fn block(snapshot: &gtk::Snapshot, at: &graphene::Rect, radius: f32, colour: &gdk::RGBA) {
-        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(*at, radius));
-        snapshot.append_color(colour, at);
+    fn draw_block(snapshot: &gtk::Snapshot, area: &graphene::Rect, radius: f32, colour: &gdk::RGBA) {
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(*area, radius));
+        snapshot.append_color(colour, area);
         snapshot.pop();
     }
 
     /// A channel as bars from the middle, up and down.
-    fn draw_channel(snapshot: &gtk::Snapshot, at: &graphene::Rect, outline: &Outline, colour: &gdk::RGBA) {
-        let bars = ((at.width() / 2.0) as usize).clamp(1, COLUMNS).min(outline.len());
-        let (step, half) = (at.width() / bars as f32, at.height() / 2.0);
-        for (i, (lo, hi)) in audio::narrow_outline(outline, bars).enumerate() {
-            let (x, y) = (at.x() + i as f32 * step, at.y() + half - hi * half);
-            let bar = graphene::Rect::new(x, y, (step - 0.6).max(0.8), ((hi - lo) * half).max(1.0));
+    fn draw_channel(snapshot: &gtk::Snapshot, area: &graphene::Rect, outline: &Outline, colour: &gdk::RGBA) {
+        let bar_count = ((area.width() / 2.0) as usize).clamp(1, SHAPE_COLUMNS).min(outline.len());
+        let (bar_width, half_height) = (area.width() / bar_count as f32, area.height() / 2.0);
+        for (i, (lo, hi)) in audio::narrow_outline(outline, bar_count).enumerate() {
+            let (x, y) = (area.x() + i as f32 * bar_width, area.y() + half_height - hi * half_height);
+            let bar =
+                graphene::Rect::new(x, y, (bar_width - 0.6).max(0.8), ((hi - lo) * half_height).max(1.0));
             snapshot.append_color(colour, &bar);
         }
     }
 
     /// All channels, one below the other.
-    fn draw_shape(snapshot: &gtk::Snapshot, at: &graphene::Rect, shape: &[Outline], colour: &gdk::RGBA) {
-        let lane = at.height() / shape.len().max(1) as f32;
+    fn draw_shape(snapshot: &gtk::Snapshot, area: &graphene::Rect, shape: &[Outline], colour: &gdk::RGBA) {
+        let lane_height = area.height() / shape.len().max(1) as f32;
         let gap = if shape.len() > 1 { 2.0 } else { 0.0 };
         for (i, outline) in shape.iter().enumerate() {
-            let at = graphene::Rect::new(at.x(), at.y() + i as f32 * lane, at.width(), (lane - gap).max(1.0));
-            draw_channel(snapshot, &at, outline, colour);
+            let lane = graphene::Rect::new(
+                area.x(),
+                area.y() + i as f32 * lane_height,
+                area.width(),
+                (lane_height - gap).max(1.0),
+            );
+            draw_channel(snapshot, &lane, outline, colour);
         }
     }
 
-    /// All of it, as large as there is room for, in the middle.
+    /// Draws the whole cover, as large as there is room for, in the middle.
     fn draw_cover(snapshot: &gtk::Snapshot, room: &graphene::Rect, cover: &gdk::Texture) {
-        let (w, h) = (cover.width() as f32, cover.height() as f32);
-        let scale = (room.width() / w).min(room.height() / h);
-        let (w, h) = (w * scale, h * scale);
-        let (x, y) = (room.x() + (room.width() - w) / 2.0, room.y() + (room.height() - h) / 2.0);
-        let at = graphene::Rect::new(x, y, w, h);
-        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(at, 5.0));
-        snapshot.append_scaled_texture(cover, gsk::ScalingFilter::Trilinear, &at);
+        let (cover_width, cover_height) = (cover.width() as f32, cover.height() as f32);
+        let scale = (room.width() / cover_width).min(room.height() / cover_height);
+        let (scaled_width, scaled_height) = (cover_width * scale, cover_height * scale);
+        let (x, y) = (
+            room.x() + (room.width() - scaled_width) / 2.0,
+            room.y() + (room.height() - scaled_height) / 2.0,
+        );
+        let area = graphene::Rect::new(x, y, scaled_width, scaled_height);
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(area, 5.0));
+        snapshot.append_scaled_texture(cover, gsk::ScalingFilter::Trilinear, &area);
         snapshot.pop();
     }
 
     /// Where covers are in a collage: squares as large as fit, in the middle. Six fill it, three too, with the
     /// first one large.
-    pub fn places(count: usize, room: &graphene::Rect) -> Vec<graphene::Rect> {
+    pub fn collage_squares(count: usize, room: &graphene::Rect) -> Vec<graphene::Rect> {
         const GAP: f32 = 4.0;
         let (columns, rows) = match count {
             0 | 1 => (1, 1),
@@ -433,12 +459,14 @@ mod picture {
             4 => (2, 2),
             _ => (3, 2),
         };
-        let part = |all: f32, of: usize| (all - (of - 1) as f32 * GAP) / of as f32;
-        let side = part(room.width(), columns).min(part(room.height(), rows));
+        let side_for =
+            |total: f32, count_in_row: usize| (total - (count_in_row - 1) as f32 * GAP) / count_in_row as f32;
+        let side = side_for(room.width(), columns).min(side_for(room.height(), rows));
         let step = side + GAP;
-        // (A column and a row, how large, and how many columns there are in the row.)
-        let square = |column: usize, row: usize, size: f32, of: usize| {
-            let x = room.x() + (room.width() - of as f32 * step + GAP) / 2.0 + column as f32 * step;
+        // (`columns_in_row`: how many squares wide this row is, so that it can be put in the middle.)
+        let square = |column: usize, row: usize, size: f32, columns_in_row: usize| {
+            let x =
+                room.x() + (room.width() - columns_in_row as f32 * step + GAP) / 2.0 + column as f32 * step;
             let y = room.y() + (room.height() - rows as f32 * step + GAP) / 2.0 + row as f32 * step;
             graphene::Rect::new(x, y, size, size)
         };
@@ -450,8 +478,8 @@ mod picture {
     }
 
     impl WidgetImpl for Picture {
-        fn measure(&self, side: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
-            let size = if side == gtk::Orientation::Horizontal { WIDTH } else { HEIGHT };
+        fn measure(&self, orientation: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+            let size = if orientation == gtk::Orientation::Horizontal { WIDTH } else { HEIGHT };
             (size, size, -1, -1)
         }
 
@@ -459,54 +487,63 @@ mod picture {
             let widget = self.obj();
             let (width, height) = (widget.width() as f32, WidgetExt::height(&*widget) as f32);
             let left = ((width - WIDTH as f32) / 2.0).max(0.0);
-            let (w, h) = (width.min(WIDTH as f32), height.min(HEIGHT as f32));
-            let ink = widget.color();
-            let faint = |alpha: f32| ink.with_alpha(alpha);
+            let (card_width, card_height) = (width.min(WIDTH as f32), height.min(HEIGHT as f32));
+            let text_colour = widget.color();
+            let with_alpha = |alpha: f32| text_colour.with_alpha(alpha);
             let sounds = self.sounds.borrow();
-            let shape = |i: usize| sounds.get(i).and_then(|(_, s)| s.as_deref()).map_or(&[][..], |s| &s[..]);
+            let shape_of = |i: usize| {
+                sounds
+                    .get(i)
+                    .and_then(|(_, sound_shape)| sound_shape.as_deref())
+                    .map_or(&[][..], |shape| &shape[..])
+            };
             let look = self.look.borrow();
-            if matches!(*look, Look::Sound | Look::Group) {
+            if matches!(*look, TileLook::Sound | TileLook::Group) {
                 // The edges of the cards behind it.
-                let behind = if *look == Look::Group { 2 } else { 0 };
-                let (edge, front) = (6.0, 6.0 * behind as f32);
-                for i in 0..behind {
-                    let (top, side) = (i as f32 * edge, (behind - i) as f32 * 9.0);
-                    snapshot.push_clip(&graphene::Rect::new(left, top, w, edge - 1.5));
-                    let card = graphene::Rect::new(left + side, top, w - 2.0 * side, 30.0);
-                    block(snapshot, &card, 8.0, &faint(0.25));
+                let cards_behind = if *look == TileLook::Group { 2 } else { 0 };
+                let (card_edge, front_top) = (6.0, 6.0 * cards_behind as f32);
+                for i in 0..cards_behind {
+                    let (top, inset) = (i as f32 * card_edge, (cards_behind - i) as f32 * 9.0);
+                    snapshot.push_clip(&graphene::Rect::new(left, top, card_width, card_edge - 1.5));
+                    let card = graphene::Rect::new(left + inset, top, card_width - 2.0 * inset, 30.0);
+                    draw_block(snapshot, &card, 8.0, &with_alpha(0.25));
                     snapshot.pop();
                 }
-                let card = graphene::Rect::new(left, front, w, h - front);
-                block(snapshot, &card, 10.0, &faint(0.07));
-                draw_shape(snapshot, &card.inset_r(10.0, 12.0), shape(0), &faint(0.85));
+                let card = graphene::Rect::new(left, front_top, card_width, card_height - front_top);
+                draw_block(snapshot, &card, 10.0, &with_alpha(0.07));
+                draw_shape(snapshot, &card.inset_r(10.0, 12.0), shape_of(0), &with_alpha(0.85));
                 return;
             }
             let covers = self.covers.borrow();
-            let card = graphene::Rect::new(left, 0.0, w, h);
-            block(snapshot, &card, 10.0, &faint(0.1));
+            let card = graphene::Rect::new(left, 0.0, card_width, card_height);
+            draw_block(snapshot, &card, 10.0, &with_alpha(0.1));
             if !covers.is_empty() {
-                for (cover, at) in covers.iter().zip(places(covers.len(), &card.inset_r(5.0, 5.0))) {
-                    draw_cover(snapshot, &at, cover);
+                for (cover, square) in
+                    covers.iter().zip(collage_squares(covers.len(), &card.inset_r(5.0, 5.0)))
+                {
+                    draw_cover(snapshot, &square, cover);
                 }
                 return;
             }
             let (gap, inner) = (6.0, card.inset_r(8.0, 8.0));
             let count = sounds.len().min(4);
             let (columns, rows) = (if count > 2 { 2 } else { 1 }, if count > 1 { 2 } else { 1 });
-            let part = |all: f32, of: usize| (all - (of - 1) as f32 * gap) / of as f32;
-            let (cw, ch) = (part(inner.width(), columns), part(inner.height(), rows));
+            let side_for =
+                |total: f32, part_count: usize| (total - (part_count - 1) as f32 * gap) / part_count as f32;
+            let (small_width, small_height) =
+                (side_for(inner.width(), columns), side_for(inner.height(), rows));
             for i in 0..count {
                 let (column, row) = ((i % columns) as f32, (i / columns) as f32);
-                let card = graphene::Rect::new(
-                    inner.x() + column * (cw + gap),
-                    inner.y() + row * (ch + gap),
-                    cw,
-                    ch,
+                let small_card = graphene::Rect::new(
+                    inner.x() + column * (small_width + gap),
+                    inner.y() + row * (small_height + gap),
+                    small_width,
+                    small_height,
                 );
-                let paper =
+                let background =
                     if adw::StyleManager::default().is_dark() { gdk::RGBA::BLACK } else { gdk::RGBA::WHITE };
-                block(snapshot, &card, 5.0, &paper.with_alpha(0.55));
-                draw_shape(snapshot, &card.inset_r(5.0, 5.0), shape(i), &faint(0.85));
+                draw_block(snapshot, &small_card, 5.0, &background.with_alpha(0.55));
+                draw_shape(snapshot, &small_card.inset_r(5.0, 5.0), shape_of(i), &with_alpha(0.85));
             }
         }
     }
@@ -518,86 +555,91 @@ mod tests {
     use digistiph_core::covers::find_cover_and_folders;
 
     #[test]
-    fn the_last_asked_for_comes_first_and_it_ends() {
+    fn the_last_job_added_comes_first_and_waiting_ends_with_the_queue() {
         let queue: Queue = Arc::new((
-            Mutex::new(Some(vec![Job::Shape("a".into()), Job::Covers("b".into())])),
+            Mutex::new(Some(vec![ReadJob::Shape("a".into()), ReadJob::Covers("b".into())])),
             Condvar::new(),
         ));
         assert_eq!(
-            (next(&queue), next(&queue)),
-            (Some(Job::Covers("b".into())), Some(Job::Shape("a".into())))
+            (wait_for_job(&queue), wait_for_job(&queue)),
+            (Some(ReadJob::Covers("b".into())), Some(ReadJob::Shape("a".into())))
         );
-        let other = queue.clone();
-        let waits = std::thread::spawn(move || next(&other));
+        let queue_in_thread = queue.clone();
+        let waiting_thread = std::thread::spawn(move || wait_for_job(&queue_in_thread));
         lock(&queue.0).take();
         queue.1.notify_all();
-        assert_eq!(waits.join().unwrap(), None);
+        assert_eq!(waiting_thread.join().unwrap(), None);
     }
 
     fn make_picture(file: &Path, width: i32, height: i32) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let picture = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height).unwrap();
-        picture.fill(0xffb000ff);
-        picture.savev(file, "png", &[]).unwrap();
+        let pixbuf = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height).unwrap();
+        pixbuf.fill(0xffb000ff);
+        pixbuf.savev(file, "png", &[]).unwrap();
     }
 
     #[test]
     fn a_tile_has_six_covers_at_most() {
-        let d = digistiph_core::testutil::TempDir::new("collage-tile");
-        let make = |name: &str| make_picture(&d.path().join(name), 10, 10);
-        let count = || read_covers(d.path(), &Covers::default()).len();
-        (1..=3).for_each(|i| make(&format!("Pack {i}/Cover.png")));
-        assert_eq!(count(), 3);
-        (4..=13).for_each(|i| make(&format!("Pack {i}/Cover.png")));
-        assert_eq!(count(), MOST_ON_TILE);
+        let temp_dir = digistiph_core::testutil::TempDir::new("collage-tile");
+        let make_cover = |name: &str| make_picture(&temp_dir.path().join(name), 10, 10);
+        let cover_count = || read_covers(temp_dir.path(), &SharedCovers::default()).len();
+        (1..=3).for_each(|i| make_cover(&format!("Pack {i}/Cover.png")));
+        assert_eq!(cover_count(), 3);
+        (4..=13).for_each(|i| make_cover(&format!("Pack {i}/Cover.png")));
+        assert_eq!(cover_count(), MAX_COVERS_ON_TILE);
         // Its own cover alone.
-        make("Cover.png");
-        assert_eq!(count(), 1);
+        make_cover("Cover.png");
+        assert_eq!(cover_count(), 1);
     }
 
     #[test]
-    fn a_collage_has_room_for_all() {
+    fn collage_squares_are_inside_the_tile_and_apart() {
         let room = gtk::graphene::Rect::new(5.0, 5.0, 166.0, 110.0);
-        for count in 1..=MOST_ON_TILE {
-            let places = picture::places(count, &room);
-            assert_eq!(places.len(), count);
-            for (i, a) in places.iter().enumerate() {
-                assert!(room.inset_r(-0.1, -0.1).contains_rect(a), "{count}: {a:?}");
-                assert!(places[..i].iter().all(|b| a.intersection(b).is_none()), "{count}: {a:?}");
+        for count in 1..=MAX_COVERS_ON_TILE {
+            let squares = picture::collage_squares(count, &room);
+            assert_eq!(squares.len(), count);
+            for (i, square) in squares.iter().enumerate() {
+                assert!(room.inset_r(-0.1, -0.1).contains_rect(square), "{count}: {square:?}");
+                assert!(
+                    squares[..i].iter().all(|other_square| square.intersection(other_square).is_none()),
+                    "{count}: {square:?}"
+                );
             }
         }
     }
 
     #[test]
-    fn covers() {
-        let d = digistiph_core::testutil::TempDir::new("covers");
-        let make = |name: &str, width: i32, height: i32| make_picture(&d.path().join(name), width, height);
-        let found = || find_cover_and_folders(d.path()).0.map(|p| digistiph_core::fsx::name_of(&p));
-        assert_eq!(found(), None);
-        make("Studio.png", 10, 10);
-        make("Particles.png", 10, 10);
-        std::fs::write(d.path().join("Cover.txt"), "").unwrap();
-        std::fs::write(d.path().join("._Cover.png"), "").unwrap();
-        std::fs::create_dir(d.path().join("Front.png")).unwrap();
-        assert_eq!(found(), None);
-        make("Artwork - Some Pack.PNG", 600, 300);
-        assert_eq!(found().as_deref(), Some("Artwork - Some Pack.PNG"));
-        let known = Covers::default();
-        let cover = read_cover(find_cover_and_folders(d.path()).0.unwrap(), &known).unwrap();
+    fn covers_are_found_by_name_and_read_again_when_changed() {
+        let temp_dir = digistiph_core::testutil::TempDir::new("covers");
+        let make_cover =
+            |name: &str, width: i32, height: i32| make_picture(&temp_dir.path().join(name), width, height);
+        let found_name =
+            || find_cover_and_folders(temp_dir.path()).0.map(|path| digistiph_core::fsx::name_of(&path));
+        assert_eq!(found_name(), None);
+        make_cover("Studio.png", 10, 10);
+        make_cover("Particles.png", 10, 10);
+        std::fs::write(temp_dir.path().join("Cover.txt"), "").unwrap();
+        std::fs::write(temp_dir.path().join("._Cover.png"), "").unwrap();
+        std::fs::create_dir(temp_dir.path().join("Front.png")).unwrap();
+        assert_eq!(found_name(), None);
+        make_cover("Artwork - Some Pack.PNG", 600, 300);
+        assert_eq!(found_name().as_deref(), Some("Artwork - Some Pack.PNG"));
+        let shared = SharedCovers::default();
+        let cover = read_cover(find_cover_and_folders(temp_dir.path()).0.unwrap(), &shared).unwrap();
         assert_eq!((cover.width(), cover.height()), (COVER_SIZE, COVER_SIZE / 2));
         // Only read again when the file has changed.
-        assert_eq!(read_cover(find_cover_and_folders(d.path()).0.unwrap(), &known).unwrap(), cover);
-        make("Artwork - Some Pack.PNG", 300, 600);
-        let time = SystemTime::now() + std::time::Duration::from_secs(9);
-        let file = std::fs::File::options().write(true).open(d.path().join("Artwork - Some Pack.PNG"));
-        file.unwrap().set_modified(time).unwrap();
+        assert_eq!(read_cover(find_cover_and_folders(temp_dir.path()).0.unwrap(), &shared).unwrap(), cover);
+        make_cover("Artwork - Some Pack.PNG", 300, 600);
+        let later_time = SystemTime::now() + std::time::Duration::from_secs(9);
+        let file = std::fs::File::options().write(true).open(temp_dir.path().join("Artwork - Some Pack.PNG"));
+        file.unwrap().set_modified(later_time).unwrap();
         assert_eq!(
-            read_cover(find_cover_and_folders(d.path()).0.unwrap(), &known).unwrap().width(),
+            read_cover(find_cover_and_folders(temp_dir.path()).0.unwrap(), &shared).unwrap().width(),
             COVER_SIZE / 2
         );
         // The plainest name first.
-        std::fs::write(d.path().join("cover.jpg"), "no picture").unwrap();
-        assert_eq!(found().as_deref(), Some("cover.jpg"));
-        assert!(read_covers(d.path(), &known).is_empty());
+        std::fs::write(temp_dir.path().join("cover.jpg"), "no picture").unwrap();
+        assert_eq!(found_name().as_deref(), Some("cover.jpg"));
+        assert!(read_covers(temp_dir.path(), &shared).is_empty());
     }
 }

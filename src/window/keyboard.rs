@@ -48,11 +48,11 @@ impl Window {
             // (Digistiph isn't told when a key is let go in another window, so all keys count as let go.)
             if !window.is_active() {
                 w.held_slot_keys.borrow_mut().clear();
-                w.play_bar.release(|_| true);
+                w.play_bar.release_keys(|_| true);
             }
         });
         let weak = Rc::downgrade(self);
-        self.play_bar.midi.set_create_popup_func(move |button| {
+        self.play_bar.midi_button.set_create_popup_func(move |button| {
             if let Some(w) = weak.upgrade() {
                 button.set_popover(Some(&w.midi_popover()));
             }
@@ -84,15 +84,15 @@ impl Window {
         let weak = Rc::downgrade(self);
         key_controller.connect_key_released(move |_, _, keycode, _| {
             if let Some(w) = weak.upgrade().filter(|w| w.held_slot_keys.borrow_mut().remove(&keycode)) {
-                w.play_bar.release(|id| id == FIRST_SLOT_KEY_ID + keycode);
+                w.play_bar.release_keys(|id| id == FIRST_SLOT_KEY_ID + keycode);
             }
         });
         self.window.add_controller(key_controller);
     }
 
     fn play_slot(&self, slot: i64, key: KeyPress) {
-        if let Some(path) = self.panel.slot(slot) {
-            self.play_bar.strike(&path, key);
+        if let Some(path) = self.panel.path_in_slot(slot) {
+            self.play_bar.press_key(&path, key);
             self.set_action_enabled("add-heard", true);
         }
     }
@@ -107,7 +107,7 @@ impl Window {
                     if let Some(slot) = keys::slot_of_note(note) {
                         self.play_slot(slot, key);
                     }
-                } else if let Some(path) = self.play_bar.current() {
+                } else if let Some(path) = self.play_bar.current_path() {
                     // (The player may have got another sound since the group was chosen; then that one plays.)
                     let group = self.played_group.borrow().clone();
                     let group = group.filter(|group| group.sounds.iter().any(|sound| sound.path == path));
@@ -115,14 +115,14 @@ impl Window {
                     let (path, sound_note) =
                         nearest.map_or((&path, MIDDLE_C), |(note, sound)| (&sound.path, *note));
                     self.play_bar
-                        .strike(path, KeyPress { speed: keys::speed_of_note(note, sound_note), ..key });
+                        .press_key(path, KeyPress { speed: keys::speed_of_note(note, sound_note), ..key });
                 }
             }
-            midi::Event::KeyUp(note) => self.play_bar.release(|id| id == u32::from(note)),
-            midi::Event::AllKeysUp => self.play_bar.release(|id| id < FIRST_SLOT_KEY_ID),
+            midi::Event::KeyUp(note) => self.play_bar.release_keys(|id| id == u32::from(note)),
+            midi::Event::AllKeysUp => self.play_bar.release_keys(|id| id < FIRST_SLOT_KEY_ID),
             midi::Event::DevicesChanged => {
                 let has_any = self.midi.get().is_some_and(|midi| !midi.devices().is_empty());
-                self.play_bar.midi.set_visible(has_any);
+                self.play_bar.midi_button.set_visible(has_any);
                 self.load_key_sounds();
             }
         }
@@ -136,7 +136,7 @@ impl Window {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.notes_read_delay.after(NOTES_READ_DELAY_MS, move || {
+        self.notes_read_delay.call_after(NOTES_READ_DELAY_MS, move || {
             if let Some(w) = weak.upgrade() {
                 w.load_key_sounds();
             }
@@ -147,7 +147,7 @@ impl Window {
     /// notes of the chosen group. The notes nearest middle C come first, up to `MAX_NOTES_SECS`.
     pub(super) fn load_key_sounds(&self) {
         let is_kit = self.panel.is_kit();
-        let items = self.panel.items.borrow();
+        let items = self.panel.collection_items.borrow();
         let kit_paths: Vec<PathBuf> = items.iter().filter(|_| is_kit).map(|i| i.path.clone()).collect();
         let is_any_device_on =
             self.midi.get().is_some_and(|midi| midi.devices().iter().any(|(_, is_on)| *is_on));
@@ -163,7 +163,7 @@ impl Window {
             };
             note_paths.extend(notes.iter().take_while(fits_in_memory).map(|(_, sound)| sound.path.clone()));
         }
-        self.play_bar.set_keys(kit_paths, note_paths);
+        self.play_bar.load_key_sounds(kit_paths, note_paths);
     }
 
     /// The popover where the user chooses which MIDI keyboards Digistiph listens to, and what they play.

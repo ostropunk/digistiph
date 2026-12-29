@@ -1,34 +1,34 @@
-//! The filters above the list: a button for each group, with its rows to tick. In a group, any of what is
-//! ticked will do.
+//! The filters above the list: a button for each group, such as Instrument, with rows to tick. A sound shows if it has
+//! any of what is ticked in the group.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::rows::{Contents, OnPick, Pick, Row, Rows};
+use crate::rows::{ChoiceList, ChoiceRow, FilterContents, OnRowAction, RowAction};
 use crate::ui;
 use digistiph_core::browse::Facet;
 use digistiph_core::names;
 
-struct Group {
+struct FacetButton {
     facet: Facet,
     button: gtk::MenuButton,
     label: gtk::Label,
     popover: gtk::Popover,
-    rows: Rc<Rows>,
-    /// What the rows are to be as soon as they show, if that is something else than now.
-    next: Rc<RefCell<Option<Vec<Row>>>>,
+    rows: Rc<ChoiceList>,
+    /// The rows to show the next time the popover opens. `None`: those that it has are up to date.
+    pending_rows: Rc<RefCell<Option<Vec<ChoiceRow>>>>,
 }
 
 pub struct FilterBar {
     pub widget: adw::WrapBox,
-    groups: Vec<Group>,
+    facet_buttons: Vec<FacetButton>,
 }
 
 impl FilterBar {
-    /// `show_all`: takes all filters off, at the end of the line.
-    pub fn new(on_pick: OnPick, show_all: &gtk::Button) -> FilterBar {
+    /// `show_all_button`: the button that takes all filters off. It goes at the end of the line.
+    pub fn new(on_pick: OnRowAction, show_all_button: &gtk::Button) -> FilterBar {
         let widget = adw::WrapBox::builder()
             .child_spacing(6)
             .line_spacing(6)
@@ -37,8 +37,8 @@ impl FilterBar {
             .margin_top(6)
             .margin_bottom(2)
             .build();
-        let make = |facet: Facet| {
-            let rows = Rows::new(on_pick.clone());
+        let make_button = |facet: Facet| {
+            let rows = ChoiceList::new(on_pick.clone());
             rows.list.update_property(&[gtk::accessible::Property::Label(&names::facet(facet))]);
             let scroll = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
@@ -55,42 +55,47 @@ impl FilterBar {
             line.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
             let button = gtk::MenuButton::builder().child(&line).popover(&popover).build();
             widget.append(&button);
-            let next = Rc::new(RefCell::new(None::<Vec<Row>>));
-            let (r, n) = (rows.clone(), next.clone());
+            let pending_rows = Rc::new(RefCell::new(None::<Vec<ChoiceRow>>));
+            let (shown_rows, rows_to_show) = (rows.clone(), pending_rows.clone());
             popover.connect_show(move |_| {
-                if let Some(rows) = n.take() {
-                    r.fill(rows);
+                if let Some(rows) = rows_to_show.take() {
+                    shown_rows.show_rows(rows);
                 }
             });
-            Group { facet, button, label, popover, rows, next }
+            FacetButton { facet, button, label, popover, rows, pending_rows }
         };
-        let groups = Facet::ALL.map(make).into();
-        widget.append(show_all);
-        FilterBar { widget, groups }
+        let facet_buttons = Facet::ALL.map(make_button).into();
+        widget.append(show_all_button);
+        FilterBar { widget, facet_buttons }
     }
 
-    pub fn show(&self, c: &Contents) {
-        for g in &self.groups {
-            let mut rows = c.rows(g.facet, Pick::Toggle);
-            let on: Vec<&str> = rows.iter().filter(|r| r.is_on).map(|r| r.name.as_str()).collect();
-            let name = names::facet(g.facet);
-            let is_any = on.is_empty();
-            g.label.set_text(&if is_any { name } else { format!("{name}: {}", on.join(", ")) });
-            ui::mark_on(&g.button, !is_any);
+    pub fn show_contents(&self, contents: &FilterContents) {
+        for facet_button in &self.facet_buttons {
+            let mut rows = contents.rows_of(facet_button.facet, RowAction::Toggle);
+            let chosen_names: Vec<&str> =
+                rows.iter().filter(|row| row.is_on).map(|row| row.name.as_str()).collect();
+            let name = names::facet(facet_button.facet);
+            let is_any = chosen_names.is_empty();
+            facet_button.label.set_text(&if is_any {
+                name
+            } else {
+                format!("{name}: {}", chosen_names.join(", "))
+            });
+            ui::mark_chosen(&facet_button.button, !is_any);
             // (With one row there is nothing to choose between.)
-            g.button.set_visible(!is_any || rows.len() > 1);
-            let any = Row {
-                pick: Pick::Any(g.facet),
+            facet_button.button.set_visible(!is_any || rows.len() > 1);
+            let any_row = ChoiceRow {
+                action: RowAction::AnyOf(facet_button.facet),
                 name: t!("filter.any"),
                 count: None,
                 is_on: is_any,
                 icon: None,
             };
-            rows.insert(0, any);
-            if g.popover.is_visible() {
-                g.rows.fill(rows);
+            rows.insert(0, any_row);
+            if facet_button.popover.is_visible() {
+                facet_button.rows.show_rows(rows);
             } else {
-                g.next.replace(Some(rows));
+                facet_button.pending_rows.replace(Some(rows));
             }
         }
     }

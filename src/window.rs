@@ -25,7 +25,7 @@ use crate::list::SoundList;
 use crate::midi::Midi;
 use crate::panel::Panel;
 use crate::playbar::PlayBar;
-use crate::rows::{Contents, OnPick, Pick};
+use crate::rows::{FilterContents, OnRowAction, RowAction};
 use crate::sidebar::Sidebar;
 use crate::{dialogs, keys, ui};
 use digistiph_core::browse::{self, Filter, SortBy};
@@ -120,7 +120,7 @@ pub struct Window {
     /// The chosen group, if it has a file for each of several notes: each MIDI key then plays the nearest note.
     played_group: RefCell<Option<Rc<Group>>>,
     /// Waits to read the group's notes until the user has stopped going from one group to another.
-    notes_read_delay: ui::Rest,
+    notes_read_delay: ui::DelayedCall,
     /// The keys on the computer's keyboard that are held down and play slots, by their hardware key codes.
     held_slot_keys: RefCell<HashSet<u32>>,
     work_bar: gtk::Revealer,
@@ -188,7 +188,7 @@ impl Window {
         let work_stop = gtk::Button::builder().label(t!("common.stop")).action_name("win.stop").build();
         let w = Rc::new_cyclic(|weak: &std::rc::Weak<Window>| {
             let weak = weak.clone();
-            let on_pick: OnPick = Rc::new(move |pick| {
+            let on_pick: OnRowAction = Rc::new(move |pick| {
                 if let Some(w) = weak.upgrade() {
                     w.apply_pick(pick);
                 }
@@ -228,7 +228,7 @@ impl Window {
                 midi_plays_kit: Cell::new(settings::midi_plays_kit()),
                 open_groups: RefCell::default(),
                 played_group: RefCell::default(),
-                notes_read_delay: ui::Rest::default(),
+                notes_read_delay: ui::DelayedCall::default(),
                 held_slot_keys: RefCell::default(),
                 work_bar: gtk::Revealer::builder()
                     .transition_type(gtk::RevealerTransitionType::SlideUp)
@@ -290,11 +290,14 @@ impl Window {
         let add_menu = gio::Menu::new();
         add_menu.append_section(
             None,
-            &ui::menu(&[(t!("menu.add_folder"), "win.add-folder"), (t!("menu.add_zips"), "win.add-zips")]),
+            &ui::make_menu(&[
+                (t!("menu.add_folder"), "win.add-folder"),
+                (t!("menu.add_zips"), "win.add-zips"),
+            ]),
         );
         add_menu.append_section(
             None,
-            &ui::menu(&[
+            &ui::make_menu(&[
                 (t!("menu.new_kit"), "win.new-kit"),
                 (t!("menu.new_pack"), "win.new-pack"),
                 (t!("menu.new_machine"), "win.new-machine"),
@@ -302,10 +305,10 @@ impl Window {
         );
         let add_button = ui::menu_button("list-add-symbolic", &t!("window.add"), &add_menu);
         let main_menu = gio::Menu::new();
-        main_menu.append_section(None, &ui::menu(&[(t!("player.at_once"), "win.play-at-once")]));
+        main_menu.append_section(None, &ui::make_menu(&[(t!("player.at_once"), "win.play-at-once")]));
         main_menu.append_section(
             None,
-            &ui::menu(&[
+            &ui::make_menu(&[
                 (t!("menu.folders"), "win.folders"),
                 (t!("menu.shortcuts"), "win.shortcuts"),
                 (t!("menu.about"), "win.about"),
@@ -428,7 +431,7 @@ impl Window {
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").expect("a condition"));
         narrow_breakpoint.add_setter(&sidebar_split, "collapsed", Some(&true.to_value()));
         narrow_breakpoint.add_setter(&self.panel_split, "collapsed", Some(&true.to_value()));
-        self.play_bar.set_up_narrow(&narrow_breakpoint);
+        self.play_bar.add_narrow_setters(&narrow_breakpoint);
         self.window.add_breakpoint(narrow_breakpoint);
 
         let provider = gtk::CssProvider::new();
@@ -468,14 +471,14 @@ impl Window {
         add_action("new-pack", |w| w.new_collection(library::CollectionKind::Pack, vec![]));
         add_action("add-to-open", |w| w.add_chosen_to_open());
         add_action("add-heard", |w| w.add_to_open_or_ask());
-        add_action("mute", |w| w.play_bar.mute_or_not());
+        add_action("mute", |w| w.play_bar.toggle_mute());
         add_action("rename-open", |w| {
-            if let Some(id) = w.panel.open_id() {
+            if let Some(id) = w.panel.open_collection_id() {
                 w.rename_collection(id);
             }
         });
         add_action("delete-open", |w| {
-            if let Some(id) = w.panel.open_id() {
+            if let Some(id) = w.panel.open_collection_id() {
                 w.delete_collection(id);
             }
         });
@@ -489,7 +492,9 @@ impl Window {
         });
         // These actions take a value from the menu they are in: a path, or the id of a kit or pack.
         let add_folder_action = |name: &str, run: fn(&This, PathBuf)| {
-            self.window.add_action(&ui::action_with(name, self, move |w, path: String| run(w, path.into())))
+            self.window.add_action(&ui::action_with_parameter(name, self, move |w, path: String| {
+                run(w, path.into())
+            }))
         };
         add_folder_action("go-to", |w, folder| w.go_to(Some(folder)));
         add_folder_action("only-folder", |w, folder| w.show_only_folder(folder));
@@ -497,9 +502,11 @@ impl Window {
         add_folder_action("open-folder", |w, folder| w.open_in_file_manager(&folder));
         add_folder_action("show-in-files", |w, path| w.show_in_files(&path));
         add_folder_action("kit-from-folder", |w, folder| w.kit_from_folder(&folder));
-        self.window.add_action(&ui::action_with("open-group", self, |w, id: String| w.open_group(id.into())));
+        self.window.add_action(&ui::action_with_parameter("open-group", self, |w, id: String| {
+            w.open_group(id.into())
+        }));
         let add_collection_action = |name: &str, run: fn(&This, i64)| {
-            self.window.add_action(&ui::action_with(name, self, move |w, id: i64| run(w, id)))
+            self.window.add_action(&ui::action_with_parameter(name, self, move |w, id: i64| run(w, id)))
         };
         add_collection_action("open-kit", |w, id| w.open_collection(id));
         add_collection_action("rename-kit", |w, id| w.rename_collection(id));
@@ -560,25 +567,25 @@ impl Window {
         key_controller.connect_key_pressed(move |_, key, _, _| {
             let Some(w) = weak.upgrade() else { return glib::Propagation::Proceed };
             if key == gdk::Key::Down || key == gdk::Key::Return {
-                w.visible_items().focus();
+                w.visible_items().focus_chosen_or_first();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
         self.search.add_controller(key_controller);
 
-        self.connect_items(&self.list.items);
-        self.connect_items(&self.grid.items);
+        self.connect_items(&self.list.item_view);
+        self.connect_items(&self.grid.item_view);
         let weak = Rc::downgrade(self);
-        self.grid.connect_tile_menu(move |tile, tile_widget, x, y| {
+        self.grid.connect_tile_menu_asked(move |tile, tile_widget, x, y| {
             if let Some(w) = weak.upgrade() {
                 w.show_tile_menu(tile, tile_widget, x, y);
             }
         });
         let weak = Rc::downgrade(self);
-        self.list.connect_sort(move || {
+        self.list.connect_sort_changed(move || {
             let Some(w) = weak.upgrade() else { return };
-            let (by, reverse) = w.list.sort();
+            let (by, reverse) = w.list.sort_order();
             browse::sort_sounds(&mut w.data.borrow_mut().sounds, by, reverse);
             w.show_sounds();
         });
@@ -596,7 +603,7 @@ impl Window {
         });
 
         let weak = Rc::downgrade(self);
-        self.panel.connect_act(move |act| {
+        self.panel.connect_action(move |act| {
             if let Some(w) = weak.upgrade() {
                 w.handle_panel_act(act);
             }
@@ -611,18 +618,18 @@ impl Window {
     }
 
     /// Connects the signals that the list and the grid both have.
-    fn connect_items(self: &This, items: &Rc<items::Items>) {
+    fn connect_items(self: &This, items: &Rc<items::ItemView>) {
         let weak = Rc::downgrade(self);
-        items.connect_chosen(move || {
+        items.connect_choice_changed(move || {
             let Some(w) = weak.upgrade() else { return };
             // (Nothing plays when several sounds are chosen.)
-            if let (1, Some(sound)) = w.visible_items().first_chosen() {
+            if let (1, Some(sound)) = w.visible_items().chosen_count_and_first() {
                 w.play_or_show_sound(&sound.path, w.is_action_on("play-at-once"));
             }
             w.set_played_group(w.visible_items().chosen_group());
         });
         let weak = Rc::downgrade(self);
-        items.connect_menu(move |x, y| {
+        items.connect_menu_asked(move |x, y| {
             if let Some(w) = weak.upgrade() {
                 w.show_menu(x, y);
             }
@@ -654,11 +661,11 @@ impl Window {
 
     /// Does what Return or a double click does on the item at this position in the list or grid.
     fn activate_item(self: &This, position: u32) {
-        match self.visible_items().at(position) {
-            Some(items::Item::Tile(tile)) => self.open_place(&tile.target),
-            Some(items::Item::Group(group, _)) => self.open_group(group.id.clone()),
-            _ if self.panel.open_id().is_some() => self.add_chosen_to_open(),
-            _ => self.play_bar.play_again(),
+        match self.visible_items().item_at(position) {
+            Some(items::ShownItem::Tile(tile)) => self.open_place(&tile.target),
+            Some(items::ShownItem::Group(group, _)) => self.open_group(group.id.clone()),
+            _ if self.panel.open_collection_id().is_some() => self.add_chosen_to_open(),
+            _ => self.play_bar.play_from_start(),
         }
     }
 
@@ -678,7 +685,7 @@ impl Window {
         if plays {
             self.play_bar.play(path)
         } else {
-            self.play_bar.show(path)
+            self.play_bar.show_without_playing(path)
         }
         self.set_action_enabled("add-heard", true);
     }
@@ -712,7 +719,7 @@ impl Window {
     fn reload(self: &This) {
         let reading_number = self.latest_reading.get() + 1;
         self.latest_reading.set(reading_number);
-        let (db, order, weak) = (self.db_path.clone(), self.list.sort(), Rc::downgrade(self));
+        let (db, order, weak) = (self.db_path.clone(), self.list.sort_order(), Rc::downgrade(self));
         let open_id = self.open_id.get();
         let (old_sounds, groups) = {
             let data = self.data.borrow();
@@ -725,7 +732,7 @@ impl Window {
             match result {
                 Ok(Ok(mut data)) => {
                     // The user has chosen another order in the meantime.
-                    let new_order = w.list.sort();
+                    let new_order = w.list.sort_order();
                     if new_order != order {
                         browse::sort_sounds(&mut data.sounds, new_order.0, new_order.1);
                     }
@@ -740,7 +747,7 @@ impl Window {
                     }
                     // (The open group is closed if its files are gone.)
                     w.filter.borrow_mut().group.take_if(|id| data.groups.group_name(id).is_none());
-                    w.grid.shapes.leave_out(std::mem::take(&mut data.left_out_folders));
+                    w.grid.pictures.set_left_out_folders(std::mem::take(&mut data.left_out_folders));
                     w.data.replace(data);
                     if w.open_id.get() == open_id {
                         w.show_collection(open_collection);
@@ -785,20 +792,20 @@ impl Window {
         self.view_header.set_visible(page != "empty");
         self.show_all.set_visible(!filter.is_empty());
         self.set_action_enabled("undo", !self.undo_steps.borrow().is_empty());
-        self.set_action_enabled("add-heard", self.play_bar.current().is_some());
+        self.set_action_enabled("add-heard", self.play_bar.current_path().is_some());
         self.show_which_is_open(&data.collections);
         let group = filter.group.as_ref().and_then(|id| data.groups.group_name(id));
         self.show_breadcrumbs(filter.folder.as_deref(), &data.roots, group);
-        let contents = Contents {
+        let contents = FilterContents {
             filter: &filter,
             counts: &shown.counts,
-            all: total,
-            favourites: data.sounds.iter().filter(|sound| sound.is_favourite).count(),
+            sound_count: total,
+            favourite_count: data.sounds.iter().filter(|sound| sound.is_favourite).count(),
             machines: &data.machines,
             tags: &data.tags,
         };
-        self.sidebar.show(&contents);
-        self.filter_bar.show(&contents);
+        self.sidebar.show_contents(&contents);
+        self.filter_bar.show_contents(&contents);
         let items = if is_grid {
             self.grid_items(&data, &filter, shown.sounds)
         } else {
@@ -806,7 +813,7 @@ impl Window {
         };
         drop(data);
         let is_new_filter = self.shown_filter.replace(filter.clone()) != filter;
-        self.visible_items().set(items, is_new_filter);
+        self.visible_items().show_items(items, is_new_filter);
         self.set_played_group(self.visible_items().chosen_group());
     }
 
@@ -817,18 +824,22 @@ impl Window {
         }
     }
 
-    fn apply_pick(self: &This, pick: Pick) {
+    fn apply_pick(self: &This, pick: RowAction) {
         let mut filter = Filter { group: None, ..self.filter.borrow().clone() };
         match pick {
-            Pick::All => return WidgetExt::activate_action(&self.window, "win.show-all", None).unwrap_or(()),
-            Pick::Favourites => filter.is_favourites_only = !filter.is_favourites_only,
-            Pick::Only(facet, value) => filter.choose_only(facet, value),
-            Pick::Toggle(facet, value) => filter.toggle(facet, value),
-            Pick::Any(facet) => drop(filter.chosen_values.remove(&facet)),
-            Pick::Open(id) if self.panel.open_id() == Some(id) => return self.close_collection(),
-            Pick::Open(id) => return self.open_collection(id),
-            Pick::NewMachine => return self.edit_machine(None),
-            Pick::EditMachine(id) => return self.edit_machine(Some(id)),
+            RowAction::ShowAll => {
+                return WidgetExt::activate_action(&self.window, "win.show-all", None).unwrap_or(());
+            }
+            RowAction::ToggleFavourites => filter.is_favourites_only = !filter.is_favourites_only,
+            RowAction::Only(facet, value) => filter.choose_only(facet, value),
+            RowAction::Toggle(facet, value) => filter.toggle(facet, value),
+            RowAction::AnyOf(facet) => drop(filter.chosen_values.remove(&facet)),
+            RowAction::OpenCollection(id) if self.panel.open_collection_id() == Some(id) => {
+                return self.close_collection();
+            }
+            RowAction::OpenCollection(id) => return self.open_collection(id),
+            RowAction::NewMachine => return self.edit_machine(None),
+            RowAction::EditMachine(id) => return self.edit_machine(Some(id)),
         }
         self.set_filter(filter);
     }
@@ -885,11 +896,11 @@ impl Window {
     }
 
     fn chosen_ids(&self) -> Vec<i64> {
-        self.visible_items().chosen().iter().map(|sound| sound.id).collect()
+        self.visible_items().chosen_sounds().iter().map(|sound| sound.id).collect()
     }
 
     fn toggle_favourite(self: &This) {
-        let chosen = self.visible_items().chosen_all();
+        let chosen = self.visible_items().all_chosen_sounds();
         if chosen.is_empty() {
             return;
         }
@@ -903,7 +914,7 @@ impl Window {
     }
 
     fn correct_sounds(self: &This) {
-        let sounds = self.visible_items().chosen_all();
+        let sounds = self.visible_items().all_chosen_sounds();
         if sounds.is_empty() {
             return;
         }
@@ -921,11 +932,12 @@ impl Window {
             (data.machines.clone(), data.tags.clone(), genres)
         };
         let weak = Rc::downgrade(self);
-        dialogs::correct(&self.window, &sounds, &genres, &machines, &tags, move |correction| {
+        dialogs::ask_correction(&self.window, &sounds, &genres, &machines, &tags, move |correction| {
             let Some(w) = weak.upgrade() else { return };
-            let has_genre = correction.groups.iter().any(|(group, _)| *group == library::Category::Genre);
+            let has_genre =
+                correction.group_values.iter().any(|(group, _)| *group == library::Category::Genre);
             let write = move |conn: &Connection| {
-                for (group, value) in &correction.groups {
+                for (group, value) in &correction.group_values {
                     library::correct_category(conn, &ids, *group, value.as_deref())?;
                 }
                 for (machine, is_set) in &correction.machines {
@@ -951,7 +963,7 @@ impl Window {
             let name = data.machines.iter().find(|machine| machine.id == id)?.name.clone();
             let words = library::machine_words(&self.conn, id).ok()?;
             let not = library::sounds_not_from_machine(&self.conn, id).ok()?;
-            Some(dialogs::MachineNow { id, name, words, not })
+            Some(dialogs::CurrentMachine { id, name, words, excluded: not })
         });
         let id = current_machine.as_ref().map(|machine| machine.id);
         let other_names: Vec<String> = data
@@ -965,7 +977,14 @@ impl Window {
         let save = move |answer: dialogs::MachineAnswer| {
             let Some(w) = weak.upgrade() else { return };
             let write = move |conn: &Connection| {
-                library::save_machine(conn, id, &answer.name, &answer.words, &answer.yes, &answer.no)
+                library::save_machine(
+                    conn,
+                    id,
+                    &answer.name,
+                    &answer.words,
+                    &answer.included,
+                    &answer.excluded,
+                )
             };
             w.change_library(t!("done.machine"), write, |w, saved| {
                 if saved.is_none() {
@@ -978,7 +997,7 @@ impl Window {
             let (Some(w), Some(id)) = (weak_for_delete.upgrade(), id) else { return };
             w.delete_machine(id);
         };
-        dialogs::machine(
+        dialogs::ask_machine(
             &self.window,
             current_machine,
             data.sounds.clone(),
@@ -1002,7 +1021,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let title = t!("machine.delete_title", name = name);
             let (body, button) = (t!("machine.delete_body"), t!("common.delete"));
-            let is_sure = ui::confirm(&window, &title, &body, &button).await;
+            let is_sure = ui::confirm_removal(&window, &title, &body, &button).await;
             let (true, Some(w)) = (is_sure, weak.upgrade()) else { return };
             let mut filter = w.filter.borrow().clone();
             if filter.is_chosen(browse::Facet::Machine, &browse::FacetValue::Id(id)) {
@@ -1021,38 +1040,38 @@ impl Window {
     }
 
     fn show_menu_at_focus(self: &This) {
-        if self.is_action_on("grid") && self.grid.menu_at_focus() {
+        if self.is_action_on("grid") && self.grid.ask_for_menu_at_focus() {
             return;
         }
-        let (x, y) = self.visible_items().focus_place();
+        let (x, y) = self.visible_items().menu_place_at_focus();
         self.show_menu(x, y);
     }
 
     /// The menu of the chosen sounds.
     fn show_menu(self: &This, x: f64, y: f64) {
-        let Some(sound) = self.visible_items().first_chosen().1 else { return };
+        let Some(sound) = self.visible_items().chosen_count_and_first().1 else { return };
         let (Some(path), Some(folder)) = (sound.path.to_str(), sound.path.parent().and_then(Path::to_str))
         else {
             return;
         };
         let menu = gio::Menu::new();
-        let add_section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
-        if let Some((_, items::Item::Group(group, is_open))) = self.visible_items().only_chosen() {
+        let add_section = |items: &[(String, String)]| menu.append_section(None, &ui::make_menu(items));
+        if let Some((_, items::ShownItem::Group(group, is_open))) = self.visible_items().only_chosen_item() {
             let name = if is_open { t!("common.close") } else { t!("menu.open") };
-            add_section(&[(name, ui::action_on("win.open-group", &&*group.id))]);
+            add_section(&[(name, ui::action_name_with("win.open-group", &&*group.id))]);
         }
         add_section(&[
             (t!("menu.correct"), "win.correct".into()),
             (t!("menu.favourite"), "win.favourite".into()),
         ]);
-        if self.panel.open_id().is_some() {
+        if self.panel.open_collection_id().is_some() {
             add_section(&[(t!("menu.add_to_open"), "win.add-to-open".into())]);
         }
         add_section(&[
-            (t!("menu.kit_from_folder"), ui::action_on("win.kit-from-folder", &folder)),
-            (t!("menu.only_folder"), ui::action_on("win.only-folder", &folder)),
-            (t!("menu.open_folder"), ui::action_on("win.show-in-files", &path)),
-            (t!("menu.leave_out"), ui::action_on("win.leave-out", &folder)),
+            (t!("menu.kit_from_folder"), ui::action_name_with("win.kit-from-folder", &folder)),
+            (t!("menu.only_folder"), ui::action_name_with("win.only-folder", &folder)),
+            (t!("menu.open_folder"), ui::action_name_with("win.show-in-files", &path)),
+            (t!("menu.leave_out"), ui::action_name_with("win.leave-out", &folder)),
         ]);
         self.pop_up(&menu, &self.visible_items().view, x, y);
     }
@@ -1060,7 +1079,7 @@ impl Window {
     fn show_only_folder(self: &This, folder: PathBuf) {
         self.set_filter(Filter { folder: Some(folder), ..Filter::default() });
         self.search.set_text("");
-        self.visible_items().focus_first();
+        self.visible_items().focus_first_item();
     }
 
     fn leave_out_folder(self: &This, folder: PathBuf) {
@@ -1113,7 +1132,7 @@ impl Window {
             ScannerEvent::Scanned { is_quiet, has_changes } => {
                 self.is_library_quiet.set(is_quiet);
                 // (It may only have been a cover that came or went.)
-                self.grid.shapes.read_again(has_changes);
+                self.grid.pictures.reload_all(has_changes);
                 if has_changes {
                     // (Which tells of zip files once it is done.)
                     self.reload();
@@ -1148,7 +1167,7 @@ impl Window {
             dialog.set_response_appearance("back", adw::ResponseAppearance::Suggested);
         }
         dialog.set_close_response("cancel");
-        ui::whole_buttons(&dialog);
+        ui::wrap_button_labels(&dialog);
         let weak = Rc::downgrade(self);
         let window = self.window.clone();
         glib::spawn_future_local(async move {

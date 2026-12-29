@@ -10,101 +10,106 @@ use digistiph_core::browse::{self, Facet, FacetValue, Filter};
 use digistiph_core::library::NamedId;
 use digistiph_core::names;
 
-/// What a row does.
+/// What a click on a row does.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Pick {
-    All,
-    Favourites,
-    Open(i64),
+pub enum RowAction {
+    ShowAll,
+    ToggleFavourites,
+    OpenCollection(i64),
     /// Shows only this of the group, or all of it again.
     Only(Facet, FacetValue),
     /// This too, or no longer.
     Toggle(Facet, FacetValue),
     /// Everything in the group.
-    Any(Facet),
+    AnyOf(Facet),
     NewMachine,
     EditMachine(i64),
 }
 
-pub type OnPick = Rc<dyn Fn(Pick)>;
+pub type OnRowAction = Rc<dyn Fn(RowAction)>;
 
 /// What a row shows.
-pub struct Row {
-    pub pick: Pick,
+pub struct ChoiceRow {
+    pub action: RowAction,
     pub name: String,
     pub count: Option<usize>,
     pub is_on: bool,
-    /// In place of the tick.
+    /// An icon that shows in place of the tick.
     pub icon: Option<&'static str>,
 }
 
-/// All there is to show.
-pub struct Contents<'a> {
+/// What the sidebar and the filters show: the filter, how many sounds there are of each kind, and all machines and tags.
+pub struct FilterContents<'a> {
     pub filter: &'a Filter,
     pub counts: &'a std::collections::HashMap<Facet, std::collections::HashMap<FacetValue, usize>>,
-    pub all: usize,
-    pub favourites: usize,
+    pub sound_count: usize,
+    pub favourite_count: usize,
     pub machines: &'a [NamedId],
     pub tags: &'a [NamedId],
 }
 
-impl Contents<'_> {
-    /// The rows of a group. `pick`: what choosing one does.
-    pub fn rows(&self, facet: Facet, pick: fn(Facet, FacetValue) -> Pick) -> Vec<Row> {
-        let nothing = Default::default();
-        let counts = self.counts.get(&facet).unwrap_or(&nothing);
-        let list = if facet == Facet::Machine { self.machines } else { self.tags };
-        let name_of = |id: i64| list.iter().find(|n| n.id == id).map(|n| n.name.clone());
-        browse::facet_rows(facet, counts, self.filter.chosen_values.get(&facet), list)
+impl FilterContents<'_> {
+    /// The rows of a group. `action_for`: what a click on the row of a value does.
+    pub fn rows_of(&self, facet: Facet, action_for: fn(Facet, FacetValue) -> RowAction) -> Vec<ChoiceRow> {
+        let no_counts = Default::default();
+        let counts = self.counts.get(&facet).unwrap_or(&no_counts);
+        let named = if facet == Facet::Machine { self.machines } else { self.tags };
+        let name_of = |id: i64| named.iter().find(|item| item.id == id).map(|item| item.name.clone());
+        browse::facet_rows(facet, counts, self.filter.chosen_values.get(&facet), named)
             .into_iter()
-            .map(|v| Row {
-                name: names::facet_value(facet, &v, name_of),
-                count: Some(counts.get(&v).copied().unwrap_or(0)),
-                is_on: self.filter.is_chosen(facet, &v),
-                pick: pick(facet, v),
+            .map(|value| ChoiceRow {
+                name: names::facet_value(facet, &value, name_of),
+                count: Some(counts.get(&value).copied().unwrap_or(0)),
+                is_on: self.filter.is_chosen(facet, &value),
+                action: action_for(facet, value),
                 icon: None,
             })
             .collect()
     }
 }
 
-pub struct Rows {
+pub struct ChoiceList {
     pub list: gtk::ListBox,
-    /// What the rows are now.
-    shows: RefCell<Vec<Pick>>,
-    on_pick: OnPick,
+    /// The actions of the rows that show now, in their order.
+    shown_actions: RefCell<Vec<RowAction>>,
+    on_action: OnRowAction,
 }
 
-impl Rows {
-    pub fn new(on_pick: OnPick) -> Rc<Rows> {
+impl ChoiceList {
+    pub fn new(on_action: OnRowAction) -> Rc<ChoiceList> {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["navigation-sidebar"])
             .build();
-        let rows = Rc::new(Rows { list, shows: RefCell::default(), on_pick });
-        let weak = Rc::downgrade(&rows);
-        rows.list.connect_row_activated(move |_, row| {
-            let Some(r) = weak.upgrade() else { return };
-            let pick = r.shows.borrow().get(row.index() as usize).cloned();
-            if let Some(pick) = pick {
-                (r.on_pick)(pick);
+        let choice_list = Rc::new(ChoiceList { list, shown_actions: RefCell::default(), on_action });
+        let weak = Rc::downgrade(&choice_list);
+        choice_list.list.connect_row_activated(move |_, row| {
+            let Some(choice_list) = weak.upgrade() else { return };
+            let action = choice_list.shown_actions.borrow().get(row.index() as usize).cloned();
+            if let Some(action) = action {
+                (choice_list.on_action)(action);
             }
         });
-        rows
+        choice_list
     }
 
-    /// Shows `rows`. The widgets stay if there are the same rows, so the focus does too.
-    pub fn fill(&self, rows: Vec<Row>) {
-        let picks: Vec<Pick> = rows.iter().map(|r| r.pick.clone()).collect();
-        let is_same = *self.shows.borrow() == picks;
-        let had_focus = ui::focus_in(&self.list)
-            .and_then(|f| {
-                if f.is::<gtk::ListBoxRow>() { Some(f) } else { f.ancestor(gtk::ListBoxRow::static_type()) }
+    /// Shows `rows`. If they do the same as before, their widgets are kept. If not, new ones are made, and the row that had the
+    /// focus gets it back.
+    pub fn show_rows(&self, rows: Vec<ChoiceRow>) {
+        let new_actions: Vec<RowAction> = rows.iter().map(|row| row.action.clone()).collect();
+        let are_same_rows = *self.shown_actions.borrow() == new_actions;
+        let focused_action = ui::focus_within(&self.list)
+            .and_then(|focus| {
+                if focus.is::<gtk::ListBoxRow>() {
+                    Some(focus)
+                } else {
+                    focus.ancestor(gtk::ListBoxRow::static_type())
+                }
             })
             .and_downcast::<gtk::ListBoxRow>()
-            .and_then(|r| self.shows.borrow().get(r.index() as usize).cloned());
-        if !is_same {
-            self.shows.replace(picks);
+            .and_then(|row_widget| self.shown_actions.borrow().get(row_widget.index() as usize).cloned());
+        if !are_same_rows {
+            self.shown_actions.replace(new_actions);
             self.list.remove_all();
             for row in &rows {
                 self.list.append(&self.make_row(row));
@@ -112,17 +117,18 @@ impl Rows {
         }
         for (i, row) in rows.iter().enumerate() {
             if let Some(widget) = self.list.row_at_index(i as i32) {
-                update(&widget, row);
+                update_row(&widget, row);
             }
         }
-        let at =
-            had_focus.filter(|_| !is_same).and_then(|p| self.shows.borrow().iter().position(|q| *q == p));
-        if let Some(row) = at.and_then(|i| self.list.row_at_index(i as i32)) {
+        let focus_index = focused_action.filter(|_| !are_same_rows).and_then(|action| {
+            self.shown_actions.borrow().iter().position(|shown_action| *shown_action == action)
+        });
+        if let Some(row) = focus_index.and_then(|i| self.list.row_at_index(i as i32)) {
             row.grab_focus();
         }
     }
 
-    fn make_row(&self, row: &Row) -> gtk::ListBoxRow {
+    fn make_row(&self, row: &ChoiceRow) -> gtk::ListBoxRow {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         // (A tick, not only a colour, says that a row is on.)
         let tick = gtk::Image::from_icon_name(row.icon.unwrap_or("object-select-symbolic"));
@@ -131,32 +137,33 @@ impl Rows {
             gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         line.append(&name);
         line.append(&gtk::Label::builder().css_classes(["dim-label", "numeric", "caption"]).build());
-        if let Pick::Only(Facet::Machine, FacetValue::Id(id)) = row.pick {
-            let edit = ui::row_button("document-edit-symbolic", &t!("sidebar.edit_machine", name = row.name));
-            let on_pick = self.on_pick.clone();
-            edit.connect_clicked(move |_| on_pick(Pick::EditMachine(id)));
-            line.append(&edit);
+        if let RowAction::Only(Facet::Machine, FacetValue::Id(id)) = row.action {
+            let edit_button =
+                ui::row_button("document-edit-symbolic", &t!("sidebar.edit_machine", name = row.name));
+            let on_action = self.on_action.clone();
+            edit_button.connect_clicked(move |_| on_action(RowAction::EditMachine(id)));
+            line.append(&edit_button);
         }
         gtk::ListBoxRow::builder().child(&line).build()
     }
 }
 
-fn update(widget: &gtk::ListBoxRow, row: &Row) {
+fn update_row(widget: &gtk::ListBoxRow, row: &ChoiceRow) {
     let Some(line) = widget.child() else { return };
     let tick = line.first_child();
-    let name = tick.as_ref().and_then(|t| t.next_sibling()).and_downcast::<gtk::Label>();
-    let count = name.as_ref().and_then(|n| n.next_sibling()).and_downcast::<gtk::Label>();
+    let name = tick.as_ref().and_then(|tick| tick.next_sibling()).and_downcast::<gtk::Label>();
+    let count = name.as_ref().and_then(|name| name.next_sibling()).and_downcast::<gtk::Label>();
     if let Some(tick) = tick.filter(|_| row.icon.is_none()) {
         tick.set_opacity(if row.is_on { 1.0 } else { 0.0 });
     }
-    let number = row.count.map(|n| n.to_string()).unwrap_or_default();
-    if let Some(n) = name {
-        n.set_text(&row.name);
+    let number = row.count.map(|count| count.to_string()).unwrap_or_default();
+    if let Some(name) = name {
+        name.set_text(&row.name);
     }
-    if let Some(c) = count {
-        c.set_text(&number);
+    if let Some(count) = count {
+        count.set_text(&number);
     }
-    ui::mark_on(widget, row.is_on);
+    ui::mark_chosen(widget, row.is_on);
     let mut spoken = format!("{} {number}", row.name);
     if row.is_on {
         spoken = format!("{spoken}, {}", t!("sidebar.chosen"));

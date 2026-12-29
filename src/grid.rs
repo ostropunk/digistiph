@@ -6,8 +6,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::items::{Item, Items, add_input, item_of};
-use crate::shapes::{Look, Picture, Shapes};
+use crate::items::{ItemView, ShownItem, add_drag_and_menu, item_of};
+use crate::shapes::{Picture, TileLook, TilePictures};
 use crate::ui;
 use digistiph_core::browse::{Tile, TileTarget};
 use digistiph_core::groups::Group;
@@ -17,43 +17,43 @@ use digistiph_core::{format, names};
 type TileMenu = Rc<dyn Fn(&Tile, &gtk::Widget, f64, f64)>;
 
 pub struct Grid {
-    pub items: Rc<Items>,
+    pub item_view: Rc<ItemView>,
     pub view: gtk::GridView,
-    pub shapes: Rc<Shapes>,
-    /// The cells there are, to find the one that has the focus.
+    pub pictures: Rc<TilePictures>,
+    /// All cells that GTK has made, to find the one that has the focus.
     cells: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
     on_tile_menu: RefCell<Option<TileMenu>>,
 }
 
 /// The parts of a cell.
-struct Parts {
+struct CellParts {
     picture: Picture,
     name: gtk::Label,
     star: gtk::Image,
     about: gtk::Label,
 }
 
-fn parts(item: &gtk::ListItem) -> Option<Parts> {
-    let cell = item.child()?;
+fn cell_parts(list_item: &gtk::ListItem) -> Option<CellParts> {
+    let cell = list_item.child()?;
     let picture = cell.first_child().and_downcast::<Picture>()?;
     let name = picture.next_sibling().and_downcast::<gtk::Label>()?;
     let line = name.next_sibling()?;
     let star = line.first_child().and_downcast::<gtk::Image>()?;
     let about = star.next_sibling().and_downcast::<gtk::Label>()?;
-    Some(Parts { picture, name, star, about })
+    Some(CellParts { picture, name, star, about })
 }
 
 /// What stands below a sound's name: its instrument and its length, or what the group is.
-fn about_sound(s: &Sound, group: Option<&Group>) -> String {
-    let last =
-        group.map_or_else(|| s.seconds.map(format::duration).unwrap_or_default(), names::group_contents);
-    let what = [names::instrument(&s.instrument), last];
-    what.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
+fn sound_caption(sound: &Sound, group: Option<&Group>) -> String {
+    let length_or_group =
+        group.map_or_else(|| sound.seconds.map(format::duration).unwrap_or_default(), names::group_contents);
+    let caption_parts = [names::instrument(&sound.instrument), length_or_group];
+    caption_parts.into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn about_tile(t: &Tile) -> String {
-    let count = tn!("count.sounds", t.sound_count);
-    match t.target {
+fn tile_caption(tile: &Tile) -> String {
+    let count = tn!("count.sounds", tile.sound_count);
+    match tile.target {
         TileTarget::Folder(_) => count,
         TileTarget::Collection(_, CollectionKind::Kit) => format!("{} · {count}", t!("kit.kit")),
         TileTarget::Collection(_, CollectionKind::Pack) => format!("{} · {count}", t!("kit.pack")),
@@ -63,62 +63,66 @@ fn about_tile(t: &Tile) -> String {
 impl Grid {
     pub fn new() -> Rc<Grid> {
         let view = gtk::GridView::builder().min_columns(1).max_columns(12).build();
-        let v = view.clone();
-        let items = Items::new(move |selection| {
-            v.set_model(Some(selection));
-            (v.clone().upcast(), Box::new(move |to, how| v.scroll_to(to, how, None)))
+        let grid_view = view.clone();
+        let item_view = ItemView::new(move |selection| {
+            grid_view.set_model(Some(selection));
+            (
+                grid_view.clone().upcast(),
+                Box::new(move |position, flags| grid_view.scroll_to(position, flags, None)),
+            )
         });
         let grid = Rc::new(Grid {
-            items,
+            item_view,
             view,
-            shapes: Shapes::new(),
+            pictures: TilePictures::new(),
             cells: RefCell::default(),
             on_tile_menu: RefCell::default(),
         });
-        grid.view.set_factory(Some(&grid.factory()));
+        grid.view.set_factory(Some(&grid.make_factory()));
         grid
     }
 
-    /// The menu of a folder, kit or pack is asked for, at a place in a widget.
-    pub fn connect_tile_menu(&self, f: impl Fn(&Tile, &gtk::Widget, f64, f64) + 'static) {
-        self.on_tile_menu.replace(Some(Rc::new(f)));
+    /// `callback` is called when the user asks for the menu of a folder, kit or pack, with the widget and the place in it.
+    pub fn connect_tile_menu_asked(&self, callback: impl Fn(&Tile, &gtk::Widget, f64, f64) + 'static) {
+        self.on_tile_menu.replace(Some(Rc::new(callback)));
     }
 
-    fn ask_tile_menu(&self, tile: &Tile, at: &gtk::Widget, x: f64, y: f64) {
-        self.items.choose_none();
-        let f = self.on_tile_menu.borrow().clone();
-        if let Some(f) = f {
-            f(tile, at, x, y);
+    fn ask_for_tile_menu(&self, tile: &Tile, widget: &gtk::Widget, x: f64, y: f64) {
+        self.item_view.choose_none();
+        let on_tile_menu = self.on_tile_menu.borrow().clone();
+        if let Some(on_tile_menu) = on_tile_menu {
+            on_tile_menu(tile, widget, x, y);
         }
     }
 
     /// The tile with the focus, and its widget.
     fn focused_tile(&self) -> Option<(Rc<Tile>, gtk::Widget)> {
-        let focus = ui::focus_in(&self.view)?;
+        let focus = ui::focus_within(&self.view)?;
         let cells = self.cells.borrow();
-        let item = cells.iter().filter_map(|c| c.upgrade()).find(|c| {
-            c.child()
+        let list_item = cells.iter().filter_map(|weak_item| weak_item.upgrade()).find(|list_item| {
+            list_item
+                .child()
                 .is_some_and(|child| child.is_ancestor(&focus) || focus.is_ancestor(&child) || child == focus)
         })?;
-        // (All cells are in the grid itself, which has the focus while it is empty.)
-        match item_of(&item.item()?)? {
-            Item::Tile(tile) if focus != self.view => Some((tile, item.child()?)),
+        // (If the grid itself has the focus, no tile does, though every cell is inside it.)
+        match item_of(&list_item.item()?)? {
+            ShownItem::Tile(tile) if focus != self.view => Some((tile, list_item.child()?)),
             _ => None,
         }
     }
 
     /// Asks for the menu of the tile with the focus. False: there is none.
-    pub fn menu_at_focus(&self) -> bool {
-        let Some((tile, at)) = self.focused_tile() else { return false };
-        self.ask_tile_menu(&tile, &at, 40.0, f64::from(at.height()) / 2.0);
+    pub fn ask_for_menu_at_focus(&self) -> bool {
+        let Some((tile, widget)) = self.focused_tile() else { return false };
+        self.ask_for_tile_menu(&tile, &widget, 40.0, f64::from(widget.height()) / 2.0);
         true
     }
 
-    fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+    fn make_factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
         let weak = Rc::downgrade(self);
         factory.connect_setup(move |_, item| {
-            let (Some(g), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
+            let (Some(grid), Some(list_item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
                 return;
             };
             let cell = gtk::Box::builder()
@@ -145,65 +149,82 @@ impl Grid {
             cell.append(&Picture::new());
             cell.append(&name);
             cell.append(&line);
-            let (w, at) = (weak.clone(), cell.downgrade());
-            add_input(&Rc::downgrade(&g.items), item, cell.upcast_ref(), move |tile, x, y| {
-                if let (Some(g), Some(cell)) = (w.upgrade(), at.upgrade()) {
-                    g.ask_tile_menu(tile, cell.upcast_ref(), x, y);
-                }
-            });
+            let (weak_grid, weak_cell) = (weak.clone(), cell.downgrade());
+            add_drag_and_menu(
+                &Rc::downgrade(&grid.item_view),
+                list_item,
+                cell.upcast_ref(),
+                move |tile, x, y| {
+                    if let (Some(grid), Some(cell)) = (weak_grid.upgrade(), weak_cell.upgrade()) {
+                        grid.ask_for_tile_menu(tile, cell.upcast_ref(), x, y);
+                    }
+                },
+            );
             // A click on a tile, which can't be chosen, leaves nothing chosen.
             let click = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).build();
-            let (w, at) = (weak.clone(), item.downgrade());
+            let (weak_grid, weak_item) = (weak.clone(), list_item.downgrade());
             click.connect_pressed(move |_, _, _, _| {
-                let (Some(g), Some(item)) = (w.upgrade(), at.upgrade()) else { return };
-                if matches!(item.item().and_then(|o| item_of(&o)), Some(Item::Tile(_))) {
-                    g.items.choose_none();
+                let (Some(grid), Some(list_item)) = (weak_grid.upgrade(), weak_item.upgrade()) else {
+                    return;
+                };
+                if matches!(list_item.item().and_then(|object| item_of(&object)), Some(ShownItem::Tile(_))) {
+                    grid.item_view.choose_none();
                 }
             });
             cell.add_controller(click);
-            item.set_child(Some(&cell));
-            let mut cells = g.cells.borrow_mut();
-            cells.retain(|c| c.upgrade().is_some());
-            cells.push(item.downgrade());
+            list_item.set_child(Some(&cell));
+            let mut cells = grid.cells.borrow_mut();
+            cells.retain(|weak_item| weak_item.upgrade().is_some());
+            cells.push(list_item.downgrade());
         });
         let weak = Rc::downgrade(self);
         factory.connect_bind(move |_, item| {
-            let (Some(g), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
+            let (Some(grid), Some(list_item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
                 return;
             };
-            let (Some(p), Some(of)) = (parts(item), item.item().and_then(|o| item_of(&o))) else { return };
-            let (name, about) = match &of {
-                Item::Sound(s) | Item::Part(s) => (s.name.clone(), about_sound(s, None)),
-                Item::Group(g, _) => (g.name.clone(), about_sound(&g.main_sound, Some(g))),
-                Item::Tile(t) => (t.name.clone(), about_tile(t)),
+            let (Some(cell_parts), Some(item)) =
+                (cell_parts(list_item), list_item.item().and_then(|object| item_of(&object)))
+            else {
+                return;
             };
-            item.set_selectable(of.sound().is_some());
-            p.name.set_text(&name);
-            let place = match of.sound() {
-                Some(s) if !s.folder.is_empty() => format!("{} / {name}", s.folder),
+            let (name, about) = match &item {
+                ShownItem::Sound(sound) | ShownItem::GroupMember(sound) => {
+                    (sound.name.clone(), sound_caption(sound, None))
+                }
+                ShownItem::Group(group, _) => {
+                    (group.name.clone(), sound_caption(&group.main_sound, Some(group)))
+                }
+                ShownItem::Tile(tile) => (tile.name.clone(), tile_caption(tile)),
+            };
+            list_item.set_selectable(item.main_sound().is_some());
+            cell_parts.name.set_text(&name);
+            let path_text = match item.main_sound() {
+                Some(sound) if !sound.folder.is_empty() => format!("{} / {name}", sound.folder),
                 _ => name.clone(),
             };
-            p.name.set_tooltip_text(Some(&place));
-            p.about.set_text(&about);
-            p.star.set_visible(of.is_favourite());
-            item.set_accessible_label(&format!("{name}, {about}"));
-            let (look, sounds) = match &of {
-                Item::Sound(s) | Item::Part(s) => (Look::Sound, vec![s.path.clone()]),
-                Item::Group(g, _) => (Look::Group, vec![g.main_sound.path.clone()]),
-                Item::Tile(t) => match &t.target {
-                    TileTarget::Folder(path) => (Look::Folder(path.clone()), t.preview_paths.clone()),
-                    TileTarget::Collection(..) => (Look::Collection, t.preview_paths.clone()),
+            cell_parts.name.set_tooltip_text(Some(&path_text));
+            cell_parts.about.set_text(&about);
+            cell_parts.star.set_visible(item.is_favourite());
+            list_item.set_accessible_label(&format!("{name}, {about}"));
+            let (look, sound_paths) = match &item {
+                ShownItem::Sound(sound) | ShownItem::GroupMember(sound) => {
+                    (TileLook::Sound, vec![sound.path.clone()])
+                }
+                ShownItem::Group(group, _) => (TileLook::Group, vec![group.main_sound.path.clone()]),
+                ShownItem::Tile(tile) => match &tile.target {
+                    TileTarget::Folder(path) => (TileLook::Folder(path.clone()), tile.preview_paths.clone()),
+                    TileTarget::Collection(..) => (TileLook::Collection, tile.preview_paths.clone()),
                 },
             };
-            g.shapes.show(&p.picture, look, sounds);
+            grid.pictures.fill_picture(&cell_parts.picture, look, sound_paths);
         });
         let weak = Rc::downgrade(self);
         factory.connect_unbind(move |_, item| {
-            let (Some(g), Some(item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
+            let (Some(grid), Some(list_item)) = (weak.upgrade(), item.downcast_ref::<gtk::ListItem>()) else {
                 return;
             };
-            if let Some(p) = parts(item) {
-                g.shapes.forget(&p.picture);
+            if let Some(cell_parts) = cell_parts(list_item) {
+                grid.pictures.stop_loading(&cell_parts.picture);
             }
         });
         factory

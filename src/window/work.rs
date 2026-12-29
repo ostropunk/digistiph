@@ -11,7 +11,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::{This, Window};
-use crate::dialogs::{self, FolderAct};
+use crate::dialogs::{self, FolderAction};
 use crate::ui;
 use digistiph_core::library::ZipState;
 use digistiph_core::samplers::{Fault, Sampler, SendResult};
@@ -127,25 +127,31 @@ impl Window {
         let left_out = library::left_out_folders(&self.conn).unwrap_or_default();
         let roots = library::roots(&self.conn).unwrap_or_default();
         let weak = Rc::downgrade(self);
-        dialogs::folders(&self.window, &roots, &left_out, settings::packs_folder().as_deref(), move |act| {
-            let Some(w) = weak.upgrade() else { return };
-            match act {
-                FolderAct::Add => w.add_folder(),
-                FolderAct::Remove(path) => w.remove_folder(path),
-                FolderAct::TakeBack(path) => w.scanner.send(ScannerCommand::TakeBackIn(path)),
-                FolderAct::ChangePacks => {
-                    glib::spawn_future_local(async move {
-                        let current_folder = settings::packs_folder();
-                        let title = t!("folders.packs_change");
-                        if let Some(path) =
-                            dialogs::choose_folder(&w.window, &title, current_folder.as_deref()).await
-                        {
-                            settings::set_packs_folder(&path);
-                        }
-                    });
+        dialogs::show_folders(
+            &self.window,
+            &roots,
+            &left_out,
+            settings::packs_folder().as_deref(),
+            move |act| {
+                let Some(w) = weak.upgrade() else { return };
+                match act {
+                    FolderAction::Add => w.add_folder(),
+                    FolderAction::Remove(path) => w.remove_folder(path),
+                    FolderAction::TakeBack(path) => w.scanner.send(ScannerCommand::TakeBackIn(path)),
+                    FolderAction::ChangePackFolder => {
+                        glib::spawn_future_local(async move {
+                            let current_folder = settings::packs_folder();
+                            let title = t!("folders.packs_change");
+                            if let Some(path) =
+                                dialogs::choose_folder(&w.window, &title, current_folder.as_deref()).await
+                            {
+                                settings::set_packs_folder(&path);
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     fn remove_folder(self: &This, path: PathBuf) {
@@ -153,7 +159,7 @@ impl Window {
         glib::spawn_future_local(async move {
             let title = t!("folders.remove_title", name = fsx::name_of(&path));
             let (body, button) = (t!("folders.remove_body"), t!("folders.remove_button"));
-            if ui::confirm(&w.window, &title, &body, &button).await {
+            if ui::confirm_removal(&w.window, &title, &body, &button).await {
                 w.scanner.send(ScannerCommand::RemoveRoot(path));
             }
         });
@@ -166,7 +172,7 @@ impl Window {
             return Some(folder);
         }
         let dialog = adw::AlertDialog::new(Some(&t!("zip.folder_title")), Some(&t!("zip.folder_body")));
-        if !ui::ask(&dialog, &self.window, &t!("zip.folder_choose"), false).await {
+        if !ui::ask_yes_no(&dialog, &self.window, &t!("zip.folder_choose"), false).await {
             return None;
         }
         let path = dialogs::choose_folder(&self.window, &t!("zip.folder_title"), None).await?;
@@ -235,7 +241,8 @@ impl Window {
             let zips_to_check = zips.clone();
             let disks = gio::spawn_blocking(move || Disks::holding(&zips_to_check)).await.unwrap_or_default();
             let wanted =
-                dialogs::unpack(&w.window, &zips, move |chosen_zips| disks.tightest_room(chosen_zips)).await;
+                dialogs::ask_unpack(&w.window, &zips, move |chosen_zips| disks.tightest_room(chosen_zips))
+                    .await;
             let state_of = |zip: &library::WaitingZip| match &wanted {
                 None => ZipState::Later,
                 // (It counts as put off until it has been unpacked.)
@@ -286,7 +293,7 @@ impl Window {
     }
 
     pub(super) fn export_open_collection(self: &This) {
-        let Some(collection) = self.panel.open.borrow().clone() else { return };
+        let Some(collection) = self.panel.open_collection.borrow().clone() else { return };
         if self.report_if_busy() {
             return;
         }
@@ -302,16 +309,18 @@ impl Window {
             if w.window.visible_dialog().is_some() {
                 return;
             }
-            let options = dialogs::Export {
+            let options = dialogs::ExportQuestion {
                 name: &collection.name,
-                count: sounds.len(),
+                sound_count: sounds.len(),
                 sampler,
-                folder: folder.clone(),
+                start_folder: folder.clone(),
                 channels: settings::export_channels(),
                 pattern: sampler.project_template(collection.kind),
                 library: &w.db_path,
             };
-            let Some((target_folder, channels)) = dialogs::export(&w.window, options).await else { return };
+            let Some((target_folder, channels)) = dialogs::ask_export(&w.window, options).await else {
+                return;
+            };
             // (The suggested folder isn't saved as the user's choice: next time the sampler's card may be in the
             // computer, and is then suggested.)
             if target_folder != folder {
@@ -357,12 +366,12 @@ impl Window {
 
     /// The sounds of the open kit or pack, each with its number.
     fn open_sounds(&self) -> Vec<(i64, PathBuf)> {
-        self.panel.items.borrow().iter().map(|item| (item.position, item.path.clone())).collect()
+        self.panel.collection_items.borrow().iter().map(|item| (item.position, item.path.clone())).collect()
     }
 
     /// Sends the sounds of the open kit or pack to its sampler, if that can receive them and the user says yes.
     pub(super) fn send_open_collection(self: &This) {
-        let Some(collection) = self.panel.open.borrow().clone() else { return };
+        let Some(collection) = self.panel.open_collection.borrow().clone() else { return };
         let Some(link) = collection.sampler.connection() else { return };
         let sounds = self.open_sounds();
         if self.report_if_busy() || sounds.is_empty() {
@@ -382,7 +391,7 @@ impl Window {
                 return;
             }
             let channels = settings::export_channels();
-            let Some(channels) = dialogs::send(
+            let Some(channels) = dialogs::ask_send(
                 &w.window,
                 &collection.name,
                 sampler,
@@ -438,7 +447,7 @@ impl Window {
         if !failed.is_empty() {
             let lines: Vec<String> =
                 failed.iter().map(|(name, e)| t!("error.file", name = name, error = e)).collect();
-            dialogs::tell_all(&self.window, heading, &lines);
+            dialogs::show_errors(&self.window, heading, &lines);
         }
     }
 

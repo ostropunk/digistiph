@@ -16,188 +16,207 @@ use digistiph_core::samplers::{ProjectTemplate, Sampler};
 use digistiph_core::zips::Room;
 use digistiph_core::{classify, format, names};
 
-/// A dialog's page of rows under a header with Cancel and `button`.
-fn page(title: &str, button: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
-    let content = adw::PreferencesPage::new();
+/// Makes a dialog with a page of rows, and above it a header with a Cancel button and one named `button_label`.
+fn form_dialog(title: &str, button_label: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
+    let page = adw::PreferencesPage::new();
     let header = ui::dialog_header(title);
     header.set_show_end_title_buttons(false);
-    let cancel = gtk::Button::with_label(&t!("common.cancel"));
-    let save = gtk::Button::builder().label(button).css_classes(["suggested-action"]).build();
-    header.pack_start(&cancel);
-    header.pack_end(&save);
-    let view = adw::ToolbarView::builder().content(&content).build();
+    let cancel_button = gtk::Button::with_label(&t!("common.cancel"));
+    let confirm_button = gtk::Button::builder().label(button_label).css_classes(["suggested-action"]).build();
+    header.pack_start(&cancel_button);
+    header.pack_end(&confirm_button);
+    let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&header);
     let dialog =
         adw::Dialog::builder().title(title).content_width(520).content_height(640).child(&view).build();
-    let d = dialog.downgrade();
-    cancel.connect_clicked(move |_| {
-        if let Some(d) = d.upgrade() {
-            d.close();
+    let weak_dialog = dialog.downgrade();
+    cancel_button.connect_clicked(move |_| {
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
         }
     });
-    (dialog, content, save)
+    (dialog, page, confirm_button)
 }
 
-/// Asks for a name; `None` if the user goes back.
+/// Asks for a name. `current_name`: what the field holds at first. `None`: the user pressed Cancel.
 pub async fn ask_name(
     parent: &impl IsA<gtk::Widget>,
     heading: &str,
-    now: &str,
-    button: &str,
+    current_name: &str,
+    button_label: &str,
 ) -> Option<String> {
-    let entry = adw::EntryRow::builder().title(t!("common.name")).text(now).activates_default(true).build();
+    let entry =
+        adw::EntryRow::builder().title(t!("common.name")).text(current_name).activates_default(true).build();
     let rows =
         gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     rows.append(&entry);
     let dialog = adw::AlertDialog::builder().heading(heading).extra_child(&rows).build();
-    let d = dialog.downgrade();
-    entry.connect_changed(move |e| {
-        if let Some(d) = d.upgrade() {
-            d.set_response_enabled("yes", !e.text().trim().is_empty());
+    let weak_dialog = dialog.downgrade();
+    entry.connect_changed(move |entry| {
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.set_response_enabled("yes", !entry.text().trim().is_empty());
         }
     });
-    let e = entry.clone();
-    dialog.connect_map(move |d| {
-        d.set_response_enabled("yes", !e.text().trim().is_empty());
-        e.grab_focus();
+    let entry_to_focus = entry.clone();
+    dialog.connect_map(move |dialog| {
+        dialog.set_response_enabled("yes", !entry_to_focus.text().trim().is_empty());
+        entry_to_focus.grab_focus();
     });
-    let is_yes = ui::ask(&dialog, parent, button, false).await;
-    is_yes.then(|| entry.text().trim().to_owned()).filter(|n| !n.is_empty())
+    let is_confirmed = ui::ask_yes_no(&dialog, parent, button_label, false).await;
+    is_confirmed.then(|| entry.text().trim().to_owned()).filter(|name| !name.is_empty())
 }
 
 /// What the Sort dialog is to do with the chosen sounds.
 #[derive(Clone, Debug, Default)]
 pub struct Correction {
-    /// As in `library::correct`.
-    pub groups: Vec<(Category, Option<String>)>,
+    /// The new value of each group that the user changed. `None`: go back to what Digistiph guesses. Empty: unsorted.
+    pub group_values: Vec<(Category, Option<String>)>,
     pub machines: Vec<(i64, bool)>,
     pub tags: Vec<(String, bool)>,
 }
 
-/// A row to say yes or no to; whether the user has touched it.
-fn switch(
+/// A row with a switch, which is on if all the sounds have this machine or tag. Also gives whether the user has changed it.
+fn switch_row(
     name: &str,
     sounds: &[Arc<Sound>],
-    has: impl Fn(&Sound) -> bool,
+    has_it: impl Fn(&Sound) -> bool,
 ) -> (adw::SwitchRow, Rc<Cell<bool>>) {
-    let count = sounds.iter().filter(|s| has(s)).count();
+    let count = sounds.iter().filter(|sound| has_it(sound)).count();
     let row =
         adw::SwitchRow::builder().title(glib::markup_escape_text(name)).active(count == sounds.len()).build();
     if count > 0 && count < sounds.len() {
         row.set_subtitle(&tn!("count.shown", count, all = sounds.len()));
     }
-    let touched = Rc::new(Cell::new(false));
-    let t = touched.clone();
-    row.connect_active_notify(move |r| {
-        t.set(true);
-        r.set_subtitle("");
+    let was_touched = Rc::new(Cell::new(false));
+    let touched_flag = was_touched.clone();
+    row.connect_active_notify(move |row| {
+        touched_flag.set(true);
+        row.set_subtitle("");
     });
-    (row, touched)
+    (row, was_touched)
 }
 
-/// Asks what the sounds are.
-pub fn correct(
+/// The Sort dialog: asks which instrument, type, genre, machines and tags the sounds have.
+pub fn ask_correction(
     parent: &impl IsA<gtk::Widget>,
     sounds: &[Arc<Sound>],
     genres: &[String],
     machines: &[NamedId],
     tags: &[NamedId],
-    done: impl FnOnce(Correction) + 'static,
+    on_save: impl FnOnce(Correction) + 'static,
 ) {
-    let (dialog, content, save) = page(&tn!("correct.title", sounds.len()), &t!("common.save"));
-    let group = adw::PreferencesGroup::new();
-    let pick =
-        |title: String, keys: Vec<String>, name: fn(&str) -> String, now: &dyn Fn(&Sound) -> Arc<str>| {
-            // What each line does with the group; None: nothing.
-            let mut lines: Vec<(String, Option<Option<String>>)> = vec![
-                (t!("correct.keep"), None),
-                (t!("correct.guess"), Some(None)),
-                (t!("group.unsorted"), Some(Some(String::new()))),
-            ];
-            lines.extend(keys.into_iter().map(|k| (name(&k), Some(Some(k)))));
-            let (all, does): (Vec<String>, Vec<_>) = lines.into_iter().unzip();
-            let all: Vec<&str> = all.iter().map(String::as_str).collect();
-            let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&all)).build();
-            row.set_enable_search(all.len() > 12);
-            row.set_expression(Some(gtk::PropertyExpression::new(
-                gtk::StringObject::static_type(),
-                gtk::Expression::NONE,
-                "string",
-            )));
-            // What they are now, if they are all the same.
-            let first = now(&sounds[0]);
-            if sounds.iter().all(|s| now(s) == first) {
-                let shown = if first.is_empty() { t!("group.unsorted") } else { name(&first) };
-                row.set_subtitle(&glib::markup_escape_text(&shown));
-            }
-            group.add(&row);
-            (row, does)
-        };
-    let owned = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
-    let instrument = pick(t!("group.instrument"), owned(classify::INSTRUMENTS), names::instrument, &|s| {
-        s.instrument.clone()
+    let (dialog, page, save_button) = form_dialog(&tn!("correct.title", sounds.len()), &t!("common.save"));
+    let sorting_section = adw::PreferencesGroup::new();
+    let add_choice_row = |title: String,
+                          keys: Vec<String>,
+                          name_of: fn(&str) -> String,
+                          value_of: &dyn Fn(&Sound) -> Arc<str>| {
+        // Each choice, and what it does with the group. `None`: no change. `Some(None)`: back to the guess.
+        let mut choices: Vec<(String, Option<Option<String>>)> = vec![
+            (t!("correct.keep"), None),
+            (t!("correct.guess"), Some(None)),
+            (t!("group.unsorted"), Some(Some(String::new()))),
+        ];
+        choices.extend(keys.into_iter().map(|key| (name_of(&key), Some(Some(key)))));
+        let (labels, values): (Vec<String>, Vec<_>) = choices.into_iter().unzip();
+        let label_texts: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&label_texts)).build();
+        row.set_enable_search(label_texts.len() > 12);
+        row.set_expression(Some(gtk::PropertyExpression::new(
+            gtk::StringObject::static_type(),
+            gtk::Expression::NONE,
+            "string",
+        )));
+        // Shows the present value, if all the sounds have the same.
+        let first_value = value_of(&sounds[0]);
+        if sounds.iter().all(|sound| value_of(sound) == first_value) {
+            let shown_value =
+                if first_value.is_empty() { t!("group.unsorted") } else { name_of(&first_value) };
+            row.set_subtitle(&glib::markup_escape_text(&shown_value));
+        }
+        sorting_section.add(&row);
+        (row, values)
+    };
+    let to_strings = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+    let instrument_row = add_choice_row(
+        t!("group.instrument"),
+        to_strings(classify::INSTRUMENTS),
+        names::instrument,
+        &|sound| sound.instrument.clone(),
+    );
+    let kind_row = add_choice_row(t!("group.kind"), to_strings(classify::KINDS), names::kind, &|sound| {
+        sound.kind.clone()
     });
-    let kind = pick(t!("group.kind"), owned(classify::KINDS), names::kind, &|s| s.kind.clone());
-    let genre = pick(t!("group.genre"), genres.to_vec(), str::to_owned, &|s| s.genre.clone());
+    let genre_row =
+        add_choice_row(t!("group.genre"), genres.to_vec(), str::to_owned, &|sound| sound.genre.clone());
     let new_genre = adw::EntryRow::builder().title(t!("correct.new_genre")).build();
-    group.add(&new_genre);
-    content.add(&group);
+    sorting_section.add(&new_genre);
+    page.add(&sorting_section);
 
     let mut machine_rows = vec![];
     if !machines.is_empty() {
-        let group = adw::PreferencesGroup::builder().title(t!("correct.machines")).build();
-        for m in machines {
-            let (row, touched) = switch(&m.name, sounds, |s| s.machines.contains(&m.id));
-            group.add(&row);
-            machine_rows.push((m.id, row, touched));
+        let machine_section = adw::PreferencesGroup::builder().title(t!("correct.machines")).build();
+        for machine in machines {
+            let (row, was_touched) =
+                switch_row(&machine.name, sounds, |sound| sound.machines.contains(&machine.id));
+            machine_section.add(&row);
+            machine_rows.push((machine.id, row, was_touched));
         }
-        content.add(&group);
+        page.add(&machine_section);
     }
-    let group = adw::PreferencesGroup::builder().title(t!("correct.tags")).build();
+    let tag_section = adw::PreferencesGroup::builder().title(t!("correct.tags")).build();
     let new_tag = adw::EntryRow::builder().title(t!("correct.new_tag")).build();
-    group.add(&new_tag);
+    tag_section.add(&new_tag);
     let mut tag_rows = vec![];
     for tag in tags {
-        let (row, touched) = switch(&tag.name, sounds, |s| s.tags.contains(&tag.id));
-        group.add(&row);
-        tag_rows.push((tag.name.clone(), row, touched));
+        let (row, was_touched) = switch_row(&tag.name, sounds, |sound| sound.tags.contains(&tag.id));
+        tag_section.add(&row);
+        tag_rows.push((tag.name.clone(), row, was_touched));
     }
-    content.add(&group);
+    page.add(&tag_section);
 
-    let done = Cell::new(Some(done));
-    let d = dialog.downgrade();
+    let on_save = Cell::new(Some(on_save));
+    let weak_dialog = dialog.downgrade();
     let (genre_entry, tag_entry) = (new_genre.clone(), new_tag.clone());
-    save.connect_clicked(move |_| {
-        let mut c = Correction::default();
-        for (group, (row, does)) in
-            [(Category::Instrument, &instrument), (Category::Kind, &kind), (Category::Genre, &genre)]
-        {
-            let chosen = does.get(row.selected() as usize).cloned().flatten();
-            c.groups.extend(chosen.map(|value| (group, value)));
+    save_button.connect_clicked(move |_| {
+        let mut correction = Correction::default();
+        for (group, (row, values)) in [
+            (Category::Instrument, &instrument_row),
+            (Category::Kind, &kind_row),
+            (Category::Genre, &genre_row),
+        ] {
+            let chosen_value = values.get(row.selected() as usize).cloned().flatten();
+            correction.group_values.extend(chosen_value.map(|value| (group, value)));
         }
-        let typed = genre_entry.text().trim().to_owned();
-        if !typed.is_empty() {
-            c.groups.retain(|(g, _)| *g != Category::Genre);
-            c.groups.push((Category::Genre, Some(typed)));
+        let typed_genre = genre_entry.text().trim().to_owned();
+        if !typed_genre.is_empty() {
+            correction.group_values.retain(|(group, _)| *group != Category::Genre);
+            correction.group_values.push((Category::Genre, Some(typed_genre)));
         }
-        c.machines =
-            machine_rows.iter().filter(|(_, _, t)| t.get()).map(|(id, r, _)| (*id, r.is_active())).collect();
-        c.tags =
-            tag_rows.iter().filter(|(_, _, t)| t.get()).map(|(n, r, _)| (n.clone(), r.is_active())).collect();
-        let typed = tag_entry.text().trim().to_owned();
-        if !typed.is_empty() {
-            c.tags.push((typed, true));
+        correction.machines = machine_rows
+            .iter()
+            .filter(|(_, _, was_touched)| was_touched.get())
+            .map(|(id, row, _)| (*id, row.is_active()))
+            .collect();
+        correction.tags = tag_rows
+            .iter()
+            .filter(|(_, _, was_touched)| was_touched.get())
+            .map(|(tag_name, row, _)| (tag_name.clone(), row.is_active()))
+            .collect();
+        let typed_tag = tag_entry.text().trim().to_owned();
+        if !typed_tag.is_empty() {
+            correction.tags.push((typed_tag, true));
         }
-        if let Some(d) = d.upgrade() {
-            d.close();
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
         }
-        if let Some(done) = done.take() {
-            done(c);
+        if let Some(on_save) = on_save.take() {
+            on_save(correction);
         }
     });
     for entry in [&new_genre, &new_tag] {
-        // (Weak: the button holds the entries.)
-        let save = save.downgrade();
+        // (A weak reference, because the button's handler already holds the entries: otherwise none of them would be freed.)
+        let save = save_button.downgrade();
         entry.connect_entry_activated(move |_| {
             if let Some(save) = save.upgrade() {
                 save.emit_clicked();
@@ -207,161 +226,185 @@ pub fn correct(
     dialog.present(Some(parent));
 }
 
-/// What the machine dialog gives.
+/// What the user chose in the machine dialog: its name and other spellings, and the ids of the sounds that are from it or not.
 #[derive(Clone, Debug)]
 pub struct MachineAnswer {
     pub name: String,
     pub words: Vec<String>,
-    pub yes: Vec<i64>,
-    pub no: Vec<i64>,
+    pub included: Vec<i64>,
+    pub excluded: Vec<i64>,
 }
 
 /// The machine that is changed, if it isn't a new one.
-pub struct MachineNow {
+pub struct CurrentMachine {
     pub id: i64,
     pub name: String,
     pub words: Vec<String>,
     /// The sounds that the user said aren't from it.
-    pub not: HashSet<i64>,
+    pub excluded: HashSet<i64>,
 }
 
-fn split_words(name: &str, others: &str) -> Vec<String> {
-    let all = std::iter::once(name).chain(others.split(','));
-    let mut out: Vec<String> = vec![];
-    for w in all.map(str::trim).filter(|w| !w.is_empty()) {
-        if !out.iter().any(|o| o.eq_ignore_ascii_case(w)) {
-            out.push(w.to_owned());
+fn split_words(name: &str, other_words: &str) -> Vec<String> {
+    let all_words = std::iter::once(name).chain(other_words.split(','));
+    let mut unique_words: Vec<String> = vec![];
+    for word in all_words.map(str::trim).filter(|word| !word.is_empty()) {
+        if !unique_words.iter().any(|unique_word| unique_word.eq_ignore_ascii_case(word)) {
+            unique_words.push(word.to_owned());
         }
     }
-    out
+    unique_words
 }
 
 /// More places than this aren't shown; their sounds count all the same.
-const MOST_PLACES: usize = 100;
+const MAX_SHOWN_PLACES: usize = 100;
 
 /// Makes or changes a machine. The places its sounds are in are looked for on another thread.
-pub fn machine(
+pub fn ask_machine(
     parent: &impl IsA<gtk::Widget>,
-    now: Option<MachineNow>,
+    current_machine: Option<CurrentMachine>,
     sounds: Vec<Arc<Sound>>,
     roots: Vec<PathBuf>,
-    is_taken: impl Fn(&str) -> bool + 'static,
-    save: impl FnOnce(MachineAnswer) + 'static,
-    delete: impl FnOnce() + 'static,
+    is_name_taken: impl Fn(&str) -> bool + 'static,
+    on_save: impl FnOnce(MachineAnswer) + 'static,
+    on_delete: impl FnOnce() + 'static,
 ) {
-    let title = if now.is_some() { t!("machine.edit_title") } else { t!("machine.new_title") };
-    let (dialog, content, button) = page(&title, &t!("common.save"));
-    let group = adw::PreferencesGroup::builder().description(t!("machine.about")).build();
-    let name = adw::EntryRow::builder().title(t!("machine.name")).build();
-    let words = adw::EntryRow::builder().title(t!("machine.words")).build();
-    group.add(&name);
-    group.add(&words);
-    content.add(&group);
-    let found = adw::PreferencesGroup::new();
-    content.add(&found);
-    let not = now.as_ref().map(|n| n.not.clone()).unwrap_or_default();
-    if let Some(n) = &now {
-        name.set_text(&n.name);
-        let others: Vec<&str> = n.words.iter().filter(|w| **w != n.name).map(String::as_str).collect();
-        words.set_text(&others.join(", "));
-        let group = adw::PreferencesGroup::new();
-        let row = adw::ButtonRow::builder().title(t!("common.delete")).build();
-        // (Added to its own classes, not in place of them.)
-        row.add_css_class("destructive-action");
-        let (delete, d) = (Cell::new(Some(delete)), dialog.downgrade());
-        row.connect_activated(move |_| {
-            if let Some(d) = d.upgrade() {
-                d.close();
+    let title = if current_machine.is_some() { t!("machine.edit_title") } else { t!("machine.new_title") };
+    let (dialog, page, save_button) = form_dialog(&title, &t!("common.save"));
+    let name_section = adw::PreferencesGroup::builder().description(t!("machine.about")).build();
+    let name_entry = adw::EntryRow::builder().title(t!("machine.name")).build();
+    let words_entry = adw::EntryRow::builder().title(t!("machine.words")).build();
+    name_section.add(&name_entry);
+    name_section.add(&words_entry);
+    page.add(&name_section);
+    let places_section = adw::PreferencesGroup::new();
+    page.add(&places_section);
+    let excluded = current_machine.as_ref().map(|machine| machine.excluded.clone()).unwrap_or_default();
+    if let Some(machine) = &current_machine {
+        name_entry.set_text(&machine.name);
+        let other_words: Vec<&str> =
+            machine.words.iter().filter(|word| **word != machine.name).map(String::as_str).collect();
+        words_entry.set_text(&other_words.join(", "));
+        let delete_section = adw::PreferencesGroup::new();
+        let delete_row = adw::ButtonRow::builder().title(t!("common.delete")).build();
+        // (`add_css_class` keeps the classes that the row already has. `css_classes` in the builder would replace them.)
+        delete_row.add_css_class("destructive-action");
+        let (on_delete, weak_dialog) = (Cell::new(Some(on_delete)), dialog.downgrade());
+        delete_row.connect_activated(move |_| {
+            if let Some(dialog) = weak_dialog.upgrade() {
+                dialog.close();
             }
-            if let Some(f) = delete.take() {
-                f();
+            if let Some(on_delete) = on_delete.take() {
+                on_delete();
             }
         });
-        group.add(&row);
-        content.add(&group);
+        delete_section.add(&delete_row);
+        page.add(&delete_section);
     }
 
     // Each place found, with its row if it has one.
-    let places: Rc<RefCell<Vec<(MachinePlace, Option<adw::SwitchRow>)>>> = Rc::default();
-    // What the user has said about a place stays so when the words change.
+    let found_places: Rc<RefCell<Vec<(MachinePlace, Option<adw::SwitchRow>)>>> = Rc::default();
+    // The places that the user has switched on or off stay so when the words change and the rows are made anew.
     let answers: Rc<PlaceAnswers> = Rc::default();
-    let search = Arc::new((sounds, roots, not));
-    let nr = Rc::new(Cell::new(0u64));
-    let look = {
-        let (n, w, b, places) = (name.downgrade(), words.downgrade(), button.downgrade(), places.clone());
+    let search_input = Arc::new((sounds, roots, excluded));
+    let latest_search = Rc::new(Cell::new(0u64));
+    let start_search = {
+        let (weak_name_entry, weak_words_entry, weak_button, found_places) =
+            (name_entry.downgrade(), words_entry.downgrade(), save_button.downgrade(), found_places.clone());
         move || {
-            let (Some(name), Some(words)) = (n.upgrade(), w.upgrade()) else { return };
-            let typed = name.text().trim().to_owned();
-            let (is_free, all) = (!is_taken(&typed), split_words(&typed, &words.text()));
-            nr.set(nr.get() + 1);
-            let (this, latest, search) = (nr.get(), nr.clone(), search.clone());
-            let (b, found, places, answers) = (b.clone(), found.clone(), places.clone(), answers.clone());
+            let (Some(name_entry), Some(words_entry)) =
+                (weak_name_entry.upgrade(), weak_words_entry.upgrade())
+            else {
+                return;
+            };
+            let typed_name = name_entry.text().trim().to_owned();
+            let (is_name_free, words) =
+                (!is_name_taken(&typed_name), split_words(&typed_name, &words_entry.text()));
+            latest_search.set(latest_search.get() + 1);
+            let (this_search, latest_search, search_input) =
+                (latest_search.get(), latest_search.clone(), search_input.clone());
+            let (weak_button, places_section, found_places, answers) =
+                (weak_button.clone(), places_section.clone(), found_places.clone(), answers.clone());
             glib::spawn_future_local(async move {
-                let find = move || {
-                    let (sounds, roots, not) = &*search;
-                    library::find_machine_places(sounds, roots, &all, not)
+                let find_places = move || {
+                    let (sounds, roots, excluded) = &*search_input;
+                    library::find_machine_places(sounds, roots, &words, excluded)
                 };
-                let Ok(now) = gio::spawn_blocking(find).await else { return };
-                let Some(button) = b.upgrade().filter(|_| latest.get() == this) else { return };
-                for row in places.borrow_mut().drain(..).filter_map(|(_, row)| row) {
-                    found.remove(&row);
+                let Ok(new_places) = gio::spawn_blocking(find_places).await else { return };
+                let Some(save_button) = weak_button.upgrade().filter(|_| latest_search.get() == this_search)
+                else {
+                    return;
+                };
+                for row in found_places.borrow_mut().drain(..).filter_map(|(_, row)| row) {
+                    places_section.remove(&row);
                 }
-                let count: usize = now.iter().map(|p| p.sounds.len() + p.excluded_sounds.len()).sum();
-                found.set_title(&if is_free { tn!("machine.found", count) } else { t!("machine.taken") });
-                let more = now.len().saturating_sub(MOST_PLACES);
-                let more = (more > 0).then(|| tn!("machine.more_places", more));
-                found.set_description(more.as_deref());
-                for (i, place) in now.into_iter().enumerate() {
-                    let row = (i < MOST_PLACES).then(|| place_row(&place, &answers));
+                let count: usize =
+                    new_places.iter().map(|place| place.sounds.len() + place.excluded_sounds.len()).sum();
+                places_section.set_title(&if is_name_free {
+                    tn!("machine.found", count)
+                } else {
+                    t!("machine.taken")
+                });
+                let hidden_count = new_places.len().saturating_sub(MAX_SHOWN_PLACES);
+                let hidden_text = (hidden_count > 0).then(|| tn!("machine.more_places", hidden_count));
+                places_section.set_description(hidden_text.as_deref());
+                for (i, place) in new_places.into_iter().enumerate() {
+                    let row = (i < MAX_SHOWN_PLACES).then(|| place_row(&place, &answers));
                     if let Some(row) = &row {
-                        found.add(row);
+                        places_section.add(row);
                     }
-                    places.borrow_mut().push((place, row));
+                    found_places.borrow_mut().push((place, row));
                 }
-                button.set_sensitive(!typed.is_empty() && is_free);
+                save_button.set_sensitive(!typed_name.is_empty() && is_name_free);
             });
         }
     };
-    let look = Rc::new(look);
-    button.set_sensitive(false);
-    look();
-    let rest = ui::Rest::default();
-    for entry in [&name, &words] {
-        let (look, rest, b) = (look.clone(), rest.clone(), button.downgrade());
+    let start_search = Rc::new(start_search);
+    save_button.set_sensitive(false);
+    start_search();
+    let typing_delay = ui::DelayedCall::default();
+    for entry in [&name_entry, &words_entry] {
+        let (start_search, typing_delay, weak_button) =
+            (start_search.clone(), typing_delay.clone(), save_button.downgrade());
         entry.connect_changed(move |_| {
-            if let Some(button) = b.upgrade() {
-                button.set_sensitive(false);
+            if let Some(save_button) = weak_button.upgrade() {
+                save_button.set_sensitive(false);
             }
-            let look = look.clone();
-            rest.after(250, move || look());
+            let start_search = start_search.clone();
+            typing_delay.call_after(250, move || start_search());
         });
-        let b = button.downgrade();
+        let weak_button = save_button.downgrade();
         entry.connect_entry_activated(move |_| {
-            // (Not while the search for its sounds is under way, when it is off.)
-            if let Some(button) = b.upgrade().filter(|b| b.is_sensitive()) {
-                button.emit_clicked();
+            // (The button can't be pressed while the search for the machine's sounds is under way.)
+            if let Some(save_button) = weak_button.upgrade().filter(|save_button| save_button.is_sensitive())
+            {
+                save_button.emit_clicked();
             }
         });
     }
-    let (save, d) = (Cell::new(Some(save)), dialog.downgrade());
-    let (n, w) = (name.clone(), words.clone());
-    button.connect_clicked(move |_| {
-        let Some(save) = save.take() else { return };
-        let (mut yes, mut no) = (vec![], vec![]);
-        for (place, row) in places.borrow().iter() {
-            let is_on = row.as_ref().map_or(place.has_machine_sounds, |r| r.is_active());
-            if is_on { &mut yes } else { &mut no }.extend(&place.sounds);
-            no.extend(&place.excluded_sounds);
+    let (on_save, weak_dialog) = (Cell::new(Some(on_save)), dialog.downgrade());
+    let (name_entry_to_read, words_entry_to_read) = (name_entry.clone(), words_entry.clone());
+    save_button.connect_clicked(move |_| {
+        let Some(on_save) = on_save.take() else { return };
+        let (mut included, mut excluded) = (vec![], vec![]);
+        for (place, row) in found_places.borrow().iter() {
+            let is_on = row.as_ref().map_or(place.has_machine_sounds, |row| row.is_active());
+            if is_on { &mut included } else { &mut excluded }.extend(&place.sounds);
+            excluded.extend(&place.excluded_sounds);
         }
-        let name = n.text().trim().to_owned();
-        let answer = MachineAnswer { words: split_words(&name, &w.text()), name, yes, no };
-        if let Some(d) = d.upgrade() {
-            d.close();
+        let name = name_entry_to_read.text().trim().to_owned();
+        let answer = MachineAnswer {
+            words: split_words(&name, &words_entry_to_read.text()),
+            name,
+            included,
+            excluded,
+        };
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
         }
-        save(answer);
+        on_save(answer);
     });
     dialog.connect_map(move |_| {
-        name.grab_focus();
+        name_entry.grab_focus();
     });
     dialog.present(Some(parent));
 }
@@ -381,32 +424,32 @@ fn place_row(place: &MachinePlace, answers: &Rc<PlaceAnswers>) -> adw::SwitchRow
         .subtitle(tn!("count.sounds", place.sounds.len() + place.excluded_sounds.len()))
         .active(is_place_on(place, answers))
         .build();
-    let (answers, name) = (answers.clone(), place.name.clone());
-    row.connect_active_notify(move |r| {
-        answers.borrow_mut().insert(name.clone(), r.is_active());
+    let (answers, place_name) = (answers.clone(), place.name.clone());
+    row.connect_active_notify(move |row| {
+        answers.borrow_mut().insert(place_name.clone(), row.is_active());
     });
     row
 }
 
 /// What the user does in the Folders dialog.
 #[derive(Clone, Debug)]
-pub enum FolderAct {
+pub enum FolderAction {
     Add,
     Remove(PathBuf),
     TakeBack(PathBuf),
-    ChangePacks,
+    ChangePackFolder,
 }
 
-/// The library's folders. It closes with what is done in it.
-pub fn folders(
+/// Shows the library's folders. The dialog closes as soon as the user chooses to do something in it.
+pub fn show_folders(
     parent: &impl IsA<gtk::Widget>,
     roots: &[PathBuf],
     left_out: &[PathBuf],
-    packs: Option<&Path>,
-    act: impl Fn(FolderAct) + 'static,
+    pack_folder: Option<&Path>,
+    on_action: impl Fn(FolderAction) + 'static,
 ) {
-    let content = adw::PreferencesPage::new();
-    let view = adw::ToolbarView::builder().content(&content).build();
+    let page = adw::PreferencesPage::new();
+    let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&ui::dialog_header(&t!("folders.title")));
     let dialog = adw::Dialog::builder()
         .title(t!("folders.title"))
@@ -414,115 +457,133 @@ pub fn folders(
         .content_height(520)
         .child(&view)
         .build();
-    let act = Rc::new(act);
-    let does = |what: FolderAct| {
-        let (act, d) = (act.clone(), dialog.downgrade());
+    let on_action = Rc::new(on_action);
+    let closing_with = |action: FolderAction| {
+        let (on_action, weak_dialog) = (on_action.clone(), dialog.downgrade());
         move || {
-            if let Some(d) = d.upgrade() {
-                d.close();
+            if let Some(dialog) = weak_dialog.upgrade() {
+                dialog.close();
             }
-            act(what.clone());
+            on_action(action.clone());
         }
     };
-    let list = |title: String,
-                paths: &[PathBuf],
-                icon: &str,
-                label: &dyn Fn(&str) -> String,
-                of: fn(PathBuf) -> FolderAct| {
-        let group = adw::PreferencesGroup::builder().title(title).build();
+    let add_folder_section = |title: String,
+                              paths: &[PathBuf],
+                              icon: &str,
+                              label_for: &dyn Fn(&str) -> String,
+                              action_for: fn(PathBuf) -> FolderAction| {
+        let section = adw::PreferencesGroup::builder().title(title).build();
         for path in paths {
             let name = digistiph_core::fsx::name_of(path);
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&name))
                 .subtitle(glib::markup_escape_text(&path.to_string_lossy()))
                 .build();
-            let label = label(&name);
+            let label = label_for(&name);
             let button = ui::row_button(icon, &label);
-            let f = does(of(path.clone()));
-            button.connect_clicked(move |_| f());
+            let on_click = closing_with(action_for(path.clone()));
+            button.connect_clicked(move |_| on_click());
             row.add_suffix(&button);
-            group.add(&row);
+            section.add(&row);
         }
-        content.add(&group);
-        group
+        page.add(&section);
+        section
     };
-    let remove = |n: &str| t!("folders.remove", name = n);
-    let group = list(t!("folders.in_library"), roots, "list-remove-symbolic", &remove, FolderAct::Remove);
-    let add = adw::ButtonRow::builder().title(t!("folders.add")).start_icon_name("list-add-symbolic").build();
-    let f = does(FolderAct::Add);
-    add.connect_activated(move |_| f());
-    group.add(&add);
+    let remove_label = |name: &str| t!("folders.remove", name = name);
+    let library_section = add_folder_section(
+        t!("folders.in_library"),
+        roots,
+        "list-remove-symbolic",
+        &remove_label,
+        FolderAction::Remove,
+    );
+    let add_row =
+        adw::ButtonRow::builder().title(t!("folders.add")).start_icon_name("list-add-symbolic").build();
+    let on_activated = closing_with(FolderAction::Add);
+    add_row.connect_activated(move |_| on_activated());
+    library_section.add(&add_row);
     if !left_out.is_empty() {
-        let back = |n: &str| t!("folders.take_back", name = n);
-        list(t!("folders.left_out"), left_out, "list-add-symbolic", &back, FolderAct::TakeBack);
+        let take_back_label = |name: &str| t!("folders.take_back", name = name);
+        add_folder_section(
+            t!("folders.left_out"),
+            left_out,
+            "list-add-symbolic",
+            &take_back_label,
+            FolderAction::TakeBack,
+        );
     }
-    let group = adw::PreferencesGroup::builder().title(t!("folders.packs")).build();
-    let shown = packs.map_or_else(|| t!("folders.packs_none"), |p| p.to_string_lossy().into_owned());
-    let row = adw::ActionRow::builder().title(glib::markup_escape_text(&shown)).build();
+    let pack_section = adw::PreferencesGroup::builder().title(t!("folders.packs")).build();
+    let shown_path =
+        pack_folder.map_or_else(|| t!("folders.packs_none"), |path| path.to_string_lossy().into_owned());
+    let row = adw::ActionRow::builder().title(glib::markup_escape_text(&shown_path)).build();
     let label = t!("folders.packs_change");
     let button = ui::row_button("folder-open-symbolic", &label);
-    let f = does(FolderAct::ChangePacks);
-    button.connect_clicked(move |_| f());
-    ui::row_presses(&row, &button);
-    group.add(&row);
-    content.add(&group);
+    let on_click = closing_with(FolderAction::ChangePackFolder);
+    button.connect_clicked(move |_| on_click());
+    ui::add_pressed_button(&row, &button);
+    pack_section.add(&row);
+    page.add(&pack_section);
     dialog.present(Some(parent));
 }
 
-/// A list with a row to choose the channels in, and that row.
-fn channels_row(channels: ChannelMode) -> (gtk::ListBox, adw::ComboRow) {
-    let rows =
+/// Makes a list with one row, where the user chooses mono, stereo or no change. Gives the list and the row.
+fn channels_list(channels: ChannelMode) -> (gtk::ListBox, adw::ComboRow) {
+    let list =
         gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let named = ChannelMode::ALL.map(|c| match c {
+    let channel_names = ChannelMode::ALL.map(|option| match option {
         ChannelMode::AsTheyAre => t!("export.as_they_are"),
         ChannelMode::Mono => t!("export.mono"),
         ChannelMode::Stereo => t!("export.stereo"),
     });
-    let named = named.each_ref().map(String::as_str);
-    let which =
-        adw::ComboRow::builder().title(t!("export.channels")).model(&gtk::StringList::new(&named)).build();
-    which.set_selected(ChannelMode::ALL.iter().position(|c| *c == channels).unwrap_or(0) as u32);
-    rows.append(&which);
-    (rows, which)
+    let channel_names = channel_names.each_ref().map(String::as_str);
+    let channels_row = adw::ComboRow::builder()
+        .title(t!("export.channels"))
+        .model(&gtk::StringList::new(&channel_names))
+        .build();
+    channels_row
+        .set_selected(ChannelMode::ALL.iter().position(|option| *option == channels).unwrap_or(0) as u32);
+    list.append(&channels_row);
+    (list, channels_row)
 }
 
 fn chosen_channels(row: &adw::ComboRow) -> ChannelMode {
     ChannelMode::ALL.get(row.selected() as usize).copied().unwrap_or_default()
 }
 
-/// Says too if a project on the sampler has no room for so many sounds.
-fn with_most(body: String, count: usize, sampler: Sampler) -> String {
-    match sampler.max_sounds().filter(|most| count > *most) {
-        Some(most) => {
-            format!("{body}\n\n{}", t!("export.too_many", sampler = sampler.name(), most = most))
+/// `body`, with a warning after it if a project on the sampler has no room for so many sounds.
+fn with_room_warning(body: String, sound_count: usize, sampler: Sampler) -> String {
+    match sampler.max_sounds().filter(|max_sounds| sound_count > *max_sounds) {
+        Some(max_sounds) => {
+            format!("{body}\n\n{}", t!("export.too_many", sampler = sampler.name(), most = max_sounds))
         }
         None => body,
     }
 }
 
-/// What there is to export.
-pub struct Export<'a> {
+/// What the export dialog needs to know about the kit or pack.
+pub struct ExportQuestion<'a> {
     pub name: &'a str,
-    pub count: usize,
+    pub sound_count: usize,
     pub sampler: Sampler,
-    /// The one to begin with.
-    pub folder: PathBuf,
+    /// The folder that the dialog suggests.
+    pub start_folder: PathBuf,
     pub channels: ChannelMode,
-    /// What the user can give, so that it becomes a project; kept beside the library.
+    /// The file from the user's own sampler that a project is made from, if the sampler needs one. Digistiph keeps a copy
+    /// beside the library.
     pub pattern: Option<ProjectTemplate>,
     pub library: &'a Path,
 }
 
-/// A dialog to choose files with this ending in, called `what`.
-pub fn file_chooser(title: &str, what: &str, ending: &str) -> gtk::FileDialog {
+/// A dialog to choose files in. It only shows those with this ending. `type_name`: what the user sees such files called.
+pub fn file_chooser(title: &str, type_name: &str, ending: &str) -> gtk::FileDialog {
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some(what));
+    filter.set_name(Some(type_name));
     filter.add_suffix(ending);
     let filters = gio::ListStore::from_iter([filter]);
     gtk::FileDialog::builder().title(title).modal(true).filters(&filters).build()
 }
 
-/// A row where the user gives what projects are made from. `dialog`: the one it is in.
+/// A row where the user chooses the file that projects are made from. `dialog`: the one that the row is in.
 fn pattern_row(
     window: &adw::ApplicationWindow,
     dialog: &adw::AlertDialog,
@@ -530,34 +591,39 @@ fn pattern_row(
     library: &Path,
 ) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(&pattern.title).build();
-    let say = |row: &adw::ActionRow, text: &str| row.set_subtitle(&glib::markup_escape_text(text));
-    let is_there = pattern.copy_path(library).is_file();
-    say(&row, if is_there { &pattern.chosen_text } else { &pattern.missing_text });
+    let set_status = |row: &adw::ActionRow, text: &str| row.set_subtitle(&glib::markup_escape_text(text));
+    let has_copy = pattern.copy_path(library).is_file();
+    set_status(&row, if has_copy { &pattern.chosen_text } else { &pattern.missing_text });
     let button = ui::row_button("document-open-symbolic", &pattern.choose_text);
-    ui::row_presses(&row, &button);
-    let (window, dialog, weak) = (window.clone(), dialog.downgrade(), row.downgrade());
+    ui::add_pressed_button(&row, &button);
+    let (window, weak_dialog, weak_row) = (window.clone(), dialog.downgrade(), row.downgrade());
     let (pattern, library) = (Arc::new(pattern), library.to_path_buf());
     button.connect_clicked(move |_| {
-        let (window, dialog, weak) = (window.clone(), dialog.clone(), weak.clone());
+        let (window, weak_dialog, weak_row) = (window.clone(), weak_dialog.clone(), weak_row.clone());
         let (pattern, library) = (pattern.clone(), library.clone());
         glib::spawn_future_local(async move {
             let chooser = file_chooser(&pattern.choose_text, &pattern.title, pattern.file_ending);
-            let Some(from) = chooser.open_future(Some(&window)).await.ok().and_then(|f| f.path()) else {
+            let Some(chosen_file) =
+                chooser.open_future(Some(&window)).await.ok().and_then(|file| file.path())
+            else {
                 return;
             };
-            // (An export meanwhile would do without it.)
-            let can_export = |on: bool| dialog.upgrade().inspect(|d| d.set_response_enabled("yes", on));
-            can_export(false);
-            let (p, l) = (pattern.clone(), library.clone());
-            let done = gio::spawn_blocking(move || p.save_copy(&from, &l)).await;
-            can_export(true);
-            let (Ok(done), Some(row)) = (done, weak.upgrade()) else { return };
-            match done {
-                Ok(()) => say(&row, &pattern.chosen_text),
+            // (An export that began before the file is copied would make no project.)
+            let set_can_export = |is_on: bool| {
+                weak_dialog.upgrade().inspect(|dialog| dialog.set_response_enabled("yes", is_on))
+            };
+            set_can_export(false);
+            let (pattern_copy, library_copy) = (pattern.clone(), library.clone());
+            let result =
+                gio::spawn_blocking(move || pattern_copy.save_copy(&chosen_file, &library_copy)).await;
+            set_can_export(true);
+            let (Ok(result), Some(row)) = (result, weak_row.upgrade()) else { return };
+            match result {
+                Ok(()) => set_status(&row, &pattern.chosen_text),
                 Err(e) if pattern.copy_path(&library).is_file() => {
-                    say(&row, &t!("export.pattern_stays", error = e));
+                    set_status(&row, &t!("export.pattern_stays", error = e));
                 }
-                Err(e) => say(&row, &e.to_string()),
+                Err(e) => set_status(&row, &e.to_string()),
             }
         });
     });
@@ -565,125 +631,142 @@ fn pattern_row(
 }
 
 /// Asks how to export; gives the folder to make the new one in, and the channels.
-pub async fn export(window: &adw::ApplicationWindow, ask: Export<'_>) -> Option<(PathBuf, ChannelMode)> {
-    let Export { name, count, sampler, folder, channels, pattern, library } = ask;
+pub async fn ask_export(
+    window: &adw::ApplicationWindow,
+    question: ExportQuestion<'_>,
+) -> Option<(PathBuf, ChannelMode)> {
+    let ExportQuestion {
+        name,
+        sound_count: count,
+        sampler,
+        start_folder: folder,
+        channels,
+        pattern,
+        library,
+    } = question;
     let folder = Rc::new(RefCell::new(folder));
-    let (rows, which) = channels_row(channels);
-    let place = adw::ActionRow::builder()
+    let (list, channels_row) = channels_list(channels);
+    let folder_row = adw::ActionRow::builder()
         .title(t!("export.folder"))
         .subtitle(glib::markup_escape_text(&folder.borrow().to_string_lossy()))
         .build();
     let label = t!("export.choose");
-    let choose = ui::row_button("folder-open-symbolic", &label);
-    ui::row_presses(&place, &choose);
-    rows.append(&place);
-    let (w, f, p) = (window.clone(), folder.clone(), place.downgrade());
-    choose.connect_clicked(move |_| {
-        let (w, f, p) = (w.clone(), f.clone(), p.clone());
+    let choose_button = ui::row_button("folder-open-symbolic", &label);
+    ui::add_pressed_button(&folder_row, &choose_button);
+    list.append(&folder_row);
+    let (owned_window, chosen_folder, weak_folder_row) =
+        (window.clone(), folder.clone(), folder_row.downgrade());
+    choose_button.connect_clicked(move |_| {
+        let (owned_window, chosen_folder, weak_folder_row) =
+            (owned_window.clone(), chosen_folder.clone(), weak_folder_row.clone());
         glib::spawn_future_local(async move {
-            let now = f.borrow().clone();
-            if let (Some(path), Some(p)) =
-                (choose_folder(&w, &t!("export.choose"), Some(&now)).await, p.upgrade())
-            {
-                p.set_subtitle(&glib::markup_escape_text(&path.to_string_lossy()));
-                f.replace(path);
+            let current_folder = chosen_folder.borrow().clone();
+            if let (Some(path), Some(folder_row)) = (
+                choose_folder(&owned_window, &t!("export.choose"), Some(&current_folder)).await,
+                weak_folder_row.upgrade(),
+            ) {
+                folder_row.set_subtitle(&glib::markup_escape_text(&path.to_string_lossy()));
+                chosen_folder.replace(path);
             }
         });
     });
-    let wanted = sampler.wav_format();
+    let wanted_format = sampler.wav_format();
     let body = tn!(
         "export.body",
         count,
-        bits = wanted.bits,
-        rate = names::rate(wanted.rate),
+        bits = wanted_format.bits,
+        rate = names::rate(wanted_format.rate),
         sampler = sampler.name()
     );
-    let body = with_most(body, count, sampler);
+    let body = with_room_warning(body, count, sampler);
     let dialog = adw::AlertDialog::builder()
         .heading(t!("export.title", name = name))
         .body(body)
-        .extra_child(&rows)
+        .extra_child(&list)
         .build();
     if let Some(pattern) = pattern {
-        rows.append(&pattern_row(window, &dialog, pattern, library));
+        list.append(&pattern_row(window, &dialog, pattern, library));
     }
-    if !ui::ask(&dialog, window, &t!("export.button"), false).await {
+    if !ui::ask_yes_no(&dialog, window, &t!("export.button"), false).await {
         return None;
     }
-    Some((folder.borrow().clone(), chosen_channels(&which)))
+    Some((folder.borrow().clone(), chosen_channels(&channels_row)))
 }
 
-/// Asks whether to send to the sampler; gives the channels. `about`: what that does.
-pub async fn send(
+/// Asks whether to send to the sampler, and gives the channels. `description`: tells the user what sending does.
+pub async fn ask_send(
     window: &adw::ApplicationWindow,
     name: &str,
     sampler: Sampler,
-    about: String,
-    count: usize,
+    description: String,
+    sound_count: usize,
     channels: ChannelMode,
 ) -> Option<ChannelMode> {
-    let (rows, which) = channels_row(channels);
+    let (list, channels_row) = channels_list(channels);
     let dialog = adw::AlertDialog::builder()
         .heading(t!("send.title", name = name, sampler = sampler.name()))
-        .body(with_most(about, count, sampler))
-        .extra_child(&rows)
+        .body(with_room_warning(description, sound_count, sampler))
+        .extra_child(&list)
         .build();
-    ui::ask(&dialog, window, &t!("send.button"), false).await.then(|| chosen_channels(&which))
+    ui::ask_yes_no(&dialog, window, &t!("send.button"), false).await.then(|| chosen_channels(&channels_row))
 }
 
 pub async fn choose_folder(
     window: &adw::ApplicationWindow,
     title: &str,
-    from: Option<&Path>,
+    start_folder: Option<&Path>,
 ) -> Option<PathBuf> {
     let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
-    if let Some(from) = from.filter(|f| f.is_dir()) {
-        dialog.set_initial_folder(Some(&gio::File::for_path(from)));
+    if let Some(start_folder) = start_folder.filter(|folder| folder.is_dir()) {
+        dialog.set_initial_folder(Some(&gio::File::for_path(start_folder)));
     }
     dialog.select_folder_future(Some(window)).await.ok()?.path()
 }
 
-/// Asks which packs in zip files to unpack: their zip files, or `None` for later. `room`: that on the disk
-/// for some of them.
-pub async fn unpack(
+/// Asks which packs in zip files to unpack. Gives the paths of the chosen zip files, or `None` if the user chose Later.
+/// `room_for`: how much room these zip files need, and how much is free on the disk.
+pub async fn ask_unpack(
     parent: &impl IsA<gtk::Widget>,
     zips: &[WaitingZip],
-    room: impl Fn(&[&WaitingZip]) -> Option<Room> + 'static,
+    room_for: impl Fn(&[&WaitingZip]) -> Option<Room> + 'static,
 ) -> Option<HashSet<PathBuf>> {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .valign(gtk::Align::Start)
         .build();
-    let check = || gtk::CheckButton::builder().active(true).valign(gtk::Align::Center).build();
-    let row = |title: &str, about: &str, check: &gtk::CheckButton| {
+    let make_check = || gtk::CheckButton::builder().active(true).valign(gtk::Align::Center).build();
+    let add_row = |title: &str, subtitle: &str, check: &gtk::CheckButton| {
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(title))
-            .subtitle(glib::markup_escape_text(about))
+            .subtitle(glib::markup_escape_text(subtitle))
             .activatable_widget(check)
             .build();
         row.add_prefix(check);
         list.append(&row);
     };
-    let all = check();
+    let all_check = make_check();
     if zips.len() > 1 {
-        row(&t!("zip.all"), "", &all);
+        add_row(&t!("zip.all"), "", &all_check);
     }
     let checks: Rc<Vec<(gtk::CheckButton, WaitingZip)>> = Rc::new(
         zips.iter()
-            .map(|z| {
-                let check = check();
-                let about =
-                    format!("{} · {}", tn!("count.sounds", z.sounds), format::file_size(z.unpacked_bytes));
-                row(&z.name, &about, &check);
-                (check, z.clone())
+            .map(|zip| {
+                let check = make_check();
+                let subtitle = format!(
+                    "{} · {}",
+                    tn!("count.sounds", zip.sounds),
+                    format::file_size(zip.unpacked_bytes)
+                );
+                add_row(&zip.name, &subtitle, &check);
+                (check, zip.clone())
             })
             .collect(),
     );
-    let text =
+    let make_label =
         |classes: &[&str]| gtk::Label::builder().wrap(true).xalign(0.0).css_classes(classes.to_vec()).build();
-    let (body, needs) = (text(&[]), text(&["heading"]));
-    body.set_text(&t!("zip.ask_body"));
+    let (body_label, room_label) = (make_label(&[]), make_label(&["heading"]));
+    body_label.set_text(&t!("zip.ask_body"));
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
@@ -692,8 +775,8 @@ pub async fn unpack(
         .margin_start(18)
         .margin_end(18)
         .build();
-    content.append(&body);
-    content.append(&needs);
+    content.append(&body_label);
+    content.append(&room_label);
     content.append(&list);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -703,7 +786,7 @@ pub async fn unpack(
     let view = adw::ToolbarView::builder().content(&scroll).build();
     let title = tn!("zip.ask_title", zips.len());
     view.add_top_bar(&ui::dialog_header(&title));
-    let (later, go) = (
+    let (later_button, unpack_button) = (
         gtk::Button::with_label(&t!("zip.later")),
         gtk::Button::builder().css_classes(["suggested-action"]).build(),
     );
@@ -715,96 +798,103 @@ pub async fn unpack(
         .margin_start(18)
         .margin_end(18)
         .build();
-    for b in [&later, &go] {
-        b.set_hexpand(true);
-        buttons.append(b);
+    for button in [&later_button, &unpack_button] {
+        button.set_hexpand(true);
+        buttons.append(button);
     }
     view.add_bottom_bar(&buttons);
     view.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
     let dialog = adw::Dialog::builder().title(&title).content_width(480).child(&view).build();
-    dialog.set_default_widget(Some(&go));
+    dialog.set_default_widget(Some(&unpack_button));
 
-    // What the text and the button say follows the ticks.
-    let is_setting = Rc::new(Cell::new(false));
-    let update: Rc<dyn Fn()> = {
-        let (checks, all, go) = (checks.clone(), all.clone(), go.clone());
-        let is_setting = is_setting.clone();
+    // Each time a tick changes, the text about the room and the button's label change too.
+    let is_updating_ticks = Rc::new(Cell::new(false));
+    let update_texts: Rc<dyn Fn()> = {
+        let (checks, all_check, unpack_button) = (checks.clone(), all_check.clone(), unpack_button.clone());
+        let is_updating_ticks = is_updating_ticks.clone();
         Rc::new(move || {
-            if is_setting.get() {
+            if is_updating_ticks.get() {
                 return;
             }
-            let on: Vec<&WaitingZip> = checks.iter().filter(|(c, _)| c.is_active()).map(|(_, z)| z).collect();
-            is_setting.set(true);
-            all.set_active(on.len() == checks.len());
-            all.set_inconsistent(!on.is_empty() && on.len() < checks.len());
-            is_setting.set(false);
-            let room = room(&on);
-            let is_enough = room.is_none_or(|r| r.is_enough());
-            needs.set_visible(room.is_some());
-            if let Some(r) = room {
-                let (need, free) = (format::file_size(r.needed), format::file_size(r.free));
-                needs.set_text(&if is_enough {
+            let chosen_zips: Vec<&WaitingZip> =
+                checks.iter().filter(|(check, _)| check.is_active()).map(|(_, zip)| zip).collect();
+            is_updating_ticks.set(true);
+            all_check.set_active(chosen_zips.len() == checks.len());
+            all_check.set_inconsistent(!chosen_zips.is_empty() && chosen_zips.len() < checks.len());
+            is_updating_ticks.set(false);
+            let room = room_for(&chosen_zips);
+            let is_enough = room.is_none_or(|room| room.is_enough());
+            room_label.set_visible(room.is_some());
+            if let Some(room) = room {
+                let (need, free) = (format::file_size(room.needed), format::file_size(room.free));
+                room_label.set_text(&if is_enough {
                     t!("zip.room", need = need, free = free)
                 } else {
                     t!("zip.too_little_room", need = need, free = free)
                 });
             }
-            go.set_sensitive(is_enough);
-            go.set_label(&if on.is_empty() { t!("zip.none") } else { tn!("zip.unpack", on.len()) });
+            unpack_button.set_sensitive(is_enough);
+            unpack_button.set_label(&if chosen_zips.is_empty() {
+                t!("zip.none")
+            } else {
+                tn!("zip.unpack", chosen_zips.len())
+            });
         })
     };
-    update();
+    update_texts();
     for (check, _) in checks.iter() {
-        // (Weak: it holds the ticks itself.)
-        let update = Rc::downgrade(&update);
+        // (A weak reference, because `update_texts` already holds the ticks: otherwise none of them would be freed.)
+        let weak_update = Rc::downgrade(&update_texts);
         check.connect_toggled(move |_| {
-            if let Some(update) = update.upgrade() {
-                update();
+            if let Some(update_texts) = weak_update.upgrade() {
+                update_texts();
             }
         });
     }
-    let (others, setting, weak) = (checks.clone(), is_setting, Rc::downgrade(&update));
-    all.connect_toggled(move |all| {
-        if setting.replace(true) {
+    let (pack_checks, is_updating_ticks, weak_update) =
+        (checks.clone(), is_updating_ticks, Rc::downgrade(&update_texts));
+    all_check.connect_toggled(move |all_check| {
+        if is_updating_ticks.replace(true) {
             return;
         }
-        for (check, _) in others.iter() {
-            check.set_active(all.is_active());
+        for (check, _) in pack_checks.iter() {
+            check.set_active(all_check.is_active());
         }
-        setting.set(false);
-        if let Some(update) = weak.upgrade() {
-            update();
+        is_updating_ticks.set(false);
+        if let Some(update_texts) = weak_update.upgrade() {
+            update_texts();
         }
     });
 
-    let (tell, told) = async_channel::bounded(1);
-    let (answer, d) = (tell.clone(), dialog.downgrade());
-    go.connect_clicked(move |_| {
-        let on = checks.iter().filter(|(c, _)| c.is_active()).map(|(_, z)| z.path.clone()).collect();
-        let _ = answer.try_send(Some(on));
-        if let Some(d) = d.upgrade() {
-            d.close();
+    let (sender, receiver) = async_channel::bounded(1);
+    let (unpack_sender, weak_dialog) = (sender.clone(), dialog.downgrade());
+    unpack_button.connect_clicked(move |_| {
+        let chosen_paths =
+            checks.iter().filter(|(check, _)| check.is_active()).map(|(_, zip)| zip.path.clone()).collect();
+        let _ = unpack_sender.try_send(Some(chosen_paths));
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
         }
     });
-    let d = dialog.downgrade();
-    later.connect_clicked(move |_| {
-        if let Some(d) = d.upgrade() {
-            d.close();
+    let weak_dialog = dialog.downgrade();
+    later_button.connect_clicked(move |_| {
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
         }
     });
-    // (Escape is for later too; an answer that was given stays the first.)
-    dialog.connect_closed(move |_| drop(tell.try_send(None)));
+    // (Escape means Later too. If the user has already answered, this second answer is dropped.)
+    dialog.connect_closed(move |_| drop(sender.try_send(None)));
     dialog.present(Some(parent));
-    let answer = told.recv().await.ok().flatten();
-    drop(update);
+    let answer = receiver.recv().await.ok().flatten();
+    drop(update_texts);
     answer
 }
 
 /// Tells of several things that went wrong, one on each line.
-pub fn tell_all(parent: &impl IsA<gtk::Widget>, heading: &str, lines: &[String]) {
-    const MOST: usize = 12;
-    let mut text = lines.iter().take(MOST).cloned().collect::<Vec<_>>().join("\n");
-    if lines.len() > MOST {
+pub fn show_errors(parent: &impl IsA<gtk::Widget>, heading: &str, lines: &[String]) {
+    const MAX_LINES: usize = 12;
+    let mut text = lines.iter().take(MAX_LINES).cloned().collect::<Vec<_>>().join("\n");
+    if lines.len() > MAX_LINES {
         text.push_str("\n…");
     }
     let dialog = adw::AlertDialog::new(Some(heading), Some(&text));
@@ -833,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn spellings() {
+    fn a_machines_words_are_split_and_each_kept_once() {
         assert_eq!(split_words("TR-909", "909, tr-909 ,, TR909"), ["TR-909", "909", "TR909"]);
         assert!(split_words(" ", ",").is_empty());
     }
