@@ -18,7 +18,8 @@ English; missing there too, the key itself shows and the log says so. An empty t
 missing, so a half-done file still works.
 
 **Which language:** `language = "sv"` in `~/.config/digistiph/settings.toml`, else the system's
-(`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`: `sv_SE.UTF-8` is `sv`), else English. Digistiph reads it
+(`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`: `sv_SE.UTF-8` is `sv`), else English. If the system names
+several, as in `LANGUAGE=nb:sv`, it is the first that there are texts in. Digistiph reads it
 when it starts.
 
 ## Adding a language
@@ -36,7 +37,7 @@ punctuation your language uses. Then either:
 ## Texts in the package tiph
 
 Some texts are in the package [tiph](https://github.com/ostropunk/tiph/tree/main/languages), which Digistiph shares
-with the picture viewer Apertiph: those about backups, and `format.decimal_mark`. For a new language, translate those
+with the picture viewer Apertiph: those about backups, some errors about files, and `format.decimal_mark`. For a new language, translate those
 there. In your own file you can have them with the others. The same key in a file here also counts before tiph's.
 
 ## Numbers
@@ -44,7 +45,7 @@ there. In your own file you can have them with the others. The same key in a fil
 A text with a number is a table of forms, chosen by `{count}`: `one` and `other` in English and
 Swedish; other languages use more (`zero`, `two`, `few`, `many`), by
 [CLDR's rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html):
-Polish has `one`, `few` and `many`, Japanese only `other`. Which form a number takes is `form` in
+Polish has `one`, `few` and `many`, Japanese only `other`. Which form a number takes is `number_form` in
 the package `tiph` (`src/lang.rs`); a language not there uses English's rule. A missing form falls back to
 `other`.
 

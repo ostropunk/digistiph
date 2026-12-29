@@ -20,7 +20,7 @@ description = "Finds, sorts and plays samples, and builds kits and packs for the
 [workspace.dependencies]
 async-channel = "2"
 # (tiph takes and gives types of rusqlite and toml: use the same versions as it does.)
-rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.0" }
 
 [dependencies]

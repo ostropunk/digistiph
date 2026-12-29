@@ -25,6 +25,7 @@ pub fn date(unix_secs: i64) -> String {
 mod tests {
     #[test]
     fn sizes_and_lengths() {
+        crate::start();
         assert_eq!(super::file_size(12), "12 B");
         assert_eq!(super::file_size(1_500_000), "1.5 MB");
         assert_eq!(super::file_size(27_000_000_000), "27 GB");

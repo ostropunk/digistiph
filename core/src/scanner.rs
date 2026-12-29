@@ -273,8 +273,8 @@ mod tests {
                 return is_settled;
             }
         };
-        // (The waits after the failures are 0.3, 0.6, 1.2 and 2.4 seconds.)
-        (0..4).for_each(|_| _ = next_scan());
+        // (The waits after the failures are 0.3, 0.6, 1.2, 2.4 and 4.8 seconds: the last is longer than `MAX_SCAN_DELAY`.)
+        (0..5).for_each(|_| _ = next_scan());
         conn.execute_batch("ALTER TABLE hidden_sounds RENAME TO sounds").unwrap();
         assert!(next_scan());
     }
