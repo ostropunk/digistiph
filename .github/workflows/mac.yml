@@ -1,4 +1,4 @@
-# Tests Digistiph on a Mac and makes an app of it, kept with the run for two weeks.
+# Tests Digistiph on a Mac and makes the app. GitHub keeps the app for two weeks, on the page of the run.
 name: Mac
 on:
   push:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   mac:
-    # (Apple's own chip. The oldest there is, for the app runs on this macOS and later.)
+    # A Mac with Apple's own chip, and the oldest macOS that GitHub has: the app runs on this version and later.
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -27,7 +27,7 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked --no-fail-fast
       - run: packaging/mac/app.sh
-      # (Also when a test failed: the next run is quicker.)
+      # Save what was built also when a test failed, so that the next run is quicker.
       - uses: actions/cache/save@v6
         if: always() && steps.cache.outputs.cache-hit != 'true'
         with:
@@ -37,7 +37,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: It starts and shows its window
         run: |
-          # (Without Homebrew, as on a Mac that never had it.)
+          # Move Homebrew away, to see that the app starts on a Mac without it.
           sudo mv "$(brew --prefix)" /opt/away
           packaging/mac/try.sh
       - uses: actions/upload-artifact@v7

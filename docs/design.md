@@ -1,189 +1,274 @@
 # What Digistiph does
 
+This page says what Digistiph does and how to use it. How it is built is in [specs.md](specs.md).
+
+**Keyboard Shortcuts** in the menu lists all shortcuts. On a Mac, press Cmd where this page says Ctrl. The only
+exception is Ctrl+M, for a new machine, which is the same on a Mac.
+
 ## The library
 
-You choose the folders that Digistiph looks in, with **Add Folder…**. It reads WAV, AIFF, FLAC, MP3 and Ogg files,
-and notices by itself when files come, go or move. You can leave a folder within them out, such as a backup.
+The library is all that Digistiph knows about your sounds. You choose the folders that it looks in: press the **+**
+button at the top left and choose **Add Folder…**. Digistiph reads WAV, AIFF, FLAC, MP3 and Ogg files, and notices by
+itself when files are added, removed or moved.
 
-Digistiph never moves, changes or deletes your files. Everything you do is kept in a file of its own.
+You can leave out a folder inside one of those, such as a backup. Right-click a sound in it and choose **Leave Its
+Folder Out**. **Folders…** in the menu lists the folders you have left out, and can take them back in.
+
+Digistiph never moves, changes or deletes your sound files. Your sorting, tags, kits and packs are kept in a file of
+Digistiph's own.
 
 ### Packs in zip files
 
-When zip files with sounds come into your folders, Digistiph asks whether to unpack them. It shows how much room they
-need and how much is free. Take the tick off a pack that you don't want: Digistiph doesn't ask about it again, even if
-you move the zip file. With **Later**, a line above the sounds reminds you. Each pack is unpacked into a folder beside
-its zip file.
+Sample packs often come as zip files. When there are new ones with sounds in your folders, Digistiph asks whether to
+unpack them, and shows how much room they need and how much is free.
 
-The folder is named as the pack is inside the zip file. If that says nothing, such as "WAV", or something else has the
-name, it is named after the zip file.
+- **Unpack** unpacks the packs that are ticked, each into a folder beside its zip file.
+- Untick a pack that you don't want. Digistiph doesn't ask about it again, even if you move the zip file.
+- **Later** unpacks nothing now. A line above the sounds reminds you.
 
-**Add Packs from Zip…** unpacks zip files from anywhere into your pack folder. The first time, it asks where that
-should be.
+To unpack zip files from somewhere else, press **+** and choose **Add Packs from Zip…**. These packs go into your pack
+folder. The first time, Digistiph asks where that should be.
 
-Either way, Digistiph leaves out what you don't need:
+Digistiph unpacks only the sounds. Pictures, manuals and presets stay in the zip file. It also leaves out sounds that
+you would get twice:
 
-- what a Mac adds beside the files;
-- copies for other samplers, such as Kontakt or Maschine, if the pack has plain WAV files too;
+- copies for a certain sampler or program, such as Kontakt or Maschine, if the pack has other sounds too;
 - Apple Loops that the pack also has as WAV files.
 
-A pack that is unpacked already isn't unpacked again. The zip files stay as they are. If you close the window while
-packs are being unpacked, those that aren't finished are removed again.
+The new folder gets the name that the pack has inside the zip file. If that name says nothing, such as "WAV", or is
+taken, the folder is named after the zip file.
+
+Digistiph doesn't unpack a pack that is unpacked already, and it never changes the zip files. If you close the window
+while packs are being unpacked, the unfinished ones are removed again.
 
 ## Listening
 
-A sound plays as soon as you choose it. You can turn that off in the menu. Space plays and stops, and a click in the
-sound's shape plays from there. A sound in stereo has two shapes, one for each channel. **Repeat** plays it over and
+A sound plays as soon as you choose it. To turn that off, open the menu and untick **Play a Sound as Soon as It Is
+Chosen**.
+
+The player is at the bottom of the window. It shows the sound's shape, its waveform: one for mono, and two for stereo,
+left above right. Click in the shape to play from there. Space plays and stops. **Repeat** plays the sound over and
 over.
 
-A click on the loudspeaker mutes Digistiph, and another makes it heard again. The loudspeaker also shows when the
-computer's own sound is off; a click then turns that on.
+Click the loudspeaker to mute Digistiph, and again to hear it. The loudspeaker also shows when the computer's own
+sound is off. A click then turns the computer's sound on.
 
-## Two views
+## List and tiles
 
-The **list** has one line for each sound. The **tiles** (Ctrl+G) show your kits and packs, the sample packs and other
-folders, and the sounds with their shapes. Open a folder to see what is in it. The line above shows the way back, and
-Backspace goes up one folder. A search shows the sounds it finds, whatever folder they are in below this one.
+You can see your sounds in two ways. Ctrl+G, or the button with squares at the top, changes between them.
 
-No tile looks like a folder. A sample pack shows its cover: a JPEG or PNG picture in the folder itself with a word such as
-"Cover" or "Artwork" in its name. A folder without one, that has packs with covers in it, shows a collage of up to six of
-those. If there are none, it shows the shapes of up to four of its sounds.
+- The **list** has one line for each sound. Click the heading of a column to sort by it.
+- The **tiles** show your kits and packs first, then your folders, and then the sounds in the folder you are in.
+
+Open a folder with Return or a double click. The line above the tiles shows which folder you are in; click a name in
+it to go back there. Backspace goes up one folder. A search shows the sounds it finds in this folder and all folders
+below it.
+
+A folder shows its cover, if it has one: a JPEG or PNG picture in the folder itself with a word such as "Cover" or
+"Artwork" in its name. A folder without a cover shows up to six covers of the packs in it. If there are none, it shows
+the shapes of up to four of its sounds.
 
 ## The same sound in several files
 
-Packs often have a file for each note of an instrument, or the same sounds with 16 and with 24 bits, or in mono and in
-stereo. Digistiph shows these as one: "Solid Bass · 72 notes", or "Kick 01 · 16 + 24-bit". It finds them by the names of
-the files and their folders.
+Packs often have one file for each note of an instrument, or the same sound with 16 and with 24 bits. Digistiph shows
+such files as one sound, for example "Solid Bass · 72 notes" or "Kick 01 · 16 + 24-bit". This is called a group.
 
-- **In the list** it has an arrow before its name, and beside it what it is, such as "Multisample · 72 notes". Click the
-  arrow, or press the right arrow key, to see each file below it. The left arrow key goes back to the name, and closes it.
-  Return and a double click open and close it too.
-- **In the tiles** it looks like a stack. Open it with Return or a double click to see each file. Backspace goes back.
-- **It plays** the note nearest middle C (C3), in the best format there is. That is also the one that goes into a kit or
-  pack. Open it to choose another.
-- **On a MIDI keyboard** each key plays the nearest note there is, at the key's pitch.
-- **Sorting, tags and favourites** go for all of its files.
+- **In the list** a group has an arrow before its name, and beside the name it says what the group is, such as
+  "Multisample · 72 notes". Click the arrow to see the files, and again to hide them. The right and left arrow keys,
+  Return and a double click do that too.
+- **In the tiles** a group looks like a stack. Open it with Return or a double click to see the files. Backspace goes
+  back.
+- **When you play a group**, you hear the note nearest middle C (C3), in the best format there is. The same file goes
+  into a kit or pack. To use another file, open the group and choose it.
+- **On a MIDI keyboard** each key plays the nearest note in the group, at the key's pitch.
+- **When you sort or tag a group**, or make it a favourite, that goes for all its files.
 
-At least three notes make an instrument. "Kick 01" and "Kick 02" stay apart, for they are often different sounds, and so
-do the pads of a drum machine, "A1", "A2" and so on. The button with two sheets (Ctrl+Shift+G) shows every file on its
-own.
+To see every file by itself, press Ctrl+Shift+G, or the button with two sheets at the top.
 
-In a folder with only one of the formats, that is the one that shows.
+Digistiph finds groups by the names of files and folders:
+
+- An instrument has at least three notes. "Kick 01" and "Kick 02" stay apart, for they are often different sounds. So
+  do the pads of a drum machine, "A1", "A2" and so on.
+- Copies in other formats are found if the names say how many bits they have, such as "24-bit" or "16-bit mono", or if
+  only the ending of the file's name differs. They also have to be equally long.
 
 ## Sorting
 
-Each sound has an **instrument**, a **genre** and a **type** (one-shot, loop or texture). Digistiph guesses them from
-the names of the file and its folders, and from its length. It knows words such as "Snare" and drum machine codes such
-as `BD` and `CH`. Where the names don't say, the sound is **Unsorted**.
+Each sound has an **instrument**, a **genre** and a **type** (One-Shot, Loop or Texture). Digistiph guesses them from
+the names of the file and its folders, and from the length of the sound. It knows words such as "Snare", and the short
+forms that drum machines use, such as `BD` for a kick and `CH` for a hi-hat. If it can't tell, the sound is
+**Unsorted**.
 
-Correct one sound or many at once with **Sort…** (Ctrl+E). A correction stays, whatever a later scan finds.
-**As Digistiph Guesses** takes it away. You can write a genre of your own; it is then found in other names too.
+To correct one or more sounds, choose them and press Ctrl+E, or right-click them and choose **Sort…**. Your correction
+stays when Digistiph looks through the folders again. To undo it later, choose **As Digistiph Guesses**. You can also
+write a genre of your own. Digistiph then looks for that genre in the names of all sounds.
 
-You can also mark favourites and add tags.
+You add tags in the same place. Ctrl+D makes a sound a favourite.
 
 ### Machines
 
-No machines are built in. When you add one, such as "TR-909", Digistiph shows the sounds with that name in their file
-or folder name, by folder, and you switch off those that aren't from it. You can add other spellings, such as "909". New
-sounds with the name are added later by themselves. You can also set the machine by hand on chosen sounds.
+A machine is a drum machine or synth that sounds were recorded from. Digistiph has none from the start: you add those
+you want.
+
+1. Press **New Machine…** in the sidebar, or Ctrl+M.
+2. Write its name, such as "TR-909". You can add other spellings, such as "909".
+3. Digistiph shows the folders with sounds that have the name in their file or folder name. Switch off the folders
+   whose sounds aren't from the machine.
+
+New sounds with the name are added by themselves. For sounds without the name, choose them, open **Sort…** and switch
+the machine on.
 
 ### Finding
 
-The filters above the sounds narrow down what shows, in both views: instrument, machine, genre, type, tags and format.
-Several ticks in one filter widen it: "Kick" and "Snare" shows both. Different filters go together: "Snare" and "TR-909"
-shows the snares from the 909. A click in the sidebar chooses only that one. **Show All** takes everything off.
+Write in the search field at the top (Ctrl+F) to find sounds by the names of their files and folders. Digistiph shows
+the sounds that have all the words.
 
-The search looks in the names of files and folders, and finds sounds with all of the words.
+The filters above the sounds show only some of them: by instrument, machine, genre, type, tags or format.
+
+- Tick several in one filter to see them all: "Kick" and "Snare" shows kicks and snares.
+- Use several filters to see what fits them all: "Snare" and "TR-909" shows the snares from the TR-909.
+- A click in the sidebar chooses one instrument, machine, genre, type or tag, in place of others of its sort.
+
+**Show All** takes away the search and all filters.
 
 ## Kits and packs
 
-A **kit** has 16 slots, for the Digitakt's tracks or a bank of pads. A **pack** is a list of any length. Both only point
-to your sounds.
+A **kit** has 16 slots, one for each of the Digitakt's tracks or of the pads in a bank. A **pack** is a list of sounds
+of any length. Neither has copies of your sounds, only a note of where they are.
 
-**For**, below the slots, says which sampler it is for: the Digitakt II or the MPC Sample. That decides the format of an
-export, and whether the sounds can be sent straight to it. A new kit or pack is for the one you chose last.
+Make one with **New Kit…** or **New Pack…** under the **+** button. It opens at the right side of the window. **For**,
+below the sounds, says which sampler it is for: the Digitakt II or the MPC Sample. That decides the format of an
+export, and whether Digistiph can send the sounds to the sampler. A new kit or pack is for the sampler that you chose
+last.
 
-The **Add** button by the player adds the sound you hear to the open kit or pack. If none is open, it asks which one, or
-makes a new one. If you have chosen several sounds, it adds them all.
+To add sounds, choose one or more and press **Add** in the player. If no kit or pack is open, Digistiph asks which one
+to use, or makes a new one.
 
 With a kit open:
 
 | Do this | To |
 | --- | --- |
-| Return on a sound in the list | put it in the next empty slot |
-| Ctrl+Return | put it in the chosen slot, in place of what is there |
-| drag a sound to a slot | the same |
-| 1234 / QWER / ASDF / ZXCV with a kit open | play slots 1–16, several at once |
-| Alt+Up, Alt+Down, or drag | move a sound |
-| Delete | take a sound out |
+| Return on a sound | put it in the chosen slot, or in the next empty one if that is taken |
+| Ctrl+Return on a sound, or drag it to a slot | put it in that slot, in place of what is there |
+| the keys 1234, QWER, ASDF and ZXCV | play slots 1–16, several at once if you like |
+| Alt+Up or Alt+Down on a slot, or drag it to another | let the two slots change places |
+| Delete on a slot | take the sound out |
 
-**Make a Kit from Its Folder** makes a kit of the first 16 sounds in the folder of the chosen sound. An instrument with
-several notes counts as one.
+In an open pack, Return adds the sound at the end. A pack has each sound only once. Return on a group opens the group
+instead: to add it, press **Add** or drag it.
 
-Ctrl+Z takes back a change to sorting, machines, kits and packs, up to 100 steps.
+To make a kit of a whole folder, right-click a sound in it and choose **Make a Kit from Its Folder**. The kit gets the
+first 16 sounds. A group counts as one.
+
+Ctrl+Z undoes your changes to sorting, tags, favourites, machines, kits and packs, up to 100 steps back. When you
+close the window, the steps are forgotten.
 
 ## Playing from a keyboard
 
-**The computer's keyboard:** with a kit open, its 16 keys play the slots wherever you are in the window, but not while
-you type in a field.
+**The computer's keyboard:** with a kit open, 16 keys play its slots: 1234, QWER, ASDF and ZXCV. That works everywhere
+in the window, except while you type in a field.
 
-**A MIDI keyboard** plays the sound in the player at different pitches: middle C (note 60) plays it as it is, the C above an
-octave up. A sound with several notes is played by those. The keyboard button in the player shows when there is a MIDI keyboard. There you choose which keyboards
-Digistiph listens to, and whether the keys play the slots of the open kit instead: from note 36, where pads usually
-begin, and from middle C.
+**A MIDI keyboard** plays the sound in the player at different pitches. Middle C (note 60) plays the sound as it is,
+and the C above it plays it an octave higher. If you have chosen a group with several notes, each key plays the
+nearest of them.
 
-- Several keys sound at once, and a light touch is softer.
-- A sound of up to two seconds plays to its end. A longer one ends when you let the key go, and so does any with
-  **Repeat** on.
-- Digistiph only listens while its window is in use, and not while it sends to the Digitakt.
+- You can play up to 32 keys at once. A light touch gives a softer sound.
+- A sound of up to two seconds plays to its end. A longer sound stops when you let go of the key. With **Repeat** on,
+  every sound stops when you let go.
+
+When a MIDI keyboard is connected, a button with a keyboard shows in the player. There you choose:
+
+- which keyboards Digistiph listens to;
+- whether the keys play the sound in the player or the slots of the open kit. The slots begin at note 36, where pads
+  usually begin, and also at middle C.
+
+Digistiph listens to the MIDI keyboard only while you use its window, and not while it sends to the Digitakt.
 
 ## Exporting
 
-**Export…** makes a new folder with a WAV file for each sound: 16 bits and 48 kHz for the Digitakt II, 24 bits and
-44.1 kHz for the MPC Sample. Kits are numbered by slot:
-`01 Kick.wav`. You choose whether the sounds stay as they are, or become mono or stereo. Digistiph never writes over
-anything: if the folder is there, the new one gets a number. It tells you when there are more sounds than the 1016
-that a Digitakt II project has room for.
+Open a kit or pack and press **Export…** (Ctrl+Shift+E). Choose a folder, and whether the sounds stay as they are or
+become mono or stereo.
+
+Digistiph makes a new folder there, with the name of the kit or pack and a WAV file for each sound:
+
+| For | Format |
+| --- | --- |
+| Digitakt II | 16 bits, 48 kHz |
+| MPC Sample | 24 bits, 44.1 kHz |
+
+The files are numbered in order, such as `01 Kick.wav`. In a kit, the number is the slot.
+
+Digistiph never writes over anything. If there is a folder with the name already, the new one gets a number after its
+name. A project on the Digitakt II has room for 1016 sounds. If you export more, Digistiph tells you.
+
+If you export to a folder in the library, Digistiph leaves the new folder out of the library, so that the sounds don't
+show twice. **Folders…** in the menu lists it, and can take it back in.
 
 ### Kits for the MPC Sample
 
-The MPC Sample loads a kit from a project: a file `Name.xpj`, and beside it a folder `Name_[ProjectData]` with the sounds.
-Digistiph makes both, with slot 1 on pad 1 of bank A, and so on. It needs an empty project from an MPC Sample for that,
-once:
+The MPC Sample loads a kit as a project. Digistiph makes the project for you, with slot 1 on pad 1 of bank A, slot 2
+on pad 2, and so on. For that it needs an empty project from an MPC Sample. You do this only once:
 
-1. On the MPC Sample, make a new project and save it on the microSD card without any sounds.
-2. Choose **SD Card Access** in its Project menu, and connect it to the computer.
-3. In Digistiph's **Export…**, press the button at **Empty Project** and choose the project's `.xpj` file.
+1. On the MPC Sample, make a new project and save it on the microSD card, without any sounds.
+2. Choose **SD Card Access** in the MPC Sample's Project menu, and connect it to the computer.
+3. In Digistiph, open a kit that is for the MPC Sample and press **Export…**.
+4. Press **Empty Project** and choose the project's `.xpj` file.
 
-Digistiph keeps a copy. Do it again if a new version of the MPC Sample's software doesn't take the kits.
+Digistiph keeps a copy of it. If a kit doesn't load after you have updated the MPC Sample's software, do the steps
+again.
 
-Choose the card itself as the folder: kits go into `MPC-Sample/Projects`, and packs into `MPC-Sample/Samples`. Letters
-such as "å" become "a" in the names, and other unusual characters `-`. Without the
-empty project only a kit's sounds are exported. If you stop, no half project is left.
+When you export, choose the card itself as the folder. Digistiph then puts kits in `MPC-Sample/Projects` and packs in
+`MPC-Sample/Samples`, where the MPC Sample finds them. A project is a file, `Name.xpj`, and a folder beside it,
+`Name_[ProjectData]`. Keep the two together if you move them.
 
-### From the terminal
-
-`digistiph kits` lists the kits and packs, and `digistiph export NAME FOLDER` exports one of them without a window. It is
-exported for its own sampler, or for another with `--for mpc-sample` or `--for digitakt-2`. The channels are those you chose
-last in the window. If you stop it with Ctrl+C, the new folder stays with what is in it.
-
-### Exports in the library
-
-An export into a folder of the library is left out of the library, so that its sounds don't show twice. **Folders**
-in the menu lists it, and can take it back in.
+- Without the empty project, Digistiph exports only the sounds of the kit.
+- In names, letters such as "å" become "a". Other characters that the MPC Sample may not show become `-`.
+- If you stop an export, nothing of the project is left.
 
 ## Sending to the Digitakt II
 
-**Send to Digitakt II…** (Ctrl+Shift+S) converts the sounds as an export does and sends them by USB into a new folder on
-the Digitakt: `Digistiph/Name of the kit`. Nothing on the Digitakt is replaced, moved or deleted: if the folder is
-there, the new one gets a number, and Digistiph checks that the new folder is empty before it sends. Names are cut to
-32 characters, and characters that the Digitakt lacks become `-`. Digistiph asks first, and reminds you to save your project. The button shows when
-the kit or pack is for the Digitakt II and Elektroid is installed. It sends sounds only, not the Digitakt's own kits: you choose the sounds on its tracks.
+Digistiph can send a kit or pack to the Digitakt II by USB. It uses the program Elektroid for that, which you install
+yourself ([README](../README.md#send-to-the-digitakt-ii)).
+
+1. Save your project on the Digitakt.
+2. Open a kit or pack that is for the Digitakt II, and press **Send to Digitakt II…** (Ctrl+Shift+S). The button is
+   there only if Elektroid is installed.
+3. Choose whether the sounds stay as they are or become mono or stereo, and press **Send**.
+4. On the Digitakt, choose the sounds on its tracks. You find them in the folder `Digistiph/Name of the kit`.
+
+Digistiph sends only sounds, not the Digitakt's own kits.
+
+Nothing on the Digitakt is replaced, moved or deleted. If there is a folder with the name already, the new one gets a
+number, and Digistiph checks that the new folder is empty before it sends. Names are cut to 32 characters, and
+characters that the Digitakt lacks become `-`.
 
 ## Backups
 
-Digistiph backs up its library once a day when something has changed. `digistiph backups` lists the backups, and
-`digistiph restore NAME` goes back to one. If the library is ever damaged, Digistiph offers to go back by itself.
+Digistiph makes a backup of its library once a day, if something has changed. It doesn't back up your sound files. If
+the library is damaged, Digistiph asks whether to go back to the newest good backup.
+
+You can also go back to a backup yourself, from the terminal:
+
+1. `digistiph backups` lists the backups, each line beginning with its name.
+2. `digistiph restore NAME` goes back to that one, and `digistiph restore latest` to the newest. The library that you
+   had is kept as a backup too.
+
+## From the terminal
+
+You can list and export kits and packs without opening the window:
+
+- `digistiph kits` lists them.
+- `digistiph export NAME FOLDER` exports one of them into a new folder in FOLDER.
+
+If a name has spaces, put it in quotes: `digistiph export "My Kit" ~/Music`. The export is for the kit's own sampler.
+For the other one, add `--for mpc-sample` or `--for digitakt-2`. The sounds become mono or stereo, or stay as they
+are, as you chose last in the window. If you stop the export with Ctrl+C, the new folder stays, with the files that
+were done.
+
+On a Mac, the command is inside the app. If the app is in Applications, write
+`/Applications/Digistiph.app/Contents/MacOS/digistiph` in place of `digistiph`.
 
 ## What it doesn't do
 
-It doesn't trim sounds, level their volume, find their tempo or key, make slice chains, or make the Digitakt's own kits.
+Digistiph doesn't trim sounds, make them equally loud, or find their tempo or key. It doesn't make slice chains (many
+sounds in one file, for a sampler to cut apart), or the Digitakt's own kits.

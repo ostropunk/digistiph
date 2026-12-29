@@ -1,6 +1,6 @@
 # Maintainer: ostropunk
-# Builds the committed main branch of a local checkout (DIGISTIPH_REPO, default ~/src/digistiph).
-# For the AUR: point source at the public repository and a release tag, and drop pkgver().
+# Builds the committed main branch of a checkout on this computer: DIGISTIPH_REPO, or else ~/src/digistiph.
+# Before publishing on the AUR: let `source` point to a release tag in the public repository, and remove pkgver().
 pkgname=digistiph
 pkgver=0.1.0
 pkgrel=1
@@ -11,7 +11,7 @@ license=('MIT')
 depends=('gtk4' 'libadwaita' 'glib2' 'pango' 'cairo' 'graphene' 'alsa-lib' 'libgcc' 'glibc')
 optdepends=('pipewire-alsa: sound through PipeWire'
             'libpulse: shows when the computer is muted'
-            'elektroid: sends kits to the Digitakt II')
+            'elektroid: sends kits and packs to the Digitakt II')
 makedepends=('cargo' 'git')
 options=('!lto' '!debug')
 source=("$pkgname::git+file://${DIGISTIPH_REPO:-$HOME/src/digistiph}#branch=main")

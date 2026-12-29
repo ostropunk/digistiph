@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Digistiph
-Comment=Find, sort and play samples, and build kits
-Comment[sv]=Hitta, sortera och spela upp ljud, och bygg kit
+Comment=Find, sort and play samples, and build kits and packs
+Comment[sv]=Hitta, sortera och spela upp ljud, och bygg kit och paket
 Exec=digistiph
 Icon=audio-x-generic
 Terminal=false

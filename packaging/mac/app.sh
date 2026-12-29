@@ -1,8 +1,10 @@
 #!/bin/bash
-# Makes target/mac/Digistiph.app, and a zip of it, with all that it needs inside. On a Mac with Homebrew:
+# Makes target/mac/Digistiph.app, with everything that it needs inside, and a zip file of it. Run on a Mac with Homebrew and
+# Rust:
 #   brew install gtk4 libadwaita adwaita-icon-theme pkgconf dylibbundler
 #   packaging/mac/app.sh
-# It isn't signed by a known developer, so the Mac asks before the first start: README.md, "On a Mac".
+# The app isn't registered with Apple, so a Mac that got it from the internet stops it the first time. What to do then is in
+# README.md, "On a Mac".
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -24,7 +26,8 @@ cp -RL "$from"/icons/{Adwaita,hicolor} $app/Contents/Resources/share/icons/
 # The libraries, with their paths changed to those in the app.
 dylibbundler -of -b -x $app/Contents/MacOS/digistiph -d $app/Contents/Frameworks -p @executable_path/../Frameworks/
 
-# The oldest macOS that all of it runs on: that of the libraries, which are made for the one that Homebrew has here.
+# The oldest macOS that the app runs on. Each file says which one it needs, and the newest of those counts. Homebrew's
+# libraries are made for the macOS of this Mac.
 oldest=$(for f in $app/Contents/MacOS/* $app/Contents/Frameworks/*; do
   otool -l "$f" | awk '/minos/ { print $2 }'
 done | sort -V | tail -1)
@@ -49,7 +52,7 @@ if otool -L $app/Contents/MacOS/* $app/Contents/Frameworks/* | grep -E '^\s+(/op
   echo "These are outside the app." >&2
   exit 1
 fi
-# (Signed as nobody: a Mac with Apple's own chip starts nothing unsigned.)
+# Sign the app without a developer's name ("-"): a Mac with Apple's own chip doesn't start unsigned programs.
 codesign --force --deep --sign - $app
 codesign --verify --deep --strict $app
 ditto -c -k --keepParent $app target/mac/Digistiph-$version-mac-arm64.zip

@@ -8,8 +8,8 @@ description = "What Digistiph does without its window: the library, sound, group
 publish = false
 
 [features]
-# What the tests of the window need too: folders of their own, made-up sounds, texts in English.
-# Never in the program itself.
+# Help for tests: folders of their own, made-up sounds, and texts in English. The window's tests turn this on.
+# The program itself never does.
 testing = []
 
 # No GTK here, so that the commands work without a screen.

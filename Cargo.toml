@@ -1,6 +1,6 @@
 [workspace]
 members = ["core"]
-# (So that `cargo test` runs the core's tests too.)
+# With the core here, `cargo test` runs its tests too.
 default-members = [".", "core"]
 
 [workspace.package]

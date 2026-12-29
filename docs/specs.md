@@ -1,136 +1,177 @@
 # How Digistiph is built
 
-Rust 2024. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there,
-and it is laid out in the same way.
+This page is for those who want to change Digistiph or know how it works inside. What it does and how to use it is in
+[design.md](design.md).
+
+Digistiph is written in Rust (edition 2024). It began with code from Apertiph, a picture viewer by the same author:
+the scanner, the backups, the language files and the safe writing of files come from there.
 
 ## The code
 
-There are two packages. GTK isn't among the core's dependencies, so nothing in it can come to need a window or a screen.
+There are two packages: the core, which does the work, and the window. The core doesn't depend on GTK, the library
+that draws the window, so that the commands work without a screen.
 
-- **`digistiph-core`**, in `core/`: the library (`library`, `scanner`, `classify`), sound (`audio`, `player`), what is shown and
-  in what order (`browse`, `groups`, `covers`, `names`), packs in zip files (`zips`), exports (`samplers`, `export`), the
-  settings and texts (`settings`, `lang`), and the terminal's commands (`commands`). It uses GLib and GIO for the
-  system's folders, dates and the room on a disk.
-- **`digistiph`**, in `src/`: the window (`window`, `list`, `grid`, `sidebar`, `filterbar`, `panel`, `playbar`, `dialogs`),
-  MIDI keyboards (`midi`), and whether the computer is muted (`system_sound`). The list and the grid share `items` (the
-  model, what is chosen, dragging), and the sidebar and the filters share `rows`.
+- **`digistiph-core`**, in `core/`: the library (`library`, `scanner`, `classify`), sound (`audio`, `player`), what is
+  shown and in what order (`browse`, `groups`, `covers`, `names`), packs in zip files (`zips`), exports (`samplers`,
+  `export`), the settings and texts (`settings`, `lang`), and the terminal's commands (`commands`). `fsx`, `threads`
+  and `format` are help for the others: files, work on several threads, and how numbers are written. The core uses
+  GLib and GIO for the system's folders, dates and the room on a disk.
+- **`digistiph`**, in `src/`: the window (`window`, `list`, `grid`, `sidebar`, `filterbar`, `panel`, `playbar`,
+  `dialogs`), the pictures on the tiles (`shapes`), the shortcuts (`keys`), MIDI keyboards (`midi`), and whether the
+  computer is muted (`system_sound`). The tiles are called the grid in the code. The list and the grid share `items`
+  (the rows, which of them are chosen, dragging), the sidebar and the filters share `rows`, and all share `ui`.
 
-`cargo test` tests both. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`, which only
-the window's tests turn on.
+`cargo test` tests both. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`,
+which only the window's tests turn on.
 
 ### Linux and Mac
 
-Where a system has a way of its own, there is a common part and one file for each system beside it, much as with the
-samplers. The common part says at its top what a system's file has to give. Nothing else in Digistiph asks which system
-it is on, but for the main key of the shortcuts (`keys::MAIN_MODIFIER`: Ctrl, or Cmd on a Mac).
+Where Linux and the Mac need different code, there is one file for what they have in common, and beside it one for
+each system. The common file says at its top what a system's file has to have.
 
-| Common part | Linux | Mac |
+| Common file | Linux | Mac |
 | --- | --- | --- |
 | `src/midi.rs` | `midi/linux.rs`: ALSA's sequencer | `midi/mac.rs`: CoreMIDI |
 | `src/system_sound.rs` | `system_sound/linux.rs`: `pactl` | `system_sound/mac.rs`: CoreAudio |
 | `core/src/fsx.rs` | `fsx/linux.rs` | `fsx/mac.rs` |
 
-`src/mac_app.rs` is there only on a Mac: it sets what a program started from the Finder isn't told.
+Two other places ask which system it is: `src/keys.rs`, for the main key of the shortcuts (`keys::MAIN_MODIFIER`:
+Ctrl, or Cmd on a Mac), and `src/main.rs`, which uses `src/mac_app.rs` only on a Mac. A program that is started from
+the Finder isn't told the language or where other programs are; `mac_app.rs` finds that out.
 
-`packaging/mac/app.sh` makes the Mac app, with GTK and all else that it needs inside. `.github/workflows/mac.yml` runs the
-tests on GitHub's Mac at each push, makes the app and starts it.
+`packaging/mac/app.sh` makes the Mac app, with GTK and everything else that it needs inside.
+`.github/workflows/mac.yml` runs the tests on a Mac at GitHub, makes the app and starts it. That happens at each push,
+unless only documents or the Arch package changed.
 
 ## Threads
 
-- The **window** holds every sound in memory and filters and sorts there. It never writes to the library.
-- The **writer** makes all changes that the window asks for, one at a time. After each, the window reads the library anew on another thread.
-- The **scanner** watches the folders and has its own connection. It reads new files on several threads.
-- The **player** reads a file on one thread and plays on the sound card's.
-- The **shapes** on the tiles are read on two threads, those asked for last first, and only for tiles on the screen.
-  The **covers** in folders are read on two others. They are kept small, 240 dots a side, up to 500 of them. For a
-  collage up to 2,000 folders are looked in, at most four levels down.
+- The **window** holds every sound in memory, and filters and sorts there. It never writes to the library itself.
+- The **writer** makes the user's changes to the library, one at a time. After each, the window reads the library anew
+  on another thread.
+- The **scanner** watches the folders and has its own connection to the library. It reads new files on up to eight
+  threads. It also writes which folders are in the library or left out.
+- The **player** has one thread that reads the sound to listen to, and one that reads what the keys play. The sound
+  card's own thread mixes what is heard.
+- The **shapes** on the tiles are read on two threads: the latest asked for first, and only for tiles on the screen.
+- The **covers** are read on two other threads. Digistiph keeps up to 500 of them, at most 240 dots wide and high.
+  When it looks for the covers of packs in a folder, it looks in at most 2,000 folders and four levels down.
 
-Sounds go to the Digitakt II with `elektroid-cli` (Elektroid 3.4, GPL-3.0, run as its own program and not part of
-Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/digistiph` first, and removed when sent.
+A change can be undone because the library writes down the opposite of each step while the change is made: SQL that
+puts the row back (`undo.rs`). Undoing runs those lines, the last first.
 
-### Samplers
+## Playing
 
-Each sampler is a file of its own in `core/src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of Digistiph has no
-device by name; it asks a `Sampler` for what it needs. To add one:
+The sounds that keys play are mixed from memory. Digistiph keeps three parts of up to 160 MB each: the sounds of the
+open kit, the notes of the chosen group, and other sounds that played last. The notes of a group are read only if
+there is a MIDI keyboard: from middle C outwards, up to 200 seconds of them. Other pitches are made by reading faster
+or slower, along a cubic curve between the samples.
 
-1. Write a file with its `Device`. It must have a `saved_name` (kept in the library, so never changed), a name, and the format of
-   its WAV files. That is enough for exports.
-2. Say more if it is so: how many sounds it has room for, which names it can show, what its card looks like, how a kit
-   becomes a project (`ProjectTemplate` and `ProjectBuilder`), or how sounds are sent to it (`SamplerConnection`).
+MIDI is heard on the window's thread. Digistiph is connected to a keyboard only while the window is active and nothing
+is being sent. A program such as Elektroid needs the Digitakt's port alone, and would get "device busy" otherwise.
+
+Whether the computer's sound is off comes from `pactl subscribe` on Linux, and from CoreAudio on a Mac. Without
+`pactl`, or for an output of a Mac that can't be muted, the sound counts as on.
+
+## Samplers
+
+Each sampler has a file of its own in `core/src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of the code
+names no sampler; it asks a `Sampler` for what it needs. To add one:
+
+1. Write a file with its `Device`. It must have a key, a name, and the format of its WAV files. That is enough for
+   exports. The key is kept in the library, so it can never be changed.
+2. Add what else the sampler can do, if anything: how many sounds it has room for, which characters it can show in
+   names, how its card is recognised, how a kit becomes a project (`ProjectTemplate` and `ProjectBuilder`), and how
+   sounds are sent to it (`SamplerConnection`).
 3. Put it in `DEVICES` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
 
-They are built into the program: a new one comes with a new version of Digistiph, not as a file to install. The library
-keeps the key in the column `sampler` of `collections` (version 3). A key that this version doesn't know counts as the
-first in `DEVICES`.
+Samplers are built into the program: a new one comes with a new version of Digistiph, not as a file to install. In the
+library, the key is in the column `sampler` of the table `collections`, since version 3 of the tables. A key that this
+Digistiph doesn't know counts as the first in `DEVICES`.
 
-A project for the MPC Sample is five lines of text and then JSON, packed with gzip. Digistiph changes the user's own empty
-project: it adds the sounds to the lists `samples`, and puts each on the first layer of its pad, up to its last sample
-frame. All else stays, number for number, for the MPC Sample tells `1.0` from `1`. How the files are built was learnt from
-[mpcsample](https://github.com/WorldLinkStudio/mpcsample) (GPL-3.0); none of its code or data is here.
+**Digitakt II.** Sounds are sent with `elektroid-cli` from Elektroid (tested with 3.4, GPL-3.0). It runs as a program
+of its own and is not part of Digistiph. The sounds are sent one at a time. Each is first converted into a hidden
+folder in `~/.cache/digistiph`, and removed from there when it has been sent.
 
-MIDI is heard on the window's thread. A device is connected to only while the window is active and
-nothing is sent: a program such as Elektroid needs the Digitakt's port alone, and gets "device busy" otherwise.
-
-What the keys play is mixed from memory: a kit's sounds are read when it is opened, up to 160 MB of them, and as much
-again is kept of other sounds that played last. If there is a MIDI keyboard, the notes of a chosen group are read too,
-from middle C outwards, up to 200 seconds of them. Other
-pitches are made by reading along a cubic curve between the samples.
-
-Whether the computer's sound is off is heard from `pactl subscribe`, and on a Mac from CoreAudio. Without `pactl`, or for an
-output of a Mac that can't be muted, it counts as on.
+**MPC Sample.** A project is a file packed with gzip: five lines of text, then JSON. Digistiph changes the user's own
+empty project. It adds the sounds to the lists `samples`, and puts each on the first layer of its pad, up to its last
+sample frame. Everything else stays as it was, to the digit, for the MPC Sample treats `1.0` and `1` as different. How
+the files are built was learnt from [mpcsample](https://github.com/WorldLinkStudio/mpcsample) (GPL-3.0); none of its
+code or data is here.
 
 ## Groups
 
-`groups` finds files of the same sound by their names each time the library is read, if any file has changed; nothing is
-kept in the library file. For 166 000 sounds that takes under a second, off the window's thread.
+A group is several files of the same sound. `groups` finds them by their names when the library is read, if any file
+has changed. Groups aren't kept in the library file. For 166 000 sounds that takes less than a second, on a thread
+apart from the window's.
 
 - **Formats:** paths that are the same without "16 bit", "24-bit stereo" and the like, sounds as long as each other
   (within 0.05 s), and no two with the same bits and channels.
-- **Notes:** files in one folder whose names differ only in a note, such as "F#2", and in a number or a code. C3 is note
-  60. Numbers before the note have to go up with it, or be the same.
+- **Notes:** at least three files in one folder whose names differ only in a note, such as "F#2", and perhaps in a
+  number or a code that a sampling program added, such as "X7QK". C3 is note 60. Numbers before the note have to go up
+  with it, or all be the same.
 
 ## Zip files
 
-A scan also lists the zip files in the folders (table `zips`) and looks into new ones: only their lists of files are
-read. The window asks about those that are new once the folders have been quiet for a moment, so a large copy that is
-still going on isn't asked about bit by bit. A zip file without its list of files, as while it is copied, is looked at
-again by the next scan.
+A scan also lists the zip files in the folders (table `zips`) and looks into the new ones. It reads only the list of
+files at the end of each. A zip file without that list, such as one that is still being copied, is looked at again by
+the next scan. Digistiph asks about new packs once the folders have been quiet for a moment, so that it doesn't ask in
+the middle of a large copy.
 
-A pack counts as unpacked when its first sound is where it would go, with the right size. What the user said about a zip
-file is kept with its size and date, so it is known where it was moved, and for 30 days after it is gone.
+A pack counts as unpacked if its first sound is where it would go, with the right size. What the user said about a zip
+file is kept with the file's size and date, so Digistiph knows the file if it is moved. It is kept for 30 days after
+the file is gone.
 
-Three are unpacked at a time, each into a hidden folder that gets its name when it is whole. Each reserves its room on
-the disk first. A hidden folder that a stopped Digistiph left is removed by a scan after a day.
-
-Undo: while a change is made, triggers write down the SQL that takes it back.
+Three packs are unpacked at a time. Room on the disk is reserved for each before it begins, with 100 MB to spare. Each
+is unpacked into a hidden folder, which gets its real name when all is there. If Digistiph is stopped in the middle, a
+scan removes the hidden folder after a day.
 
 ## Where things are
 
 | What | Where |
 | --- | --- |
 | Library (SQLite) | `~/.local/share/digistiph/library.db` |
-| Backups | `backups` beside it |
+| Backups of the library | the folder `backups` beside it |
+| The user's empty project for the MPC Sample | `empty-mpc-sample.xpj` beside it |
+| The user's own language files | the folder `languages` beside it |
 | Settings | `~/.config/digistiph/settings.toml` |
+| Sounds on their way to the Digitakt II | `~/.cache/digistiph` |
 
-The tables are described in `core/src/library/schema.rs`. A guess (`instrument`) and what the user said (`my_instrument`) are
-kept apart, so a scan can't touch a correction. A moved file is known by its fingerprint and keeps everything. One that
-is gone is forgotten after 30 days, unless it is marked or in a kit or pack.
+Kept backups: the latest seven, the last one of each of the six months before those, and at least three of those made
+before an upgrade or before going back to another.
+
+The tables are described in `core/src/library/schema.rs`. What Digistiph guesses (`instrument`) and what the user said
+(`my_instrument`) are kept apart, so a scan can't touch a correction.
+
+A file that was moved is known by its fingerprint, made from its size and first bytes, and keeps everything. A file
+that is gone is forgotten after 30 days, unless the user has sorted, tagged or marked it, or it is in a kit or pack.
 
 ## Limits
 
-- A sound longer than 10 minutes plays only its first 10 minutes, and is not exported.
-- Zip files are not trusted: a path that leads out of the pack's folder is skipped, and the disk is checked for room.
+- Of a sound longer than 10 minutes, Digistiph plays the first 10 minutes. It can't be exported or sent.
+- Zip files are not trusted. Digistiph skips links and paths that lead out of the pack's folder, and unpacks no more
+  of a file than the zip file says it has.
 
 ## Speed
 
-`cargo test --release speed -- --ignored --nocapture` makes a library of 180 000 sounds and fails if it is slow. On an
-SSD: first scan 5.3 s, scan again 0.6 s, reading the library 0.3 s, search 19 ms, sorting 130 ms, tiles 30 ms.
+Three tests run only when you ask for them, for they take time or need real packs.
 
-With `real_zips` instead of `speed`, and `DIGISTIPH_ZIPS=folder`, it only looks into the zip files in that folder and
-below: 93 with 160 000 sounds take 2.7 s.
+`cargo test --release speed -- --ignored --nocapture` makes a library of 180 000 sounds and says how long each step
+takes. It fails if a step after the first scan is too slow. On an SSD:
 
-`DIGISTIPH_ZIPS=folder cargo test --release real_packs -- --ignored --nocapture` unpacks copies of real packs and lists
-how each sound was sorted.
+| Step | Time |
+| --- | --- |
+| first scan | 5.3 s |
+| scan again | 0.6 s |
+| reading the library | 0.3 s |
+| search | 19 ms |
+| sorting | 130 ms |
+| tiles | 30 ms |
+
+`DIGISTIPH_ZIPS=folder cargo test --release real_zips -- --ignored --nocapture` looks into the zip files in that
+folder and below, without unpacking them. 93 zip files with 160 000 sounds take 2.7 s.
+
+`DIGISTIPH_ZIPS=folder cargo test --release real_packs -- --ignored --nocapture` unpacks the zip files in that folder
+into a folder `Packs` there, and lists how each sound was sorted. Use copies in a folder of their own.
 
 ## Libraries
 
@@ -146,5 +187,10 @@ how each sound was sorted.
 | rubato | another sample rate | MIT |
 | zip | packs | MIT |
 | flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |
+| glib, gio | the system's folders, dates, room on a disk | MIT (the C libraries: LGPL) |
 | notify | seeing changes in folders | CC0-1.0 |
-| md-5, async-channel, toml, libc, thiserror | fingerprints, threads, settings, errors | MIT or Apache-2.0 |
+| md-5 | knowing files that were moved | MIT or Apache-2.0 |
+| async-channel | messages between threads | MIT or Apache-2.0 |
+| toml | settings and language files | MIT or Apache-2.0 |
+| libc | the system's locale, and stopping Elektroid | MIT or Apache-2.0 |
+| thiserror | error messages | MIT or Apache-2.0 |

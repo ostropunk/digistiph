@@ -22,7 +22,7 @@ usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit och pake
 no_kits = "Det finns inga kit eller paket"
 no_such = "Inget kit eller paket heter ”{name}”: `digistiph kits` listar dem"
 exported = "I {folder}"
-only_sounds = "Bara ljuden, inte ett projekt: det kräver ett tomt projekt från din {sampler}, som väljs en gång i Digistiphs fönster under Exportera."
+only_sounds = "Bara ljuden exporterades, inte ett projekt. För ett projekt behöver Digistiph ett tomt sådant från din {sampler}: öppna kitet i fönstret, välj Exportera… och välj det där. Det gör du en gång."
 
 [files]
 there_already = "”{name}” finns redan"
@@ -35,7 +35,7 @@ before_upgrade = "kunde inte spara en kopia av biblioteket innan det uppdaterade
 damaged = "biblioteksfilen är skadad: {error}"
 newer = "”{name}” gjordes av en nyare Digistiph"
 no_such = "Ingen säkerhetskopia heter ”{name}”: `digistiph backups` listar dem"
-none = "Inga säkerhetskopior än: en görs om dagen, när något har ändrats"
+none = "Det finns inga säkerhetskopior än. Digistiph gör en om dagen, om något har ändrats."
 none_good = "Det finns ingen hel säkerhetskopia"
 not_a_library = "det är inget bibliotek"
 gone = "biblioteksfilen är borta, men det finns säkerhetskopior: `digistiph backups` listar dem"
@@ -56,7 +56,7 @@ couldnt_open = "Kunde inte öppna biblioteket; inget som görs här sparas: {err
 
 [sound]
 unreadable = "den går inte att läsa som ljud: {error}"
-odd = "den är inte uppbyggd som den ska"
+odd = "filen verkar vara skadad"
 none_in_it = "det finns inget ljud i den"
 too_long = "den är längre än 10 minuter"
 mono = "mono"
@@ -111,10 +111,10 @@ wave = "Ljudets form; klicka för att spela därifrån"
 cut = "bara de första 10 minuterna"
 
 [midi]
-title = "MIDI-klaviatur"
+title = "MIDI-klaviaturer"
 listen_to = "Lyssna på"
 plays = "Tangenterna spelar"
-plays_sound = "Ljudet i spelaren, i olika tonhöjd"
+plays_sound = "Ljudet i spelaren, i tangentens tonhöjd"
 plays_kit = "Platserna i det öppna kitet"
 
 [instrument]
@@ -183,8 +183,8 @@ added = "Tillagt"
 busy = "Något håller på att packas upp, exporteras eller skickas. Försök igen när det är klart."
 stopping = "Stoppar…"
 library = "Bibliotek"
-groups = "Toner och format av samma ljud som ett"
-grid = "Mappar och paket som rutor"
+groups = "Visa filerna för samma ljud tillsammans"
+grid = "Visa rutor i stället för listan"
 search = "Sök bland namn och mappar"
 add = "Lägg till"
 undo = "Ångra"
@@ -192,7 +192,7 @@ sidebar = "Sidofält"
 show_all = "Visa alla"
 empty_title = "Inga ljud än"
 empty_body = "Lägg till mappen med dina ljud, eller paket i zip-filer. Dina filer förblir som de är."
-nothing_title = "Inga ljud passar"
+nothing_title = "Inga ljud hittades"
 nothing_body = "Sök efter något annat, eller ta bort filter."
 scanning = "Går igenom mapparna"
 reading = "Läser nya ljud: {done} av {total}"
@@ -202,7 +202,7 @@ play_failed = "Kunde inte spela ”{name}”: {error}"
 [menu]
 open = "Öppna"
 kit_of_this = "Gör ett kit av mappen"
-open_this = "Visa bland filerna"
+open_this = "Visa i filhanteraren"
 leave_this_out = "Utelämna"
 rename = "Byt namn…"
 delete = "Ta bort…"
@@ -220,7 +220,7 @@ add_to_open = "Lägg till i det öppna kitet eller paketet"
 kit_from_folder = "Gör ett kit av dess mapp"
 only_folder = "Visa bara dess mapp"
 leave_out = "Utelämna dess mapp"
-open_folder = "Öppna dess mapp"
+open_folder = "Visa i filhanteraren"
 
 [done]
 sampler = "en annan sampler"
@@ -291,8 +291,8 @@ close = "Stäng"
 more = "Mer"
 delete_title = "Ta bort ”{name}”?"
 delete_body = "Ljuden är kvar."
-full = "Alla 16 platser är upptagna: lägg det på den valda platsen med Ctrl+Retur"
-not_all = { one = "{count} ljud fick plats", other = "{count} ljud fick plats" }
+full = "Alla 16 platser är upptagna. Dra ljudet till den plats där du vill ha det i stället."
+not_all = { one = "Det fanns bara plats för {count} ljud", other = "Det fanns bara plats för {count} ljud" }
 there_already = "Finns redan i paketet"
 open_first = "Öppna ett kit eller paket först, eller gör ett nytt"
 no_slot = "Välj en plats först"
@@ -300,7 +300,7 @@ folder_most = "Mappen har {count} ljud; kitet har de första 16"
 pack_empty = "Välj ljud och tryck på Retur för att lägga till dem"
 
 [export]
-pattern_stays = "{error}. Det tidigare används fortfarande."
+pattern_stays = "{error}. Digistiph använder fortfarande projektet som du valde tidigare."
 title = "Exportera ”{name}”"
 body = { one = "{count} ljud blir en WAV-fil med {bits} bitar och {rate}, som {sampler} vill ha den, i en ny mapp.", other = "{count} ljud blir WAV-filer med {bits} bitar och {rate}, som {sampler} vill ha dem, i en ny mapp." }
 channels = "Kanaler"
@@ -315,7 +315,7 @@ nothing = "Det finns inget i det att exportera"
 working = "Exporterar ”{name}”"
 done = { one = "{count} ljud exporterat", other = "{count} ljud exporterade" }
 open = "Öppna mappen"
-failed_heading = "Alla ljud exporterades inte"
+failed_heading = "Några ljud kunde inte exporteras"
 stopped = { one = "Stoppat efter {count} ljud", other = "Stoppat efter {count} ljud" }
 
 [send]
@@ -324,7 +324,7 @@ button = "Skicka"
 working = "Skickar ”{name}” till {sampler}"
 done = { one = "{count} ljud skickat till {folder} på {sampler}", other = "{count} ljud skickade till {folder} på {sampler}" }
 stopped = { one = "Stoppat efter {count} ljud, i {folder} på {sampler}", other = "Stoppat efter {count} ljud, i {folder} på {sampler}" }
-failed_heading = "Alla ljud skickades inte"
+failed_heading = "Några ljud kunde inte skickas"
 
 [digitakt_2]
 name = "Digitakt II"
@@ -338,7 +338,7 @@ not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud �
 [mpc_sample]
 name = "MPC Sample"
 pattern = "Tomt projekt"
-pattern_missing = "Inte valt: bara ljuden exporteras. För ett kit som MPC Sample laddar som ett, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
+pattern_missing = "Inte valt än, så bara ljuden exporteras. För att få ett projekt som MPC Sample kan ladda, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
 pattern_there = "Kitet blir ett projekt som MPC Sample kan ladda"
 choose_pattern = "Välj ett tomt projekt från MPC Sample"
 no_project = "Det här är inget projekt från MPC Sample"
@@ -350,9 +350,9 @@ comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till 
 [keys]
 open_group = "Öppna eller stäng ett ljud med flera filer"
 mute = "Ljud på eller av"
-groups = "Toner och format av ett ljud som ett, eller varje fil"
+groups = "Visa filerna för samma ljud tillsammans, eller var för sig"
 grid = "Rutor eller lista"
-folder_up = "Upp till mappen runt den här"
+folder_up = "Gå upp en mapp"
 next_sound = "Nästa eller föregående ljud"
 play_or_stop = "Spela eller stoppa"
 repeat = "Upprepa"
@@ -367,7 +367,7 @@ choose_more = "Välj fler, eller alla"
 new_kit = "Nytt kit"
 new_pack = "Nytt paket"
 add_to_open = "Lägg till i det öppna kitet eller paketet"
-put_in_slot = "Lägg på den valda platsen, i stället för det som finns där"
+put_in_slot = "Lägg ljudet på den valda platsen, i stället för det som finns där"
 play_slots = "Med ett kit öppet: spela dess platser, fyra på varje tangentrad"
 move_slot = "Flytta ett ljud uppåt eller nedåt"
 empty_slot = "Ta ut ett ljud"

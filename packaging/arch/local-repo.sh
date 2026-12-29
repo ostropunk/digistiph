@@ -1,9 +1,13 @@
 #!/bin/sh
-# Builds Digistiph's package from the committed main branch of this checkout (DIGISTIPH_REPO for another)
-# and puts it in a local pacman repository, so `sudo pacman -Syu` (or yay) installs and
-# updates Digistiph like any other package. The repository (DIGISTIPH_PACMAN_REPO, default
-# /srv/pacman/digistiph) is set up once, see the README. Builds in ~/.cache/digistiph-pkg, so the next
-# build only compiles what changed.
+# Makes a package of Digistiph and puts it in a pacman repository on this computer. After that,
+# `sudo pacman -Syu digistiph` installs it, and later updates it like any other package.
+#
+# Set up the repository once first: README, "Install on Arch".
+# The package is made from the committed main branch, not from changes that aren't committed.
+# It is built in ~/.cache/digistiph-pkg, so that the next build only compiles what changed.
+#
+# To use other folders, set DIGISTIPH_REPO (the code; default: this checkout) or
+# DIGISTIPH_PACMAN_REPO (the repository; default: /srv/pacman/digistiph).
 set -e
 REPO=${DIGISTIPH_PACMAN_REPO:-/srv/pacman/digistiph}
 NAME=$(basename "$REPO")
