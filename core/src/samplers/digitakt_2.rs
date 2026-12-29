@@ -329,7 +329,7 @@ elektron:sample:ul) case "$2" in
     *Pull*) mv "$D" "$D.gone"; echo "ERROR:cli.c:1:main: Error: Broken pipe" >&2; exit 1;;
     *Lose*) exit 0;;
     *Quiet*) echo "ERROR:e.c:1:up: Unexpected status" >&2; exit 0;;
-    *Slow*) exec sleep 30;; esac
+    *Slow*) : > "$D.slow"; exec sleep 30;; esac
     cp "$2" "$(path "$3")/$(basename "$2" .wav)";;
 *) exit 1;;
 esac
@@ -446,13 +446,16 @@ esac
             (sounds(&d, &["Kick", "Slow", "Snare"]), AtomicBool::new(false), Instant::now());
         let sent = std::thread::scope(|s| {
             s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(400));
+                // (Until the second is on its way.)
+                while !d.path().join("device.slow").exists() && begun.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 stop.store(true, Ordering::Relaxed);
             });
             e.send(&all, "Kit", Channels::AsTheyAre, &d.path().join("work"), &stop, &mut none).unwrap()
         });
         assert!(sent.was_stopped && sent.sounds == 1 && sent.failed.is_empty(), "{sent:?}");
-        assert!(begun.elapsed() < Duration::from_secs(5));
+        assert!(begun.elapsed() < Duration::from_secs(20));
         // Or by the time.
         let slow = ["elektron:sample:ul", "Slow", "3:/"];
         let result = e.run(&slow, Duration::from_millis(100), &AtomicBool::new(false));

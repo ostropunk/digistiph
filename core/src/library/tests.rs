@@ -528,7 +528,9 @@ fn the_file_is_the_users_only_as_far_as_paths_go() {
     let s = Setup::new("lib-odd");
     s.put("ok.wav", 50.0);
     let odd = s.root().join(std::ffi::OsStr::from_bytes(b"\xff.wav"));
-    std::fs::write(odd, b"x").unwrap();
+    // (The disk of a Mac takes no such name.)
+    let is_there = std::fs::write(odd, b"x").is_ok();
+    assert!(is_there || cfg!(target_os = "macos"));
     s.scan();
     assert_eq!(s.names(), ["ok"]);
     assert!(is_away(Path::new("/nowhere")));
