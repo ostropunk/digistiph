@@ -24,7 +24,7 @@ jobs:
           key: mac-${{ hashFiles('Cargo.lock') }}
       - run: brew install gtk4 libadwaita adwaita-icon-theme pkgconf dylibbundler
       - run: rustup update stable && rustup default stable
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - run: packaging/mac/app.sh
       - name: It starts and shows its window
         run: |
