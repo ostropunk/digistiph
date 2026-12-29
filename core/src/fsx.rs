@@ -20,12 +20,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// What each system has a way of its own for:
 /// - `rename_no_replace`: a [`NewName`].
 /// - `UNSUPPORTED`: the errors that say that a file system can't do something at all.
+/// - `sync`: all of a file onto the disk.
 /// - `is_running`: whether there is a process with this number.
 /// - `attribute_names` (each ends with a zero byte), `attribute`, `set_attribute`: the extended attributes of an open
 ///   file. `is_copied`: whether one goes with a copy.
 #[cfg_attr(target_os = "linux", path = "fsx/linux.rs")]
 #[cfg_attr(target_os = "macos", path = "fsx/mac.rs")]
 mod system;
+
+pub use system::sync;
 
 /// The file's name, as text ("" for none).
 pub fn name_of(path: &Path) -> String {
@@ -102,7 +105,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         part.file.set_permissions(old.permissions())?;
     }
     part.file.write_all(bytes)?;
-    part.file.sync_all()?;
+    sync(&part.file)?;
     fs::rename(&part.path, path)?;
     part.placed = true;
     Ok(())
@@ -212,7 +215,7 @@ impl Part {
 
     /// Onto the disk, then its real name, if nothing has that.
     fn becomes_new(mut self, to: &Path) -> io::Result<()> {
-        self.file.sync_all()?;
+        sync(&self.file)?;
         rename_new(&self.path, to)?;
         self.placed = true;
         let _ = sync_folder_of(to); // (whoever removes the original does this again, and checks)
@@ -290,7 +293,7 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
         if let Ok(modified) = meta.modified() {
             let _ = new.set_times(fs::FileTimes::new().set_modified(modified));
         }
-        new.sync_all()
+        sync(&new)
     })();
     match written {
         Ok(()) => {
@@ -312,7 +315,7 @@ fn is_at(file: &File, path: &Path) -> bool {
 /// The names in the folder of `path`, onto the disk.
 fn sync_folder_of(path: &Path) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    match File::open(dir)?.sync_all() {
+    match sync(&File::open(dir)?) {
         // A file system without this for folders.
         Err(e) if is_unsupported(&e) && e.raw_os_error() != Some(libc::EPERM) => Ok(()),
         r => r,

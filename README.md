@@ -1,6 +1,6 @@
 # Digistiph
 
-Digistiph finds, sorts and plays samples on Linux, and builds kits and packs for the Elektron Digitakt II
+Digistiph finds, sorts and plays samples on Linux and Mac, and builds kits and packs for the Elektron Digitakt II
 and the Akai MPC Sample.
 
 - **Listen:** choose a sound with the arrow keys, and it plays at once.
@@ -18,7 +18,7 @@ Digistiph never moves or changes your sound files. What it does and how to use i
 
 ## Build and run
 
-You need Rust 1.92 or later, GTK 4.14, libadwaita 1.8 and ALSA.
+You need Rust 1.92 or later, GTK 4.14, libadwaita 1.8 and, on Linux, ALSA.
 
 ```sh
 cargo run --release
@@ -39,6 +39,21 @@ Then, for each new version:
 packaging/arch/local-repo.sh
 sudo pacman -Syu digistiph
 ```
+
+## On a Mac
+
+For Macs with Apple's own chip (M1 or later). With [Homebrew](https://brew.sh) and Rust:
+
+```sh
+brew install gtk4 libadwaita adwaita-icon-theme pkgconf dylibbundler
+packaging/mac/app.sh
+```
+
+This makes `target/mac/Digistiph.app`, and a zip of it that works on other Macs too. The shortcuts use Cmd where they use
+Ctrl on Linux.
+
+Digistiph isn't registered with Apple, so a Mac that got the app from the internet stops it the first time. Open **System
+Settings**, then **Privacy & Security**, and choose **Open Anyway** at the bottom.
 
 ## Send to the Digitakt II
 

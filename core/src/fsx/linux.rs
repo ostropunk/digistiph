@@ -21,6 +21,10 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+pub fn sync(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 pub fn is_running(process: u32) -> bool {
     Path::new("/proc").join(process.to_string()).exists()
 }

@@ -20,6 +20,18 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// (`sync_all` has the disk empty its own memory too, which a network disk can't be asked for.)
+pub fn sync(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)) => {
+            // SAFETY: the file is open.
+            let done = unsafe { libc::fsync(file.as_raw_fd()) };
+            if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        }
+        result => result,
+    }
+}
+
 pub fn is_running(process: u32) -> bool {
     let Ok(process) = libc::pid_t::try_from(process) else { return false };
     // SAFETY: signal 0 is never sent: it only asks. (Refused: it is another user's.)

@@ -5,6 +5,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
+use adw::prelude::*;
+use gtk::gio;
+
 /// Where Homebrew and MacPorts put programs, such as Elektroid.
 const PROGRAMS: &str = "/opt/homebrew/bin:/opt/local/bin:/usr/local/bin";
 
@@ -16,9 +19,10 @@ pub fn prepare() {
     };
     let is_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     if !["LANG", "LC_ALL", "LANGUAGE"].into_iter().any(is_set)
-        && let Some(locale) = locale()
+        && let Some((language, numbers)) = locales(&chosen().unwrap_or_default(), &known())
     {
-        set("LANG", locale.into());
+        set("LANG", language.into());
+        set("LC_NUMERIC", numbers.into());
     }
     let mut path = std::env::var_os("PATH").unwrap_or_default();
     path.push(":");
@@ -26,6 +30,9 @@ pub fn prepare() {
     set("PATH", path);
     if let Some(share) = share_of(std::env::current_exe().ok().as_deref()) {
         set("GSETTINGS_SCHEMA_DIR", share.join("glib-2.0/schemas").into());
+        // (Neither is there: else the libraries look for add-ons in Homebrew's folders, made for its own libraries.)
+        set("GIO_MODULE_DIR", share.join("no-modules").into());
+        set("GDK_PIXBUF_MODULE_FILE", share.join("no-modules.cache").into());
         set("XDG_DATA_DIRS", share.into());
     }
 }
@@ -36,15 +43,47 @@ fn share_of(program: Option<&Path>) -> Option<std::path::PathBuf> {
     share.is_dir().then_some(share)
 }
 
-fn locale() -> Option<String> {
+/// The language and region that the user chose for the Mac, as "sv_SE".
+fn chosen() -> Option<String> {
     let said = Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLocale"]).output().ok()?;
-    as_locale(&String::from_utf8(said.stdout).ok()?)
+    String::from_utf8(said.stdout).ok()
 }
 
-/// "sv_SE@currency=EUR" as "sv_SE.UTF-8".
-fn as_locale(said: &str) -> Option<String> {
-    let name = said.trim().split('@').next().filter(|n| !n.is_empty())?;
-    Some(format!("{}.UTF-8", name.replace('-', "_")))
+/// The locales that programs can use. Not each choice has one: English in Sweden doesn't.
+fn known() -> Vec<String> {
+    let folders = std::fs::read_dir("/usr/share/locale").into_iter().flatten().flatten();
+    let mut known: Vec<String> = folders.filter_map(|f| f.file_name().into_string().ok()).collect();
+    known.sort();
+    known
+}
+
+/// Of the known ones, that for the language and that for how numbers are written.
+fn locales(chosen: &str, known: &[String]) -> Option<(String, String)> {
+    let name = chosen.trim().split('@').next()?.replace('-', "_");
+    // (There may be a script between them: "zh_Hans_CN".)
+    let language = name.split('_').next().filter(|l| !l.is_empty())?;
+    let region = name.split('_').skip(1).last().unwrap_or_default();
+    let is_known = |name: &String| known.contains(name);
+    let both = Some(format!("{language}_{region}.UTF-8")).filter(is_known);
+    let first =
+        |start: &str, end: &str| known.iter().find(|k| k.starts_with(start) && k.ends_with(end)).cloned();
+    let words = both
+        .or_else(|| Some(format!("{language}_US.UTF-8")).filter(is_known))
+        .or_else(|| first(&format!("{language}_"), ".UTF-8"))?;
+    let numbers = first("", &format!("_{region}.UTF-8")).filter(|_| !words.contains(region));
+    Some((words.clone(), numbers.unwrap_or(words)))
+}
+
+/// What "Quit" in the Mac's menu does.
+pub fn add_quit(app: &adw::Application) {
+    let quit = gio::SimpleAction::new("quit", None);
+    let weak = app.downgrade();
+    quit.connect_activate(move |_, _| {
+        if let Some(window) = weak.upgrade().and_then(|a| a.active_window()) {
+            window.close();
+        }
+    });
+    app.add_action(&quit);
 }
 
 #[cfg(test)]
@@ -52,9 +91,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_systems_locale() {
-        assert_eq!(as_locale("sv_SE@currency=EUR\n").as_deref(), Some("sv_SE.UTF-8"));
-        assert_eq!(as_locale("en-SE").as_deref(), Some("en_SE.UTF-8"));
-        assert_eq!(as_locale("\n"), None);
+    fn a_locale_that_there_is() {
+        let known = ["de_DE.UTF-8", "en_GB.UTF-8", "en_US.UTF-8", "sv_SE", "sv_SE.UTF-8", "zh_CN.UTF-8"];
+        let known = known.map(str::to_owned);
+        let of = |chosen| locales(chosen, &known).map(|(a, b)| format!("{a} {b}"));
+        assert_eq!(of("sv_SE@currency=EUR\n").as_deref(), Some("sv_SE.UTF-8 sv_SE.UTF-8"));
+        assert_eq!(of("en_SE\n").as_deref(), Some("en_US.UTF-8 sv_SE.UTF-8"));
+        assert_eq!(of("zh-Hans_CN").as_deref(), Some("zh_CN.UTF-8 zh_CN.UTF-8"));
+        assert_eq!(of("sv_FI").as_deref(), Some("sv_SE.UTF-8 sv_SE.UTF-8"));
+        assert_eq!(of("en").as_deref(), Some("en_US.UTF-8 en_US.UTF-8"));
+        assert_eq!(of("\n"), None);
     }
 }

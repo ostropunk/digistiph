@@ -47,7 +47,11 @@ pub const MAIN: gdk::ModifierType =
 
 /// Keys as the table has them, with [`MAIN`] for Ctrl.
 fn of_system(keys: &str) -> Cow<'_, str> {
-    if MAIN == gdk::ModifierType::META_MASK { keys.replace("<Ctrl>", "<Meta>").into() } else { keys.into() }
+    // (Cmd+M hides the window in every program on a Mac.)
+    if MAIN == gdk::ModifierType::CONTROL_MASK || keys == "<Ctrl>m" {
+        return keys.into();
+    }
+    keys.replace("<Ctrl>", "<Meta>").into()
 }
 
 /// The keys that play a kit's slots, as four rows of the keyboard: 1 to 16.
@@ -174,10 +178,9 @@ mod tests {
 
     #[test]
     fn a_shortcut_uses_the_main_key() {
-        gtk::init().is_ok().then(|| {
-            let (_, mods) = gtk::accelerator_parse(&*of_system("<Ctrl><Shift>f")).unwrap();
-            assert_eq!(mods, MAIN | gdk::ModifierType::SHIFT_MASK);
-        });
+        let is_mac = cfg!(target_os = "macos");
+        assert_eq!(of_system("<Ctrl><Shift>f"), if is_mac { "<Meta><Shift>f" } else { "<Ctrl><Shift>f" });
+        assert_eq!(of_system("<Ctrl>m"), "<Ctrl>m");
     }
 
     #[test]

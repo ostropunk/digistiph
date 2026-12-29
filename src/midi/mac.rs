@@ -25,7 +25,7 @@ enum Told {
 pub struct System {
     /// Where all that is connected is heard.
     port: RefCell<InputPortWithContext<()>>,
-    /// (Kept: with it ends all that it tells.)
+    /// (What tells of devices that come and go.)
     _client: Client,
     told: async_channel::Receiver<Told>,
 }

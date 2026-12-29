@@ -18,6 +18,23 @@ There are two packages. GTK isn't among the core's dependencies, so nothing in i
 `cargo test` tests both. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`, which only
 the window's tests turn on.
 
+### Linux and Mac
+
+Where a system has a way of its own, there is a common part and one file for each system beside it, much as with the
+samplers. The common part says at its top what a system's file has to give. Nothing else in Digistiph asks which system
+it is on, but for the main key of the shortcuts (`keys::MAIN`: Ctrl, or Cmd on a Mac).
+
+| Common part | Linux | Mac |
+| --- | --- | --- |
+| `src/midi.rs` | `midi/linux.rs`: ALSA's sequencer | `midi/mac.rs`: CoreMIDI |
+| `src/system_sound.rs` | `system_sound/linux.rs`: `pactl` | `system_sound/mac.rs`: CoreAudio |
+| `core/src/fsx.rs` | `fsx/linux.rs` | `fsx/mac.rs` |
+
+`src/mac_app.rs` is there only on a Mac: it sets what a program started from the Finder isn't told.
+
+`packaging/mac/app.sh` makes the Mac app, with GTK and all else that it needs inside. `.github/workflows/mac.yml` runs the
+tests on GitHub's Mac at each push, makes the app and starts it.
+
 ## Threads
 
 - The **window** holds every sound in memory and filters and sorts there. It never writes to the library.
@@ -51,7 +68,7 @@ project: it adds the sounds to the lists `samples`, and puts each on the first l
 frame. All else stays, number for number, for the MPC Sample tells `1.0` from `1`. How the files are built was learnt from
 [mpcsample](https://github.com/WorldLinkStudio/mpcsample) (GPL-3.0); none of its code or data is here.
 
-MIDI comes through ALSA's sequencer, on the window's thread. A device is connected to only while the window is active and
+MIDI is heard on the window's thread. A device is connected to only while the window is active and
 nothing is sent: a program such as Elektroid needs the Digitakt's port alone, and gets "device busy" otherwise.
 
 What the keys play is mixed from memory: a kit's sounds are read when it is opened, up to 160 MB of them, and as much
@@ -59,7 +76,8 @@ again is kept of other sounds that played last. If there is a MIDI keyboard, the
 from middle C outwards, up to 200 seconds of them. Other
 pitches are made by reading along a cubic curve between the samples.
 
-Whether the computer's sound is off is heard from `pactl subscribe`. Without `pactl` it counts as on.
+Whether the computer's sound is off is heard from `pactl subscribe`, and on a Mac from CoreAudio. Without `pactl`, or for an
+output of a Mac that can't be muted, it counts as on.
 
 ## Groups
 
@@ -122,7 +140,9 @@ how each sound was sorted.
 | rusqlite, with SQLite built in | the library file | MIT, public domain |
 | symphonia | reading sound files | MPL-2.0 |
 | cpal | playing | Apache-2.0 |
-| alsa, glib-unix | MIDI keyboards | MIT (alsa: or Apache-2.0) |
+| alsa, glib-unix | MIDI keyboards, on Linux | MIT (alsa: or Apache-2.0) |
+| coremidi | MIDI keyboards, on a Mac | MIT |
+| objc2-core-audio | whether a Mac is muted | MIT, Zlib or Apache-2.0 |
 | rubato | another sample rate | MIT |
 | zip | packs | MIT |
 | flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |

@@ -45,7 +45,7 @@ cat > $app/Contents/Info.plist <<PLIST
 PLIST
 
 # Anything still outside the app would be missing on another Mac.
-if otool -L $app/Contents/MacOS/* $app/Contents/Frameworks/* | grep -E '^\s+(/opt/|/usr/local/)'; then
+if otool -L $app/Contents/MacOS/* $app/Contents/Frameworks/* | grep -E '^\s+(/opt/|/usr/local/|@rpath/)'; then
   echo "These are outside the app." >&2
   exit 1
 fi

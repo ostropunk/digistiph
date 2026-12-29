@@ -28,6 +28,8 @@ jobs:
       - run: packaging/mac/app.sh
       - name: It starts and shows its window
         run: |
+          # (Without Homebrew, as on a Mac that never had it.)
+          sudo mv "$(brew --prefix)" /opt/away
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
           target/mac/Digistiph.app/Contents/MacOS/digistiph kits
           target/mac/Digistiph.app/Contents/MacOS/digistiph > window.log 2>&1 &

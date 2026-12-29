@@ -43,6 +43,8 @@ fn main() -> ExitCode {
     // A second start only brings up the window there is.
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(keys::bind_window_keys);
+    #[cfg(target_os = "macos")]
+    app.connect_startup(mac_app::add_quit);
     app.connect_activate(|app| match app.active_window() {
         Some(w) => w.present(),
         None => window::Window::new(app).window.present(),
