@@ -1,7 +1,7 @@
 //! Guesses a sound's instrument, genre and type from its name, the names of its folders and how long
-//! it is. A guess that isn't clear isn't made: the sound is "Unsorted".
+//! it is. Where they don't say, no guess is made, and the sound is "Unsorted".
 //!
-//! The nearest name counts most: the file's own, then its folder's, and so on up.
+//! The file's own name counts most, then the name of the folder it is in, then of the folder above that, and so on.
 
 /// The instruments, in the order they are shown. (Their names: `instrument.…` in the language files.)
 pub const INSTRUMENTS: &[&str] = &[
@@ -23,16 +23,18 @@ pub const INSTRUMENTS: &[&str] = &[
     "other",
 ];
 
+/// The instruments that count as drums: such a sound may be longer and still be a one-shot.
 const DRUMS: &[&str] = &["kick", "snare", "clap", "hihat", "cymbal", "tom", "percussion"];
 
+/// The types of sounds. (Their names: `kind.…` in the language files.)
 pub const KINDS: &[&str] = &["one-shot", "loop", "texture"];
 
-/// A new number has every sound guessed at again at the next scan.
+/// The version of these rules. Raise it when you change them: the next scan then guesses again at every sound.
 pub const VERSION: i64 = 1;
 
-/// What the words of a name say, the ones that decide first: "Synth Kick" is a kick, "Synth Bass" a bass.
-/// Words that belong together are taken together: the "Bass Drum" is no bass. "hi hat" is found in "HiHat"
-/// and "Hihat" too, so only the parted spelling is here.
+/// The words that say which instrument a sound is. If a name has words for several, the one that is first in this list
+/// decides: "Synth Kick" is a kick, and "Synth Bass" a bass. A longer phrase hides the words in it, so "Bass Drum"
+/// isn't a bass. "hi hat" is found in "HiHat" and "Hihat" too, so only the spelling with a space is here.
 #[rustfmt::skip]
 const INSTRUMENT_WORDS: &[(&str, &[&str])] = &[
     ("kick", &["bass drum", "bass drums", "kick drum", "kick", "kicks", "kik", "bdrum"]),
@@ -60,8 +62,8 @@ const INSTRUMENT_WORDS: &[(&str, &[&str])] = &[
         "foley"]),
 ];
 
-/// The short forms drum machines and packs use, whole words and in capitals only. (Not CR, MC and TB: these
-/// are more often the name of a machine, as in CR-78, MC-202 and TB-303.)
+/// The short codes for instruments that drum machines and packs use. They count only as whole words in capitals. (CR,
+/// MC and TB aren't here, for they are more often part of a machine's name, as in CR-78, MC-202 and TB-303.)
 #[rustfmt::skip]
 const INSTRUMENT_CODES: &[(&str, &[&str])] = &[
     ("kick", &["BD", "KD"]),
@@ -73,7 +75,8 @@ const INSTRUMENT_CODES: &[(&str, &[&str])] = &[
     ("percussion", &["RS", "CB", "MA", "CL", "LC", "SHK"]),
 ];
 
-/// The genres looked for. (The user's own are looked for too.)
+/// The built-in genres, and the phrases that they are found by. The first that fits counts. (Genres that the user has
+/// typed are looked for before these.)
 #[rustfmt::skip]
 const GENRES: &[(&str, &[&str])] = &[
     ("Drum & Bass", &["drum and bass", "drum bass", "drum n bass", "dnb", "neurofunk", "liquid dnb"]),
@@ -128,21 +131,21 @@ const TEXTURE_WORDS: &[&str] = &[
 
 /// A sound shorter than this that isn't called a loop is a one-shot.
 const ONE_SHOT_SECS: f64 = 2.0;
-/// The same for one drum, which may ring for long.
+/// The same for a drum, which may ring for longer.
 const DRUM_SECS: f64 = 10.0;
-/// One called a pad or noise is a texture from here on.
+/// A sound with one of `TEXTURE_WORDS` in its name, such as "pad", is a texture only if it is at least this long.
 const TEXTURE_SECS: f64 = 4.0;
 
+/// What a sound seems to be. "" where that isn't clear.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Guess {
-    /// "": none, for each.
     pub instrument: String,
     pub genre: String,
     pub kind: String,
 }
 
-/// A name's words as written: parted by all but letters and digits, between a small letter and a
-/// capital (`SynthBass`), and between letters and digits (`Kick2`).
+/// Splits a name into words. It is split at everything that isn't a letter or digit, between a small letter and a
+/// capital ("SynthBass"), and between letters and digits ("Kick2"). The words keep their capitals.
 pub fn words(name: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut start = None;
@@ -166,7 +169,8 @@ pub fn words(name: &str) -> Vec<&str> {
     out
 }
 
-/// What is left of `phrase` after `word`, whatever spaces are in between. None: it doesn't begin so.
+/// What is left of `phrase` when `word` is taken off its beginning. Spaces in `phrase` don't count, so "hihat" can be
+/// taken off "hi hat". None: the phrase doesn't begin with the word.
 fn after<'p>(phrase: &'p str, word: &str) -> Option<&'p str> {
     let mut rest = phrase.chars();
     for c in word.chars() {
@@ -175,6 +179,7 @@ fn after<'p>(phrase: &'p str, word: &str) -> Option<&'p str> {
     Some(rest.as_str())
 }
 
+/// A name split into words, as written and in small letters.
 struct Name<'a> {
     words: Vec<&'a str>,
     small: Vec<String>,
@@ -187,8 +192,9 @@ impl<'a> Name<'a> {
         Name { words, small }
     }
 
-    /// Where `phrase` (small letters, one space between words) is, and how many words it takes. Written
-    /// together counts too: "hi hat" is there in "Hihat", "2 step" in "2Step".
+    /// Every place where `phrase` is in the name: the index of its first word, and how many words it takes. The phrase
+    /// is in small letters. It is found even if the name has it without spaces: "hi hat" in "Hihat", and "2 step" in
+    /// "2Step".
     fn find(&self, phrase: &str) -> impl Iterator<Item = (usize, usize)> {
         (0..self.small.len()).filter_map(move |i| {
             let mut rest = phrase;
@@ -202,7 +208,8 @@ impl<'a> Name<'a> {
         })
     }
 
-    /// The first of `table` that the name has a phrase of. A phrase within a longer one doesn't count.
+    /// The first entry in `table` that has one of its phrases in this name. A phrase that is part of a longer one that
+    /// was found doesn't count.
     fn pick<'t, P: AsRef<str>>(&self, table: &'t [(&str, &[P])]) -> Option<&'t str> {
         let mut found: Vec<(usize, usize, usize)> = vec![];
         for (nr, (_, phrases)) in table.iter().enumerate() {
@@ -214,16 +221,18 @@ impl<'a> Name<'a> {
         found.iter().filter(|f| !is_within(f)).map(|f| f.2).min().map(|nr| table[nr].0)
     }
 
+    /// Whether any of the phrases is in the name.
     fn has(&self, phrases: &[&str]) -> bool {
         phrases.iter().any(|p| self.find(p).next().is_some())
     }
 
+    /// The instrument of the first code in the name, such as "BD".
     fn code(&self) -> Option<&'static str> {
         let of = |w: &&str| INSTRUMENT_CODES.iter().find(|(_, codes)| codes.contains(w)).map(|(i, _)| *i);
         self.words.iter().find_map(of)
     }
 
-    /// "120 bpm", "120BPM".
+    /// Whether the name has a tempo in it, such as "120 bpm" or "120BPM".
     fn has_tempo(&self) -> bool {
         self.small.windows(2).any(|w| {
             let is_number = |s: &str| s.parse::<u32>().is_ok_and(|n| (40..=300).contains(&n));
@@ -232,10 +241,11 @@ impl<'a> Name<'a> {
     }
 }
 
-/// What one name says, a file's or a folder's.
+/// What the name of one file or folder says about a sound.
 #[derive(Clone, Debug, Default)]
 pub struct Said {
-    /// By a word, and by a short form.
+    /// The instrument that a word in the name says (`INSTRUMENT_WORDS`), and the one that a code says
+    /// (`INSTRUMENT_CODES`).
     instrument: Option<&'static str>,
     code: Option<&'static str>,
     genre: Option<String>,
@@ -244,7 +254,7 @@ pub struct Said {
     is_texture: bool,
 }
 
-/// The genres that are looked for: the user's own (`own`) first.
+/// The genres to look for, each with its phrases. Those that the user has typed come first.
 pub struct Genres(Vec<(String, Vec<String>)>);
 
 impl Genres {
@@ -269,7 +279,8 @@ pub fn read_name(name: &str, genres: &Genres) -> Said {
     }
 }
 
-/// `file`: what its name says, without the ending. `folders`: what those it is in say, the nearest first.
+/// Guesses what a sound is. `file_clues`: what the file's name says. `folder_clues`: what the names of its folders say,
+/// the nearest first. `seconds`: how long the sound is, if that is known.
 pub fn guess<'a>(
     file: &'a Said,
     folders: impl Iterator<Item = &'a Said> + Clone,
@@ -277,7 +288,7 @@ pub fn guess<'a>(
 ) -> Guess {
     let instrument = file
         .instrument
-        // ("BD 808 Noise" is a kick: what is done to a drum says less than which it is.)
+        // ("BD 808 Noise" is a kick with noise, not an effect: here the code says more than the word.)
         .filter(|i| *i != "effects" || file.code.is_none())
         .or(file.code)
         .or_else(|| folders.clone().find_map(|f| f.instrument.or(f.code)))
@@ -299,14 +310,14 @@ pub fn guess<'a>(
     Guess { instrument: instrument.into(), genre, kind: kind.into() }
 }
 
-/// The spelling of a machine, as it is looked for in names. "909" is in "TR-909", "TR909" and "BD 909 02",
-/// not in "1909"; and "SH-101" in "SH101".
+/// A way to write a machine's name, ready to be looked for in names of files and folders. "909" is found in "TR-909",
+/// "TR909" and "BD 909 02" but not in "1909", and "SH-101" is found in "SH101".
 #[derive(Clone, Debug)]
 pub struct Spelling {
-    /// In small letters, without what parts words.
+    /// The spelling in small letters, without spaces and signs: "sh101".
     want: String,
-    /// It is a number up to 127. A file's first number may be its number or its note
-    /// ("101_FuzzClav_DX100"), and these go to 127.
+    /// Whether the spelling is a number up to 127, such as "101". A number like that at the beginning of a file's name
+    /// ("101_FuzzClav_DX100") is more likely a MIDI note or the number of the file, so it isn't taken for the machine.
     is_like_a_note: bool,
 }
 
@@ -319,7 +330,8 @@ impl Spelling {
     }
 }
 
-/// Which of `spellings` are in the name, by their places.
+/// Finds which of `spellings` are in the name, and gives their indexes. `is_file`: it is the name of a file, not of a
+/// folder.
 pub fn spelled_in(name: &str, is_file: bool, spellings: &[Spelling]) -> Vec<usize> {
     if spellings.is_empty() {
         return vec![];

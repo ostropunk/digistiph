@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 use crate::browse::name_key;
 use crate::{audio, classify, fsx};
 
-/// How far down in a folder packs are looked for, and in how many folders at most.
+/// How many levels below a folder packs are looked for.
 const DEEPEST: usize = 4;
+/// How many folders are read at most in one search for covers.
 const MOST_FOLDERS: usize = 2_000;
-/// The words by which a picture in a folder is known as its cover.
+/// A picture with one of these words in its name is a folder's cover. If there are several, the earlier word wins.
 const COVER_WORDS: &[&str] = &["cover", "artwork", "art", "front", "folder", "album"];
 
-/// The cover in a folder, a picture with a name that says so, and the folders in it by name.
+/// Reads a folder. Gives its cover, if there is a picture whose name says that it is one, and the folders in it, sorted
+/// by name.
 pub fn look_in(folder: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
     let place = |path: &Path| {
         let words = classify::words(path.file_stem()?.to_str()?);
@@ -35,12 +37,12 @@ pub fn look_in(folder: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
     (pictures.into_iter().map(|(_, p)| p).find(|p| p.is_file()), folders)
 }
 
-/// The cover of a folder, or else those of the packs in it, the nearest first and by name.
+/// The cover of a folder. If it has none, the covers of the packs in it: the nearest first, and on each level by name.
 pub fn covers_of(folder: &Path, left_out: &HashSet<PathBuf>) -> Vec<PathBuf> {
     look_through(folder, left_out, MOST_FOLDERS)
 }
 
-/// `most`: how many folders may be looked in.
+/// As `covers_of`, but reads at most `max_folders` folders.
 fn look_through(folder: &Path, left_out: &HashSet<PathBuf>, most: usize) -> Vec<PathBuf> {
     let mut found = vec![];
     let mut todo = VecDeque::from([(folder.to_path_buf(), 0)]);

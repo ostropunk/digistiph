@@ -1,6 +1,6 @@
 //! The samplers that kits and packs are made for. Each has a file of its own in `samplers/`, with all that Digistiph
-//! knows of it; the rest of Digistiph only knows a `Sampler`. To add one: write its `Device`, and put it in `ALL`.
-//! Nothing here knows of the window.
+//! knows about it; the rest of the program only uses `Sampler`. To add one, write its `Device` and put it in
+//! `DEVICES`. Nothing here depends on the window.
 
 mod digitakt_2;
 pub mod mpc_sample;
@@ -15,13 +15,13 @@ use crate::export::{self, WrittenSound};
 use crate::fsx;
 use crate::library::Kind;
 
-/// All there are; the first is for what isn't said to be for another.
+/// All samplers that Digistiph knows. The first is used for a kit or pack that doesn't say which one it is for.
 const DEVICES: &[&dyn Device] = &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample];
 
-/// What went wrong, to be shown.
+/// Any error, to be shown to the user as text.
 pub type Fault = Box<dyn std::error::Error + Send + Sync>;
 
-/// What a WAV file is to be like.
+/// The format of the WAV files that a sampler takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WavFormat {
     pub rate: u32,
@@ -29,62 +29,66 @@ pub struct WavFormat {
     pub bits: u16,
 }
 
-/// What one sampler is like. Only what differs from a plain folder of WAV files needs to be said.
+/// What one sampler is like. Every sampler needs `saved_name`, `name` and `wav_format`. The rest is only for a
+/// sampler that takes more than a plain folder of WAV files.
 pub trait Device: Sync {
-    /// As the library and the settings have it: never changed.
+    /// What the library and the settings call it. This must never change, or saved kits would lose their sampler.
     fn saved_name(&self) -> &'static str;
 
     fn name(&self) -> String;
 
     fn wav_format(&self) -> WavFormat;
 
-    /// The most sounds that a project on it has room for, if a kit or pack can have more.
+    /// The most sounds that a project on the sampler has room for. None if there is no such limit to warn about.
     fn max_sounds(&self) -> Option<usize> {
         None
     }
 
-    /// A file's or folder's name as it can show it.
+    /// The name of a file or folder, with only the characters that the sampler can show.
     fn safe_name(&self, name: &str) -> String {
         export::safe_file_name(name)
     }
 
-    /// Whether `folder` is its card or disk.
+    /// Whether the folder is the sampler's own memory card or disk.
     fn is_card(&self, _folder: &Path) -> bool {
         false
     }
 
-    /// Where in `folder`, that the user chose, an export goes. `is_project`: not only sounds.
+    /// The folder that an export goes into, when the user chose `chosen_folder`: on the sampler's card, projects and
+    /// sounds may have places of their own. `is_project`: the export is a project, not only sounds.
     fn export_folder(&self, chosen_folder: &Path, _is_project: bool) -> PathBuf {
         chosen_folder.to_path_buf()
     }
 
-    /// If these can be a project on it: the file that the user has to give for that.
+    /// What projects are made from, if a kit (or a pack) can become a project on this sampler. The user has to give
+    /// it.
     fn project_template(&self, _kind: Kind) -> Option<ProjectTemplate> {
         None
     }
 
-    /// What sends sounds straight to it, if that can be done on this computer.
+    /// What sends sounds straight to the sampler. None if that can't be done on this computer.
     fn connection(&self) -> Option<Box<dyn SamplerConnection>> {
         None
     }
 }
 
-/// A file from the user's own sampler, that projects are made from.
+/// An empty project that the user has saved on their own sampler: Digistiph makes projects by adding sounds to it.
+/// This says how such a file is read and kept, and has the texts for the row where the user chooses it.
 pub struct ProjectTemplate {
-    /// What the copy that Digistiph keeps is called.
+    /// The file name of the copy that Digistiph keeps.
     pub copy_name: &'static str,
-    /// The ending of such files.
+    /// The ending of the names of such files, without a dot.
     pub file_ending: &'static str,
     pub title: String,
-    /// What it is for, while there is none.
+    /// The text that says what the file is for, shown until the user has given one.
     pub missing_text: String,
-    /// What comes of it, once it is there.
+    /// The text that is shown once the user has given one: what an export becomes with it.
     pub chosen_text: String,
     pub choose_text: String,
     pub parse: fn(&[u8]) -> Result<Box<dyn ProjectBuilder>, Fault>,
 }
 
-/// Nothing larger is read as a pattern.
+/// No more than this is read of a project file, packed or unpacked.
 const MAX_PROJECT_BYTES: u64 = 64 << 20;
 
 fn read_project_file(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -98,45 +102,46 @@ fn read_project_file(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 impl ProjectTemplate {
-    /// Where the copy is, beside the library.
+    /// The path of the copy that Digistiph keeps, beside the library.
     pub fn copy_path(&self, library: &Path) -> PathBuf {
         library.with_file_name(self.copy_name)
     }
 
-    /// Keeps a copy of the user's file, if it will do.
+    /// Saves a copy of the user's file. Gives an error, and saves nothing, if no projects can be made from it.
     pub fn save_copy(&self, user_file: &Path, library: &Path) -> Result<(), Fault> {
         let bytes = read_project_file(user_file)?;
         (self.parse)(&bytes)?;
         Ok(fsx::write_atomic(&self.copy_path(library), &bytes)?)
     }
 
-    /// None: the user hasn't given one.
+    /// Reads the copy that Digistiph keeps. None if the user hasn't given a file.
     pub fn load(&self, library: &Path) -> Result<Option<Box<dyn ProjectBuilder>>, Fault> {
         let copy = self.copy_path(library);
         if copy.is_file() { (self.parse)(&read_project_file(&copy)?).map(Some) } else { Ok(None) }
     }
 }
 
-/// A project to be: a file, and a folder with the sounds beside it.
+/// Builds a project for a sampler: a file, and beside it a folder with the sounds.
 pub trait ProjectBuilder: Send {
     fn file_name(&self, name: &str) -> String;
 
     fn folder_name(&self, name: &str) -> String;
 
-    /// The file's bytes, with these sounds in it.
+    /// The bytes of the project's file, with these sounds in the project.
     fn build(self: Box<Self>, sounds: &[WrittenSound]) -> std::io::Result<Vec<u8>>;
 }
 
-/// The way to a sampler that is connected.
+/// Sends sounds to a sampler that is connected to the computer.
 pub trait SamplerConnection {
-    /// Whether it is there, and answers.
+    /// Gives an error if the sampler isn't connected, or doesn't answer.
     fn check_connected(&self) -> Result<(), Fault>;
 
-    /// What sending so many sounds does, for the user to say yes to.
+    /// The text that asks the user before sending: what happens when this many sounds are sent.
     fn confirmation_text(&self, sound_count: usize) -> String;
 
-    /// Sends `sounds` (each with its number) into a new folder on it. Each is made in `work` first, a folder to
-    /// write in.
+    /// Sends `sounds`, each with its number, into a new folder on the sampler. The folder is called `name`, with a
+    /// number if that is taken. Each sound is first converted into a file in `work_folder`, on the computer.
+    /// `progress` is called with how many are done, and how many there are.
     fn send_sounds(
         &self,
         sounds: &[(i64, PathBuf)],
@@ -150,15 +155,15 @@ pub trait SamplerConnection {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SendResult {
-    /// Where they are on the sampler.
+    /// The folder on the sampler that has the sounds.
     pub folder: String,
     pub sound_count: usize,
-    /// Those that couldn't be, and why.
+    /// The names of the files that couldn't be sent, and why.
     pub failed: Vec<(String, String)>,
     pub was_stopped: bool,
 }
 
-/// One of them.
+/// One of the samplers in `DEVICES`. It has all the methods of `Device`.
 #[derive(Clone, Copy)]
 pub struct Sampler(&'static dyn Device);
 
@@ -207,12 +212,12 @@ mod tests {
     fn each_has_what_it_needs() {
         let keys: std::collections::HashSet<_> = Sampler::all().map(|sampler| sampler.saved_name()).collect();
         assert_eq!(keys.len(), DEVICES.len(), "two have the same key");
-        // What libraries have from before there were several.
+        // Libraries from before there were several samplers are for the Digitakt II, so it has to stay the first.
         assert_eq!(Sampler::default().saved_name(), "digitakt-2");
         for sampler in Sampler::all() {
             assert_eq!(Sampler::from_saved_name(sampler.saved_name()), Some(sampler));
             assert!([16, 24].contains(&sampler.wav_format().bits), "{sampler:?}");
-            // A name stays one that any disk takes.
+            // A name that a sampler can show is also one that any file system takes.
             let name = sampler.safe_name("Ba/ss: å 1");
             assert!(name == export::safe_file_name(&name) && name.ends_with(" 1"), "{sampler:?}: {name}");
         }
@@ -228,7 +233,7 @@ mod tests {
         std::fs::write(&user_file, mpc_sample::tests::project_bytes(|_| ())).unwrap();
         template.save_copy(&user_file, &library).unwrap();
         assert_eq!(std::fs::read(template.copy_path(&library)).unwrap(), std::fs::read(&user_file).unwrap());
-        // What isn't one leaves the one there is.
+        // A file that isn't a project gives an error, and the copy from before stays.
         std::fs::write(&user_file, "no").unwrap();
         assert!(
             template.save_copy(&user_file, &library).is_err()

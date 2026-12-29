@@ -5,12 +5,20 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
-/// A sound's `instrument`, `genre` and `kind` are guesses ("": none), made again when its name changes.
-/// `my_…` is what the user said instead (NULL: nothing; "": that it is none), which no scan touches.
+/// The first version of the tables.
+///
+/// `roots`: the library's folders. `left_out`: folders within them that the user has left out. `facts`: single
+/// values that Digistiph remembers, such as what the last guesses were based on.
+///
+/// `sounds`: `instrument`, `genre` and `kind` (one-shot, loop or texture) are guesses; "" means no guess.
+/// `my_instrument`, `my_genre` and `my_kind` are what the user has said instead, and no scan changes them; NULL means
+/// that the user has said nothing, and "" that the sound has none. `mtime`, `added` and `missing_since` are in seconds
+/// since 1970: when the file was last changed, when it came to this computer, and since when it is gone.
 /// `seconds`, `rate`, `channels`, `bits`: NULL where the file doesn't say, or can't be read.
 ///
-/// `sound_machines.state`: `found` by the name, `mine` (the user put it there), or `not` (the user said
-/// that it isn't from that machine, so that it isn't found again).
+/// `sound_machines.state`: `found` (the machine's name is in that of the file or a folder), `mine` (the user has said
+/// that the sound is from the machine), or `not` (the user has said that it isn't, so that a scan doesn't find it
+/// again).
 ///
 /// `items.position`: in a kit the slot, 1 to 16; in a pack the order.
 const SCHEMA: &str = "
@@ -73,11 +81,12 @@ const SCHEMA: &str = "
     CREATE INDEX sound_machines_machine ON sound_machines(machine);
 ";
 
-/// The zip files in the library's folders. `folder`: the name that the pack has inside. `first` and `original`:
-/// where its first sound goes in the pack's folder, and where it is in the zip file; `first_size`: how large that
-/// is. `sounds` and `bytes`: what unpacking it gives. `missing_since`: as with sounds, so that what the user said
-/// is known when it comes back or was moved. `state`: `new`,
-/// `later` (the user has been asked), `done` (unpacked), or `no` (the user doesn't want it).
+/// Adds the table of the zip files in the library's folders. `folder`: the name that the pack has inside the zip
+/// file. `original`: where the pack's first sound is in the zip file; `first`: where it goes in the pack's own folder;
+/// `first_size`: its size in bytes. `sounds` and `bytes`: how many sounds unpacking gives, and how large they are.
+/// `missing_since`: as for sounds. The row is kept for a while, so that Digistiph remembers what the user said if the
+/// file comes back or was moved. `state`: `new` (the user hasn't been asked about it), `later` (the user has been
+/// asked), `done` (unpacked), or `no` (the user doesn't want it).
 const ZIPS: &str = "
     CREATE TABLE zips (
         path TEXT PRIMARY KEY,
@@ -94,18 +103,18 @@ const ZIPS: &str = "
     ) WITHOUT ROWID;
 ";
 
-/// What a kit or pack is made for: `Sampler::key`.
+/// Adds which sampler a kit or pack is made for: the sampler's `key`.
 const SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
 
 /// The version of the tables that this Digistiph works with.
 pub(super) const VERSION: i64 = STEPS.len() as i64;
 
-/// What brings the tables from each version to the next, from none on.
+/// The SQL that brings the tables from each version to the next. The first makes them in an empty file.
 const STEPS: &[&str] = &[SCHEMA, ZIPS, SAMPLER];
 
-/// Which Digistiph a library file is from.
+/// How the version of a library file's tables compares with the one that this Digistiph uses.
 pub(super) enum Age {
-    /// It has no tables yet.
+    /// The file has no tables yet.
     New,
     Old,
     Current,
@@ -125,9 +134,9 @@ pub(super) fn age(conn: &Connection) -> rusqlite::Result<Age> {
     })
 }
 
-/// Makes the tables a new file needs, and brings an older one up to date: all of it, or nothing. First
-/// `keep` is called for an older one, while nobody else can change it. (Another Digistiph may do the same at
-/// the same time: the version counts that is there once it's this one's turn.)
+/// Makes the tables in a new file, or brings those of an older file up to date. Either all of it is done, or nothing.
+/// For an older file `back_up` is called first, while no other connection can change the file. (Another Digistiph may
+/// be doing the same just now. So the version is read again once this one has the right to write.)
 pub(super) fn bring_up_to_date(
     conn: &Connection,
     keep: impl FnOnce() -> rusqlite::Result<()>,
@@ -135,7 +144,7 @@ pub(super) fn bring_up_to_date(
     if version(conn)? >= VERSION {
         return Ok(());
     }
-    // The other one may take its time, with a large library; it isn't a reason to fail.
+    // (If another Digistiph is upgrading a large library, that takes a while. Wait for it.)
     conn.busy_timeout(Duration::from_secs(60))?;
     let tx = super::begin(conn)?;
     let from = version(&tx)?;
@@ -151,7 +160,7 @@ pub(super) fn bring_up_to_date(
     conn.busy_timeout(super::WAIT_FOR_LOCK)
 }
 
-/// The steps from one version to another, in a transaction of the caller's.
+/// Brings the tables from one version to another. The caller has begun the transaction, and commits it.
 pub(super) fn upgrade(tx: &Connection, from: i64, to: i64) -> rusqlite::Result<()> {
     for step in &STEPS[from.max(0) as usize..to as usize] {
         tx.execute_batch(step)?;

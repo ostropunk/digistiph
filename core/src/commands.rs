@@ -12,13 +12,13 @@ use crate::library::{self, Collection, Kind, backup};
 use crate::samplers::{Fault, Sampler};
 use crate::{export, lang, settings};
 
-/// Carries out a command line, without the program's name.
+/// Carries out a command from the terminal. `arguments`: what was typed after the program's name.
 pub fn run(words: &[&str]) -> ExitCode {
     lang::use_system_locale();
     let library = library::default_path();
     let done = match words {
         ["kits"] => kits(&library),
-        // (A folder that is called so can be given as `./--for`.)
+        // (What begins with a dash is taken for an option. A folder with such a name can be given as `./--name`.)
         ["export", name, into] if !name.starts_with("--") && !into.starts_with('-') => {
             export(&library, name, Path::new(into), None)
         }
@@ -33,7 +33,7 @@ pub fn run(words: &[&str]) -> ExitCode {
         ["--help" | "-h"] => said(usage()),
         _ => return wrong(),
     };
-    // (Who reads it may have gone, as `head` does: nothing to tell then.)
+    // (Writing fails if the program that reads the output has ended, as `head` does. That doesn't matter.)
     match done {
         Ok(Said { text, failed }) => {
             let _ = writeln!(std::io::stdout(), "{text}");
@@ -47,11 +47,11 @@ pub fn run(words: &[&str]) -> ExitCode {
     }
 }
 
-/// What a command has to say.
+/// What a command prints.
 #[derive(Debug, PartialEq)]
 struct Said {
     text: String,
-    /// A line for each thing that didn't go well.
+    /// A line for each thing that failed. They go to standard error, and the exit code says that something failed.
     failed: Vec<String>,
 }
 
@@ -71,7 +71,7 @@ fn wrong() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// The library, if there is one: a command makes none.
+/// Opens the library. None: there isn't one, and a command doesn't make one.
 fn open(library: &Path) -> Result<Option<Connection>, Fault> {
     if !library.exists() && backup::list(library).is_empty() {
         return Ok(None);
@@ -83,7 +83,8 @@ fn of_library(e: rusqlite::Error) -> Fault {
     t!("error.library", error = e).into()
 }
 
-/// The one called `name`: exactly, or but for big letters and how accents are stored.
+/// Finds the kit or pack called `name`. If none has exactly that name, capital and small letters count as the same, and
+/// so do the two ways to store an accent ("å" as one character, or as "a" and a ring).
 fn find<'a>(all: &'a [Collection], name: &str) -> Option<&'a Collection> {
     let plain = |s: &str| glib::normalize(s, glib::NormalizeMode::DefaultCompose).to_lowercase();
     all.iter().find(|c| c.name == name).or_else(|| all.iter().find(|c| plain(&c.name) == plain(name)))
@@ -100,7 +101,7 @@ fn kits(library: &Path) -> Done {
     said(if lines.is_empty() { t!("command.no_kits") } else { lines.join("\n") })
 }
 
-/// Exports a kit or pack, for its own sampler or another.
+/// Exports a kit or pack to a new folder in `target`. `sampler`: which one to export for; None: the kit's own.
 fn export(library: &Path, name: &str, into: &Path, sampler: Option<Sampler>) -> Done {
     export_as(library, name, into, sampler, settings::export_channels())
 }
@@ -126,7 +127,8 @@ fn export_as(
     let place = export::Destination::create(&into, &kit.name, kit.kind, sampler, library)
         .map_err(|e| t!("error.file", name = into.display(), error = e))?;
     let is_project = place.is_project();
-    // Before anything is in it: its sounds are in the library already.
+    // If the new folder is within the library's folders, leave it out before anything is written in it, so that its
+    // sounds don't show twice.
     let leave_out = || {
         let left_out = export::path_in_library(&place.folder, &library::roots(&conn)?);
         left_out.iter().try_for_each(|f| library::leave_out(&conn, f)).map(|()| left_out)
@@ -163,7 +165,7 @@ mod tests {
     fn a_kit_is_exported_without_a_window() {
         let d = TempDir::new("commands");
         let (library, sounds) = (d.path().join("library.db"), d.path().join("Sounds"));
-        // Asking makes no library.
+        // A command makes no library file.
         assert_eq!(kits(&library).unwrap().text, t!("command.no_kits"));
         assert!(!library.exists());
         std::fs::create_dir(&sounds).unwrap();
@@ -189,7 +191,7 @@ mod tests {
         // Into the library: left out of it, so nothing shows twice.
         export("My Kit", &sounds, None).unwrap();
         assert_eq!(library::left_out(&conn).unwrap(), [sounds.join("My Kit")]);
-        // A sound that is gone is told of.
+        // The output says so when a sound's file is gone.
         std::fs::remove_file(sounds.join("Kick.wav")).unwrap();
         let failed = export("My Kit", &out, None).unwrap().failed;
         assert!(failed.len() == 1 && failed[0].contains("Kick"), "{failed:?}");

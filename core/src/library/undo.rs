@@ -1,28 +1,28 @@
-//! Taking back a change of the user's. While one is made, triggers write down for each row what puts
-//! it back; undoing runs that, the last first. What a scan writes isn't the user's, and isn't in it: it has
-//! a connection of its own, and the triggers are only on this one.
+//! Undoes the user's changes. While a change is made, database triggers write down, for each row that changes, the SQL
+//! that puts the row back. To undo the change, that SQL is run, the last first. What a scan writes can't be undone: it
+//! has a connection of its own, and the triggers are only on this one.
 
 use rusqlite::Connection;
 
 use super::begin;
 
-/// What takes a change back.
+/// The SQL statements that undo one change, in the order to run them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Undo(Vec<String>);
 
 impl Undo {
-    /// Nothing was changed.
+    /// Whether there is nothing to undo, because the change changed nothing.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
 
-/// A table that the user changes.
+/// A table that the user's changes go into.
 struct Table {
     name: &'static str,
     /// The columns that say which row it is.
     key: &'static [&'static str],
-    /// The columns of the user's.
+    /// The columns that the user's changes go into, and that are put back.
     columns: &'static [&'static str],
 }
 
@@ -41,16 +41,18 @@ const TABLES: &[Table] = &[
     table("items", &["collection", "position"], &["collection", "position", "sound"]),
 ];
 
+/// Makes a piece of SQL from each column with `sql_of`, and joins them with `separator`.
 fn joined(columns: &[&str], by: &str, f: impl Fn(&str) -> String) -> String {
     columns.iter().map(|c| f(c)).collect::<Vec<_>>().join(by)
 }
 
+/// Sets up the triggers that write down how to undo each change, on this connection only.
 fn watch(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS undo_steps (nr INTEGER PRIMARY KEY, sql TEXT NOT NULL)",
     )?;
     for Table { name: table, key, columns } in TABLES {
-        // (`old`/`new`: the row before and after.)
+        // (In a trigger, SQLite calls the row `old` as it was before the change, and `new` as it is after.)
         let is_row = |row: &str| joined(key, " || ' AND ", |c| format!("{c} = ' || quote({row}.{c})"));
         let set = joined(columns, " || ', ", |c| format!("{c} = ' || quote(old.{c})"));
         let values = joined(columns, " || ', ' || ", |c| format!("quote(old.{c})"));
@@ -64,7 +66,7 @@ fn watch(conn: &Connection) -> rusqlite::Result<()> {
         };
         let update = format!("'UPDATE main.{table} SET {set} || ' WHERE {}", is_row("new"));
         conn.execute_batch(&step(&format!("UPDATE OF {names}"), update))?;
-        // Sounds come and go only by scans.
+        // (Sounds are added and deleted only by scans, so for them there are only updates to undo.)
         if *table != "sounds" {
             conn.execute_batch(&step(
                 "INSERT",
@@ -78,12 +80,12 @@ fn watch(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Makes a change, all of it or nothing, and gives what takes it back.
+/// Makes a change to the library, all of it or nothing. Gives the result of `make_change`, and what undoes the change.
 pub fn change<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<(T, Undo)> {
-    // (Rows that are replaced are told of as deleted only with this on.)
+    // (Without this, no trigger runs for the rows that INSERT OR REPLACE deletes.)
     conn.pragma_update(None, "recursive_triggers", "ON")?;
     watch(conn)?;
     let tx = begin(conn)?;
@@ -97,15 +99,16 @@ pub fn change<T>(
     Ok((out, Undo(steps)))
 }
 
-/// Takes the change back.
+/// Undoes a change.
 pub fn undo(conn: &Connection, undo: &Undo) -> rusqlite::Result<()> {
     let tx = begin(conn)?;
-    // What a row belongs to may come back after it.
+    // (A row may be put back before the row that it refers to, such as a sound in a kit before the kit. So references
+    // are checked only at the end.)
     tx.pragma_update(None, "defer_foreign_keys", "ON")?;
     for sql in &undo.0 {
         tx.execute(sql, [])?;
     }
-    // A sound that a scan has forgotten in the meantime has no marks.
+    // A scan may have deleted sounds from the library since the change. Remove what was put back for those.
     for table in TABLES.iter().filter(|t| t.columns.contains(&"sound")) {
         tx.execute(&format!("DELETE FROM {} WHERE sound NOT IN (SELECT id FROM sounds)", table.name), [])?;
     }

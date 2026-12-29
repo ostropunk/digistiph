@@ -1,6 +1,6 @@
-//! Numbers as the user reads them.
+//! Turns sizes, lengths and dates into text for the user.
 
-/// "1.5 MB".
+/// The size of a file, such as "1.5 MB".
 pub fn file_size(bytes: u64) -> String {
     let mut size = bytes as f64;
     let units = ["B", "kB", "MB", "GB", "TB"];
@@ -13,7 +13,7 @@ pub fn file_size(bytes: u64) -> String {
     format!("{} {}", crate::lang::decimal(format!("{size:.decimals$}")), units[unit])
 }
 
-/// "0.45 s", "12.3 s", "3:05".
+/// The length of a sound, such as "0.45 s", "12.3 s" or "3:05" (minutes and seconds).
 pub fn duration(seconds: f64) -> String {
     let with_unit = |number: String| format!("{} s", crate::lang::decimal(number));
     match seconds {
@@ -26,7 +26,7 @@ pub fn duration(seconds: f64) -> String {
     }
 }
 
-/// The day of a time in seconds, here: "2026-12-25".
+/// The date, in the computer's time zone, of a time in seconds since 1970: "2026-12-25".
 pub fn day(secs: i64) -> String {
     let date = glib::DateTime::from_unix_local(secs).and_then(|time| time.format("%Y-%m-%d"));
     date.map(Into::into).unwrap_or_default()

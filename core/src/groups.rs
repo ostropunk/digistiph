@@ -1,5 +1,5 @@
-//! Which files are the same sound: at other notes (a multisample), or in other formats (16 and 24 bits, mono and
-//! stereo). Found by their names; nothing is kept on the disk.
+//! Finds files that belong together and are shown as one: the notes of one instrument (a multisample), or one sound in
+//! several formats (16 and 24 bits, mono and stereo). They are found by their names, and nothing is saved on disk.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -10,38 +10,40 @@ use std::sync::Arc;
 
 use crate::library::Sound;
 
-/// C3, where a sound plays as it is on a MIDI keyboard.
+/// The MIDI number of the note C3. A sound that is played from this key has its own pitch.
 pub const MIDDLE_C: u8 = 60;
-/// As few notes as make a multisample. Two files could be anything.
+/// How many notes a multisample must have. (With only two files, their names may look like notes by chance.)
 const FEWEST_NOTES: usize = 3;
-/// Copies of a sound in other formats are as long, but for this.
+/// How much the lengths of two files may differ if they are to be the same sound in two formats.
 const SAME_SECS: f64 = 0.05;
 
-/// What tells a group from the others, also after the library has been read anew.
+/// What a group is recognised by. It is made from its files' names, so it is the same after the library is read again.
 pub type Id = Arc<str>;
 
+/// What the sounds of one group have in common.
 #[derive(Debug, PartialEq)]
 struct Kin {
     id: Id,
     name: String,
 }
 
+/// Which group a sound is in, and which note of it the sound is (None: it is one of several formats).
 #[derive(Clone, Debug)]
 struct Member {
     kin: Arc<Kin>,
     note: Option<u8>,
 }
 
-/// The groups there are.
+/// All groups among the library's sounds.
 #[derive(Default)]
 pub struct Groups {
-    /// By the ids of their sounds.
+    /// The group of each sound that is in one, by the sound's id.
     of: HashMap<i64, Member>,
-    /// What the sounds were, as one number.
+    /// The fingerprint of the sounds that the groups were found among.
     from: u64,
 }
 
-/// All that groups depend on.
+/// A number for all that groups depend on. If it is the same, so are the groups. The order of the sounds doesn't count.
 fn fingerprint(sounds: &[Arc<Sound>]) -> u64 {
     let of = |s: &Arc<Sound>| {
         let mut hash = std::hash::DefaultHasher::new();
@@ -51,16 +53,17 @@ fn fingerprint(sounds: &[Arc<Sound>]) -> u64 {
     sounds.iter().fold(0, |sum, s| sum.wrapping_add(of(s)))
 }
 
-/// A group as it shows: those of its sounds that the filter lets through.
+/// A group as the window shows it, with only those of its sounds that the filter lets through.
 #[derive(Clone, Debug)]
 pub struct Group {
     pub id: Id,
     pub name: String,
     /// The one that stands for all: the note nearest middle C, in the best format.
     pub sound: Arc<Sound>,
-    /// All, from the lowest note up, each note's best format first.
+    /// All its sounds that show, from the lowest note up. Of each note the best format comes first.
     pub sounds: Vec<Arc<Sound>>,
-    /// The best of each note, from the lowest up; none if it is one sound in several formats.
+    /// The best format of each note, with the MIDI number of the note, from the lowest up. Empty if the group is one
+    /// sound in several formats.
     pub notes: Vec<(u8, Arc<Sound>)>,
 }
 
@@ -93,13 +96,13 @@ fn quality(s: &Sound) -> (Option<u32>, Option<u32>) {
     (s.bits, s.channels)
 }
 
-/// The lowest note first, and of each the best format.
+/// What the sounds of a group are sorted by: the lowest note first, and for each note the best format first.
 fn order(note: Option<u8>, s: &Sound) -> impl Ord + use<> {
     (note, Reverse(quality(s)))
 }
 
 impl Group {
-    /// None: too few of its sounds show to make a group.
+    /// Makes the group of those of its sounds that show. None: fewer than two do, so there is nothing to group.
     fn new(kin: &Kin, mut of: Vec<(Option<u8>, Arc<Sound>)>) -> Option<Group> {
         if of.len() < 2 {
             return None;
@@ -112,7 +115,7 @@ impl Group {
             }
         }
         let sound = nearest(&notes, MIDDLE_C).map_or_else(|| of[0].1.clone(), |(_, s)| s.clone());
-        // (Copies of a single note: what shows is that note, not the instrument.)
+        // (If only one note shows, in several formats, the group is named after that note and not the instrument.)
         let is_one_note = notes.len() == 1;
         if is_one_note {
             notes.clear();
@@ -126,29 +129,31 @@ impl Group {
         })
     }
 
-    /// The sound to play for a MIDI key, and the note that it is.
+    /// The sound to play when a MIDI key is pressed: the one whose note is nearest the key's, with that note.
     pub fn nearest(&self, note: u8) -> Option<&(u8, Arc<Sound>)> {
         nearest(&self.notes, note)
     }
 }
 
-/// (Of two as near, the higher: it is slowed down, which keeps more of the sound than speeding up does.)
+/// The note that is nearest `note`. If two are as near, it is the higher one: that is played slower to get the right
+/// pitch, which keeps more of the sound than playing the lower one faster.
 fn nearest(notes: &[(u8, Arc<Sound>)], note: u8) -> Option<&(u8, Arc<Sound>)> {
     notes.iter().rev().min_by_key(|(n, _)| n.abs_diff(note))
 }
 
-/// A note in a file's name, and what is around it: "54 Bass C#2_01" has 54, "Bass" and 01.
+/// A file's name that has a note in it, in its parts: "54 Bass C#2_01" is the number 54, "Bass", the note C#2 and 01.
 struct Noted<'a> {
     note: u8,
-    /// The number that a name may begin with, or have before the note: the note's, its lowest key's, or a running
-    /// one.
+    /// The number that the name begins with, or that is just before the note, if there is one. It may be the MIDI
+    /// number of the note or of the lowest key that plays it, or only count the files.
     first: Option<u32>,
+    /// What is before the note without `leading_number`, and after it without `suffix`.
     before: &'a str,
     after: &'a str,
     /// All before the note and all after it, with the numbers.
     all_before: &'a str,
     all_after: &'a str,
-    /// The running number that it may end with, or a code: "Bass-C3-X7QK".
+    /// The number that the name ends with, or a code as in "Bass-C3-X7QK"; "" if there is neither.
     last: &'a str,
 }
 
@@ -156,7 +161,8 @@ fn is_gap(c: char) -> bool {
     matches!(c, ' ' | '_' | '-' | '.')
 }
 
-/// The note at the beginning of `s`, as "C3", "F#-1" or "Bb2", and how long it is. C3 is middle C, as most name it.
+/// Reads a note such as "C3", "F#-1" or "Bb2" at the beginning of `text`. Gives its MIDI number and how many characters
+/// it takes. C3 is taken to be middle C (60), as in most sample packs.
 fn note_at(s: &[u8]) -> Option<(u8, usize)> {
     let step = match s.first()?.to_ascii_uppercase() {
         b'C' => 0,
@@ -184,7 +190,7 @@ fn note_at(s: &[u8]) -> Option<(u8, usize)> {
     Some((u8::try_from(note).ok().filter(|n| *n < 128)?, at + 1))
 }
 
-/// "Bass 05 " is 5 and "Bass".
+/// Takes a number off the end of a name: "Bass 05 " gives 5 and "Bass ". Without a number, gives the name as it is.
 fn number_at_end(name: &str) -> (Option<u32>, &str) {
     let trimmed = name.trim_end_matches(is_gap);
     let rest = trimmed.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -192,12 +198,12 @@ fn number_at_end(name: &str) -> (Option<u32>, &str) {
     (number, if number.is_some() { rest } else { name })
 }
 
-/// A code that a sampling program ends its names with.
+/// Whether this is a code such as "X7QK", which some sampling programs put last in the names of their files.
 fn is_code(s: &str) -> bool {
     s.len() == 4 && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-/// The last note in a name.
+/// Finds the last note in a name, and splits the name around it. None: there is no note in it.
 fn noted(name: &str) -> Option<Noted<'_>> {
     let bytes = name.as_bytes();
     let (at, note, length) = (0..bytes.len()).rev().find_map(|i| {
@@ -214,14 +220,15 @@ fn noted(name: &str) -> Option<Noted<'_>> {
         _ => after.trim_end_matches(|c: char| c.is_ascii_digit()),
     };
     let last = &after[trimmed.len()..];
-    // (" 120" is a number of its own, "V2" isn't.)
+    // (The number counts only if it stands by itself, as in "C3 120", and not as in "C3 V2".)
     let is_apart = trimmed.is_empty() || trimmed.ends_with(is_gap);
     let (after, last) = if is_apart { (trimmed, last) } else { (after, "") };
     Some(Noted { note, first, before, after, all_before, all_after, last })
 }
 
-/// Whether these are the pads of a drum machine: letters from A on, but not all seven, and for each the numbers
-/// from 1 on. Or one letter only, unless it is C.
+/// Whether what look like notes are the names of pads on a drum machine: A1, A2, B1 and so on. They are if the letters
+/// go from A on without a gap, but aren't all seven, and the numbers of each letter go from 1 on. They also are if
+/// there is only one letter, other than C.
 fn is_bank(all: &[(u8, Option<u32>)]) -> bool {
     const LETTERS: [u8; 7] = [9, 11, 0, 2, 4, 5, 7];
     let numbers = |step: u8| -> Vec<u8> {
@@ -235,13 +242,14 @@ fn is_bank(all: &[(u8, Option<u32>)]) -> bool {
     is_one_letter || count == all.len() && letters.len() < 7 && letters.iter().all(is_from_1)
 }
 
-/// Whether these are chords: "C7", "D7", "G7", or the same with 6.
+/// Whether what look like notes are the names of chords: all end with 7, as "C7" and "G7", or all with 6.
 fn is_chords(all: &[(u8, Option<u32>)]) -> bool {
     all.iter().all(|(n, _)| n / 12 == 7 + 2) || all.iter().all(|(n, _)| n / 12 == 6 + 2)
 }
 
-/// Whether these, by their notes, are one instrument: each note once, but for `twice` at most, and not the pads of a bank (A1, A2, …, B1),
-/// which are other sounds.
+/// Whether these files are the notes of one instrument. Each note may be there once, but up to `max_repeats` files may
+/// repeat a note. Names of pads or chords don't count as notes. The numbers in `files` are the files' indexes among the
+/// sounds.
 fn is_instrument(of: &[&(usize, Noted)], twice: usize) -> bool {
     let mut all: Vec<(u8, Option<u32>)> = of.iter().map(|(_, n)| (n.note, n.first)).collect();
     all.sort_unstable();
@@ -252,16 +260,19 @@ fn is_instrument(of: &[&(usize, Noted)], twice: usize) -> bool {
     if is_bank(&all) || is_chords(&all) {
         return false;
     }
-    // The numbers that names begin with are all one, or keys, which go up with the notes. Others are names of
-    // machines, say: "808 Bass", "909 Bass".
+    // The leading numbers must all be the same, or be MIDI notes that go up with the notes. If not, they are something
+    // else, such as the names of machines: "808 Bass C1", "909 Bass C2".
     let is_key = |first: Option<u32>| first.is_some_and(|f| f < 128);
     all.windows(2).all(|w| w[0].1 == w[1].1)
         || all.windows(2).all(|w| (w[0].1 < w[1].1 || w[0] == w[1]) && is_key(w[0].1) && is_key(w[1].1))
 }
 
+/// Files whose names are the same but for the note and the numbers, each with its index among the sounds.
 type Alike<'a, 'b> = Vec<&'b (usize, Noted<'a>)>;
 
-/// The instruments among these, and what tells them apart: the number at the end, or else that at the beginning.
+/// Splits files with similar names into multisamples. If they aren't one as they are, they are split by the number at
+/// the end of the name, or else by the one at the beginning, or by both. Gives each multisample with the number that
+/// tells it from the others. Files that fit nowhere are left out.
 fn instruments<'a, 'b>(of: Alike<'a, 'b>) -> Vec<(String, Alike<'a, 'b>)> {
     if is_instrument(&of, 0) {
         return vec![(String::new(), of)];
@@ -281,13 +292,15 @@ fn instruments<'a, 'b>(of: Alike<'a, 'b>) -> Vec<(String, Alike<'a, 'b>)> {
             return parts.into_iter().collect();
         }
     }
-    // One with a few notes that were recorded twice, or all, told apart by nothing but a code.
+    // It may still be one instrument where up to a fifth of the files repeat a note. If all names end with a code, any
+    // number of notes may be repeated.
     let twice = if of.iter().all(|(_, n)| is_code(n.last)) { of.len() } else { of.len() / 5 };
     if is_instrument(&of, twice) { vec![(String::new(), of)] } else { vec![] }
 }
 
-/// A path without its ending and what it says of the format: "Kit 16bit mono/Kick.wav" and
-/// "Kit - 24 Bit Stereo/Kick.aif" are both "kit/kick".
+/// The path in small letters, without the file's ending and what the names say about the format. Files with the same
+/// result may be one sound in several formats: "Kit 16bit mono/Kick.wav" and "Kit - 24 Bit Stereo/Kick.aif" are both
+/// "kit/kick".
 fn plain(path: &Path) -> String {
     let path = path.with_extension("").to_string_lossy().to_lowercase();
     if !path.contains("bit") {
@@ -296,6 +309,7 @@ fn plain(path: &Path) -> String {
     path.split('/').map(plain_name).collect::<Vec<_>>().join("/")
 }
 
+/// The same for one name in the path, which is in small letters already.
 fn plain_name(name: &str) -> String {
     let found = name.match_indices("bit").find_map(|(at, _)| Some((at, bits_before(name, at)?)));
     let Some((at, start)) = found else { return name.to_owned() };
@@ -318,7 +332,7 @@ fn plain_name(name: &str) -> String {
     }
 }
 
-/// Where the number of bits begins, if there is one before "bit" at `at`.
+/// `bit_start` is where "bit" is in the name. Gives where the number before it begins, if that is 16, 24 or 32.
 fn bits_before(name: &str, at: usize) -> Option<usize> {
     let after = name.as_bytes().get(at + 3).filter(|c| **c != b's');
     let number = name[..at].trim_end_matches(is_gap);
@@ -329,14 +343,14 @@ fn bits_before(name: &str, at: usize) -> Option<usize> {
 }
 
 impl Groups {
-    /// The groups among `sounds`: those of `before`, if the files are the same.
+    /// The groups among `sounds`. If the files are the same as when `previous_groups` were found, gives those again.
     pub fn find_again(before: &Arc<Groups>, sounds: &[Arc<Sound>]) -> Arc<Groups> {
         if before.from == fingerprint(sounds) { before.clone() } else { Arc::new(Groups::find(sounds)) }
     }
 
     pub fn find(sounds: &[Arc<Sound>]) -> Groups {
         let mut all = Groups { from: fingerprint(sounds), ..Default::default() };
-        // The same sound in several formats: the best stands for the others.
+        // First, one sound in several formats. Only the best format takes part in the search for notes below.
         let mut copies: HashMap<String, Vec<usize>> = HashMap::with_capacity(sounds.len());
         for (i, s) in sounds.iter().enumerate() {
             copies.entry(plain(&s.path)).or_default().push(i);
@@ -384,7 +398,8 @@ impl Groups {
         all
     }
 
-    /// `sounds` in their order, but each group in one place: where its first sound would be.
+    /// The rows to show for `sounds`, in the same order. The sounds of a group become one row, where the first of them
+    /// would be.
     pub fn rows(&self, sounds: Vec<Arc<Sound>>) -> Vec<Row> {
         let mut found: HashMap<*const Kin, Vec<(Option<u8>, Arc<Sound>)>> = HashMap::new();
         for s in &sounds {
@@ -394,14 +409,14 @@ impl Groups {
         }
         let row = |s: Arc<Sound>| {
             let Some(m) = self.of.get(&s.id) else { return Some(Row::One(s)) };
-            // (None: it has its place already.)
+            // (None: the group has its row already.)
             let of = found.remove(&Arc::as_ptr(&m.kin))?;
             Some(Group::new(&m.kin, of).map_or(Row::One(s), Row::Group))
         };
         sounds.into_iter().filter_map(row).collect()
     }
 
-    /// The sounds of a group, those in `sounds`, from the lowest note up.
+    /// Those of `sounds` that are in the group, from the lowest note up.
     pub fn open(&self, id: &Id, sounds: &[Arc<Sound>]) -> Vec<Arc<Sound>> {
         let is_in = |s: &&Arc<Sound>| self.of.get(&s.id).is_some_and(|m| m.kin.id == *id);
         let mut of: Vec<Arc<Sound>> = sounds.iter().filter(is_in).cloned().collect();
@@ -409,13 +424,14 @@ impl Groups {
         of
     }
 
-    /// The group's name, if it is there.
+    /// The group's name. None: there is no such group any more.
     pub fn name(&self, id: &Id) -> Option<&str> {
         self.of.values().find(|m| m.kin.id == *id).map(|m| m.kin.name.as_str())
     }
 }
 
-/// What the names have in common: without the note, and without the numbers that differ.
+/// The name of a multisample: what its files' names have in common, without the note and the numbers that differ. If
+/// nothing is left, the folder's name.
 fn instrument_name(folder: &Path, of: &Alike) -> String {
     let n = &of[0].1;
     let is_all = |is: &dyn Fn(&Noted) -> bool| of.iter().all(|(_, other)| is(other));
@@ -443,7 +459,7 @@ mod tests {
         paths.iter().enumerate().map(|(i, p)| sound(i as i64, &format!("/s/{p}.wav"), 24, 2)).collect()
     }
 
-    /// The names of the rows, a group's with how many notes it has.
+    /// The names of the rows. A group's has the number of its notes after it: "Bass: 3".
     fn rows(sounds: &[Arc<Sound>]) -> Vec<String> {
         let rows = Groups::find(sounds).rows(sounds.to_vec());
         let show = |r: &Row| match r {
@@ -473,7 +489,7 @@ mod tests {
         assert_eq!(rows(&all(&["Bass C1", "Bass C2", "Bass C3", "Kick"])), ["Bass: 3", "Kick"]);
         // Two are too few, and other folders are other sounds.
         assert_eq!(rows(&all(&["Bass C1", "Bass C2", "x/Bass C3"])).len(), 3);
-        // A running number, or the note's own.
+        // The number in the name may count the files, or be the note's own.
         assert_eq!(rows(&all(&["36_Bass_C1", "39_Bass_D#1", "42_Bass_F#1"])), ["Bass: 3"]);
         assert_eq!(rows(&all(&["Bass C1_0001", "Bass E1_0002", "Bass G1_0003"])), ["Bass: 3"]);
         assert_eq!(rows(&all(&["12 Bass C1", "37 Bass C#1", "38 Bass D1"])), ["Bass: 3"]);

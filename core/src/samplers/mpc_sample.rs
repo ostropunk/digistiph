@@ -1,9 +1,10 @@
 //! The Akai MPC Sample. A kit is a project on it: a file `Name.xpj`, and beside it a folder `Name_[ProjectData]` with
 //! its sounds.
 //!
-//! The file is packed with gzip: five lines of text, then JSON with everything there is in a project. What all of it
-//! means isn't known, and it may change with the MPC Sample's own software. So Digistiph makes none from nothing: it
-//! takes an empty project that the user has saved on theirs, and puts sounds on the pads.
+//! The file is packed with gzip. It has five lines of text, and then JSON with everything in the project. It isn't
+//! known what all of it means, and it may change with a new version of the MPC Sample's software. So Digistiph
+//! doesn't make this file from nothing: it takes an empty project that the user has saved on their own MPC Sample,
+//! and puts sounds on its pads.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use crate::library::Kind;
 
 pub struct MpcSample;
 
-/// The folder on its card that has everything of its own.
+/// The folder on the memory card where the MPC Sample keeps all its files.
 const CARD_FOLDER: &str = "MPC-Sample";
 
 impl Device for MpcSample {
@@ -29,12 +30,12 @@ impl Device for MpcSample {
         t!("mpc_sample.name")
     }
 
-    /// It works with 44.1 kHz inside, and takes 24 bits (its guide, 1.0).
+    /// It uses 44.1 kHz itself, and takes files with 24 bits, according to its user guide, version 1.0.
     fn wav_format(&self) -> WavFormat {
         WavFormat { rate: 44100, bits: 24 }
     }
 
-    /// Only what is sure to show there: "å" becomes "a", and other characters "-".
+    /// Keeps only characters that are sure to show on it: "å" becomes "a", and other unusual characters become "-".
     fn safe_name(&self, name: &str) -> String {
         let is_accent_mark = |character: &char| ('\u{300}'..='\u{36f}').contains(character);
         let decomposed = glib::normalize(name, glib::NormalizeMode::Default);
@@ -54,7 +55,8 @@ impl Device for MpcSample {
         folder.join(CARD_FOLDER).is_dir()
     }
 
-    /// On a card where the MPC Sample looks for it.
+    /// On the memory card, the folder where the MPC Sample looks for projects or sounds. Elsewhere, the chosen
+    /// folder.
     fn export_folder(&self, chosen_folder: &Path, is_project: bool) -> PathBuf {
         let subfolder = if is_project { "Projects" } else { "Samples" };
         if self.is_card(chosen_folder) {
@@ -81,9 +83,9 @@ impl Device for MpcSample {
     }
 }
 
-/// The lines before the JSON.
+/// How many lines of text come before the JSON.
 const HEADER_LINES: usize = 5;
-/// The pads of a bank: a kit's slots.
+/// How many pads there are in a bank: as many as a kit has slots.
 const PADS_PER_BANK: usize = 16;
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -93,11 +95,11 @@ enum Error {
     NotEmpty,
 }
 
-/// An empty project.
+/// The user's empty project, unpacked: the lines of text, and the JSON.
 struct EmptyProject {
     header: String,
     json: Value,
-    /// Which of its tracks has the pads.
+    /// The index, in the project's list of tracks, of the track that has the pads.
     track_index: usize,
 }
 
@@ -153,11 +155,12 @@ impl ProjectBuilder for EmptyProject {
         format!("{name}_[ProjectData]")
     }
 
-    /// Slot 1 goes on pad 1 of the first bank.
+    /// The sound with number 1 goes on pad 1 of the first bank, and so on.
     fn build(self: Box<Self>, sounds: &[WrittenSound]) -> std::io::Result<Vec<u8>> {
         let EmptyProject { header, json: mut project_json, track_index } = *self;
         let data = &mut project_json["data"];
-        // (The project's own; the numbers with a point have to keep it.)
+        // (The empty project's own tempo and key. The MPC Sample tells 120.0 from 120, so the decimal point has to
+        // stay.)
         let (tempo, key) = (data["masterTempo"].clone(), data["key"].clone());
         let tempo = if tempo.is_number() { tempo } else { json!(120.0) };
         let key = if key.is_string() { key } else { json!("C Major") };
@@ -189,7 +192,8 @@ impl ProjectBuilder for EmptyProject {
     }
 }
 
-/// Puts a sound on a pad's first layer, all of it: one that ends at 0 is silent.
+/// Puts a sound on a layer of a pad, from its first frame to its last. The end has to be set: the empty project has 0
+/// there, and then nothing would be heard.
 fn put_on_layer(layer: &mut Map<String, Value>, sound: &WrittenSound) {
     layer.insert("sampleName".into(), json!(fsx::stem_of(Path::new(&sound.file_name))));
     layer.insert("sampleFile".into(), json!(sound.file_name));
@@ -206,7 +210,8 @@ pub mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    /// The bytes of a small project of our own making, with what Digistiph needs, and something it doesn't know.
+    /// The bytes of a small project file for the tests. It has what Digistiph needs, and some things that Digistiph
+    /// doesn't know ("zebra", "apple"), which have to stay. `change_json` can change the JSON first.
     pub fn project_bytes(change_json: impl FnOnce(&mut Value)) -> Vec<u8> {
         let layer = json!({
             "volume": 1.0, "sampleStart": 0, "sampleEnd": 0, "sampleName": "", "sampleFile": "",
@@ -262,7 +267,7 @@ pub mod tests {
             (&json!(4410), &json!(4410))
         );
         assert_eq!(pads[15]["layersv"][0]["sampleFile"], "16 Hat.wav");
-        // All else is as it was.
+        // Everything else is as it was.
         let pads_before = &before["data"]["tracks"][1]["program"]["drum"]["instruments"];
         assert_eq!(pads[0]["layersv"][1], pads_before[0]["layersv"][1]);
         assert!((1..15).chain(16..128).all(|i| pads[i] == pads_before[i]));
@@ -270,7 +275,8 @@ pub mod tests {
         assert_eq!((samples.len(), &samples[1]["path"]), (2, &json!("16 Hat.wav")));
         assert_eq!(after["data"]["tracks"][1]["samples"], after["data"]["samples"]);
         assert_eq!(after["data"]["tracks"][0], before["data"]["tracks"][0]);
-        // Its own tempo and key. A number with a point keeps it, large ones stay, and so does the order.
+        // The sounds get the project's own tempo and key. 1.0 doesn't become 1, large numbers aren't rounded, and all
+        // is in the same order.
         assert_eq!(
             samples[0]["metadata"].to_string(),
             r#"{"tempo":128.0,"rootNote":60,"tune":0.0,"key":"D Minor"}"#
@@ -319,13 +325,13 @@ pub mod tests {
         assert_eq!(MpcSample.export_folder(temp_dir.path(), true), card_folder.join("Projects"));
         assert_eq!(MpcSample.export_folder(temp_dir.path(), false), card_folder.join("Samples"));
         assert_eq!(MpcSample.export_folder(&card_folder, true), card_folder.join("Projects"));
-        // Also when the ring is stored by itself, as macOS does.
+        // "å" becomes "a" also when its ring is a character of its own, as in file names from macOS.
         assert_eq!(MpcSample.safe_name("Trumma p\u{e5} 1 \u{3a9}"), "Trumma pa 1 -");
         assert_eq!(MpcSample.safe_name("Trumma pa\u{30a}"), "Trumma pa");
     }
 
-    /// `DIGISTIPH_XPJ=… cargo test a_real_project -- --ignored --nocapture`: whether an empty project from an MPC
-    /// Sample will do, and nothing in it is lost.
+    /// Checks that a real empty project from an MPC Sample can be used, and that nothing in it is lost. Run it with
+    /// `DIGISTIPH_XPJ=file.xpj cargo test a_real_project -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs a project from an MPC Sample"]
     fn a_real_project() {

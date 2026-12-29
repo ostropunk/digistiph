@@ -27,7 +27,7 @@ impl Setup {
         self.d.path().join("Packs")
     }
 
-    /// A sound file; another `hz`, other contents.
+    /// Writes a sound file with a tone. Files with different `tone_hz` have different contents.
     fn put(&self, name: &str, hz: f64) -> PathBuf {
         let path = self.root().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -41,7 +41,7 @@ impl Setup {
         r
     }
 
-    /// Every file counts as changed since the last scan.
+    /// Makes the next scan think that every file has changed.
     fn touch_all(&self) {
         self.conn.execute("UPDATE sounds SET mtime = mtime - 9", []).unwrap();
     }
@@ -160,7 +160,7 @@ fn folders_left_out_taken_away_or_unplugged() {
     add_root(&s.conn, &s.root()).unwrap();
     s.scan();
     assert!(s.get("Kick").is_favourite && s.names().len() == 2);
-    // Its disk isn't there: nothing is gone.
+    // If the folder is missing, or there but empty, its disk isn't plugged in: no sound counts as gone.
     let away = s.d.path().join("Away");
     std::fs::rename(s.root(), &away).unwrap();
     assert_eq!(s.scan(), ScanReport::default());
@@ -269,7 +269,7 @@ fn machines_by_the_users_words() {
     s.touch_all();
     s.scan();
     assert!(!has("Kick") && has("kick_1909"));
-    // Another has the name.
+    // Another machine has the name.
     assert_eq!(save_machine(&s.conn, None, "tr-909", &[], &[], &[]).unwrap(), None);
     assert_eq!(save_machine(&s.conn, Some(id), "909", &[], &[], &[]).unwrap(), Some(id));
     s.scan();
@@ -312,7 +312,7 @@ fn kits_have_16_slots_and_packs_an_order() {
     swap_items(c, kit, 2, 17).unwrap();
     assert_eq!(slots(c, kit)[1], (2, ids[0]));
 
-    // What it is for, and back.
+    // Which sampler the kit is for can be changed, and the change undone.
     let mpc = Sampler::from_saved_name("mpc-sample").unwrap();
     let sampler = || collections(c).unwrap().iter().find(|k| k.id == kit).unwrap().sampler;
     assert_eq!(sampler(), Sampler::default());
@@ -395,13 +395,13 @@ fn zips_in_the_folders() {
     std::fs::remove_file(at("text.zip")).unwrap();
     assert_eq!(s.scan().zips, 2);
     assert_eq!(names(), ["half"]);
-    // Nobody can unpack what isn't there.
+    // Zip files on a disk that isn't plugged in aren't offered.
     std::fs::rename(s.root(), s.d.path().join("unplugged")).unwrap();
     s.scan();
     assert!(names().is_empty());
 }
 
-/// Everything in the tables that the user changes.
+/// Every row, as text, of the tables that the user's changes go into.
 fn dump(conn: &Connection) -> Vec<String> {
     let tables = "sounds tags sound_tags machines machine_words sound_machines collections items";
     let mut out = vec![];
@@ -481,7 +481,7 @@ fn every_change_can_be_taken_back() {
 #[test]
 #[ignore = "takes a while"]
 fn speed() {
-    // (Some hundred packs.)
+    // (180 packs of 1,000 sounds.)
     const COUNT: usize = 180_000;
     let s = Setup::new("lib-speed");
     let bytes = to_wav_16(&tone(48000, 1, 0.3, 50.0));

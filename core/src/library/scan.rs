@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use super::{KEEP_MISSING_SECS, Sound, begin, mtime_of, now, text};
 use crate::{audio, classify, threads, zips};
 
-/// So many new sounds are written at a time: the others that write needn't wait long.
+/// How many new sounds are written in one transaction. Few enough that other connections needn't wait long to write.
 const BATCH: usize = 1000;
 
 fn paths(conn: &Connection, table: &str) -> rusqlite::Result<Vec<PathBuf>> {
@@ -28,12 +28,12 @@ pub fn roots(conn: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
     paths(conn, "roots")
 }
 
-/// The folders in those that the user left out.
+/// The folders within the library's folders that the user has left out of it.
 pub fn left_out(conn: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
     paths(conn, "left_out")
 }
 
-/// Adds a folder. One that was left out is no longer.
+/// Adds a folder to the library. If it had been left out, it no longer is.
 pub fn add_root(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     let Some(path) = text(path) else { return Ok(()) };
     let tx = begin(conn)?;
@@ -42,28 +42,32 @@ pub fn add_root(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Takes a folder out of the library. What the user said of its sounds is kept.
+/// Takes a folder out of the library. What the user has said about its sounds is kept, and is there again if the
+/// folder is added again.
 pub fn remove_root(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM roots WHERE path = ?1", params![text(path)])?;
     Ok(())
 }
 
+/// Leaves out a folder that is within one of the library's folders.
 pub fn leave_out(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     conn.execute("INSERT OR IGNORE INTO left_out (path) VALUES (?1)", params![text(path)])?;
     Ok(())
 }
 
+/// Takes back a folder that was left out.
 pub fn take_back_in(conn: &Connection, path: &Path) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM left_out WHERE path = ?1", params![text(path)])?;
     Ok(())
 }
 
-/// Whether a library folder isn't there now, or is empty as where a disk was plugged in. What was in it
-/// isn't gone then.
+/// Whether a library folder is missing or empty. Its disk is probably not plugged in then (the folder where a disk
+/// was may be left, but empty), so its sounds don't count as gone.
 pub fn is_away(root: &Path) -> bool {
     std::fs::read_dir(root).map_or(true, |mut d| d.next().is_none())
 }
 
+/// How many sounds a scan found to be new, changed, and so on.
 #[derive(Debug, Default, PartialEq)]
 pub struct ScanReport {
     pub added: usize,
@@ -71,9 +75,9 @@ pub struct ScanReport {
     pub moved: usize,
     pub gone: usize,
     pub back: usize,
-    /// Guessed at again.
+    /// Sounds whose guessed instrument, genre, type or machines became others, without a change in the file.
     pub guessed: usize,
-    /// Zip files that came, changed or went.
+    /// Zip files that were added, changed or removed.
     pub zips: usize,
 }
 
@@ -90,14 +94,15 @@ pub(super) struct Found {
     added: i64,
 }
 
-/// The files that a scan is about, by their paths.
+/// The sounds and zip files that a scan has found in the folders, by their paths.
 #[derive(Default)]
 pub(super) struct Files {
     sounds: HashMap<String, Found>,
     pub(super) zips: HashMap<String, Found>,
 }
 
-/// The sounds and zip files in `dir` and below it. Hidden folders and links to folders aren't gone into.
+/// Adds the sounds and zip files in `root` and the folders below it to `found_files`. Skips hidden folders, links to
+/// folders, and the folders in `left_out`. A hidden folder that an unfinished unpacking left long ago is removed.
 pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -133,7 +138,8 @@ pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
     }
 }
 
-/// What a sound is known by when it has been moved or renamed: its size and first bytes.
+/// What a file is recognised by when it has been moved or renamed: its size, and a checksum of its first 16 KB. None:
+/// it can't be read.
 fn fingerprint(path: &Path, size: i64) -> Option<String> {
     let bytes = crate::fsx::first_bytes::<16384>(path)?;
     let hash = Md5::digest(&bytes);
@@ -152,22 +158,23 @@ fn stem(path: &Path) -> &str {
     path.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
 }
 
-/// What a folder's name says.
+/// What the name of a folder says about the sounds in it.
 struct Folder {
     said: classify::Said,
-    /// The machines it names.
+    /// The ids of the machines whose spelling is in the folder's name.
     machines: Vec<i64>,
 }
 
-/// What the names in a library are guessed with.
+/// Guesses what sounds are from their names, with the genres and machines that are in this library.
 struct Guesser {
     roots: Vec<PathBuf>,
     own_genres: Vec<String>,
     genres: classify::Genres,
-    /// The machines, each as often as it has spellings, and these.
+    /// The spellings by which machines are found, each with the id of its machine.
     machines: Vec<(i64, String)>,
+    /// The same spellings in the same order, ready to be looked for.
     spellings: Vec<classify::Spelling>,
-    /// The folders' names that have been read: many sounds share them.
+    /// What the names of folders say, kept because many sounds are in the same folders.
     folders: RefCell<HashMap<String, Rc<Folder>>>,
 }
 
@@ -213,7 +220,8 @@ impl Guesser {
     }
 }
 
-/// Writes the machines found by a sound's name; what the user said stays.
+/// Writes down which machines a sound was found to be from, in place of those found before. What the user has said
+/// about its machines stays.
 fn write_machines(conn: &Connection, sound: i64, machines: &HashSet<i64>) -> rusqlite::Result<()> {
     conn.prepare_cached("DELETE FROM sound_machines WHERE sound = ?1 AND state = 'found'")?
         .execute([sound])?;
@@ -224,19 +232,22 @@ fn write_machines(conn: &Connection, sound: i64, machines: &HashSet<i64>) -> rus
     Ok(())
 }
 
-/// Sounds of a machine that are in one place, for the user to say yes or no to.
+/// Sounds in one folder that seem to be from a machine. The user says whether they are.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MachinePlace {
-    /// The highest folder that has the machine's name, or else the sounds' own folder.
+    /// The name of the topmost folder that has the machine's name in it. If no folder has, and only the files do: the
+    /// folder that the sounds are in.
     pub name: String,
     pub sounds: Vec<i64>,
-    /// Those of them that the user said no to one by one: they stay out, whatever is said of the place.
+    /// Sounds here that the user has already said aren't from the machine. They stay so even if the user says yes to
+    /// the folder.
     pub out: Vec<i64>,
+    /// Whether the sounds are taken to be from the machine: false if the user has said no to all of them.
     pub is_on: bool,
 }
 
-/// Where there are sounds of a machine that goes by any of `words`, by the names of files and folders. `not`:
-/// those that the user said aren't from it.
+/// Finds the sounds that have any of these spellings of a machine in the name of their file or folders, and groups
+/// them by folder. `excluded_ids`: the sounds that the user has said aren't from the machine.
 pub fn places_of_machine(
     sounds: &[Arc<Sound>],
     roots: &[PathBuf],
@@ -256,7 +267,7 @@ pub fn places_of_machine(
     }
     let place = |(name, all): (&str, Vec<i64>)| {
         let (out, sounds): (Vec<i64>, Vec<i64>) = all.into_iter().partition(|id| not.contains(id));
-        // (If it is all of them, it is the place that was said no to.)
+        // (If the user has said no to every sound here, it was the whole folder that was refused.)
         let is_on = !sounds.is_empty();
         let (out, sounds) = if is_on { (out, sounds) } else { (sounds, out) };
         MachinePlace { name: name.to_owned(), sounds, out, is_on }
@@ -278,11 +289,11 @@ struct Read {
     info: audio::SoundInfo,
 }
 
-/// Reads the headers of the files, on several threads.
+/// Reads the length and format of the files, and their fingerprints, on several threads.
 fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> {
     let read = |_, (key, found): &(String, Found)| {
         let path = Path::new(key);
-        // Gone again, or not ours to read: another time.
+        // (No fingerprint: the file is gone again, or can't be read. The next scan tries again.)
         let fingerprint = fingerprint(path, found.size);
         let read = fingerprint.map(|fingerprint| {
             let info = audio::read_info(path).unwrap_or_default();
@@ -294,8 +305,9 @@ fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> 
     threads::process_in_parallel(&files, 8, || false, read).into_iter().flatten().flatten().collect()
 }
 
-/// Brings the library in line with its folders. `progress` is told how many of how many new files have
-/// been read. Only what changed is read.
+/// Brings the library in line with what is in its folders. Reads only files that are new or have changed.
+/// `on_progress` is called now and then with how many of them have been read, and how many there are. `report` is
+/// filled in along the way, so that it is right even if the scan fails.
 pub fn scan(
     conn: &Connection,
     progress: &(dyn Fn(usize, usize) + Sync),
@@ -318,7 +330,7 @@ pub fn scan(
         })?
         .collect::<Result<_, _>>()?;
 
-    // As they were, or only back.
+    // Take away the files that haven't changed since the last scan, and note those that had been missing.
     let mut back = vec![];
     found.retain(|path, f| {
         let Some(k) = known.get(path).filter(|k| (k.size, k.mtime) == (f.size, f.mtime)) else {
@@ -373,7 +385,7 @@ pub fn scan(
     forget_old(conn)
 }
 
-/// Keeps the list of zip files up to date. Only one that is new or changed is looked into.
+/// Updates the library's list of zip files. Looks only into those that are new or have changed.
 pub(super) fn look_at_zips(
     conn: &Connection,
     found: HashMap<String, Found>,
@@ -398,7 +410,8 @@ pub(super) fn look_at_zips(
     let back = found.iter().filter(|(p, f)| is_known(p, f).is_some_and(|k| k.is_missing));
     let back: Vec<&String> = back.map(|(p, _)| p).collect();
     let new: Vec<(&String, &Found)> = found.iter().filter(|(p, f)| is_known(p, f).is_none()).collect();
-    // What the user said about one that is now somewhere else.
+    // What the user has said about zip files that are no longer where they were, by size and date: a new zip file
+    // with the same size and date is one of them, moved.
     let moved: HashMap<(i64, i64), &str> = known
         .iter()
         .filter(|(p, k)| k.is_missing || !found.contains_key(*p))
@@ -406,7 +419,7 @@ pub(super) fn look_at_zips(
         .collect();
     let look = |_, (path, _): &(&String, &Found)| match zips::read_contents(Path::new(path)) {
         Err(zips::Error::NoSounds) => Some(zips::PackContents::default()),
-        // It may still be on its way here, or be readable another time: looked at again by the next scan.
+        // The file may still be being copied, or may be readable later, so the next scan looks at it again.
         other => other.ok(),
     };
     let contents = threads::process_in_parallel(&new, 8, || false, look);
@@ -465,7 +478,8 @@ impl Zip {
     }
 }
 
-/// The zip files with sounds that are there, and neither unpacked nor unwanted.
+/// The zip files with sounds that the user could unpack: those that are there now, aren't unpacked yet, and that the
+/// user hasn't said no to.
 pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
     let all: Vec<(PathBuf, zips::PackContents, bool)> = conn
         .prepare(
@@ -487,7 +501,7 @@ pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
         .collect::<Result<_, _>>()?;
     let mut waiting: Vec<Zip> = all
         .into_iter()
-        // (Its disk may be away.)
+        // (The disk that it is on may not be plugged in.)
         .filter(|(path, ..)| path.is_file())
         .filter_map(|(path, c, is_new)| {
             let name = c.free_folder_name(&path, path.parent()?).ok()?;
@@ -498,7 +512,7 @@ pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
     Ok(waiting)
 }
 
-/// What has become of a zip file.
+/// What was decided about a zip file: ask again later, it is unpacked, or the user doesn't want it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZipState {
     Later,
@@ -506,7 +520,8 @@ pub enum ZipState {
     Unwanted,
 }
 
-/// Remembers what has become of zip files. (One that isn't in the library's folders is none of its business.)
+/// Saves what was decided about zip files. (Those that aren't in the library's folders aren't in its list, and are
+/// ignored.)
 pub fn settle_zips(conn: &Connection, all: &[(PathBuf, ZipState)]) -> rusqlite::Result<()> {
     let tx = begin(conn)?;
     for (zip, state) in all {
@@ -520,6 +535,8 @@ pub fn settle_zips(conn: &Connection, all: &[(PathBuf, ZipState)]) -> rusqlite::
     tx.commit()
 }
 
+/// Writes a new or changed sound to the library, with a guess at what it is. If the file was moved, the sound keeps
+/// its id and so all that the user has said about it.
 fn write(
     tx: &Connection,
     guesser: &Guesser,
@@ -534,7 +551,8 @@ fn write(
             r.changed += 1;
             Some(k.id)
         }
-        // Moved or renamed: one that is gone and holds the same, with the same name before any other.
+        // Perhaps a file that was moved or renamed: look for a missing sound with the same fingerprint, preferably one
+        // with the same file name.
         None => {
             let same: Vec<(i64, String)> = tx
                 .prepare_cached(
@@ -544,7 +562,6 @@ fn write(
                 .collect::<Result<_, _>>()?;
             let name = path.file_name();
             let is_named_so = |(_, path): &&(i64, String)| Path::new(path).file_name() == name;
-            // (Its old place may be on a disk that is away.)
             let moved = same.iter().find(is_named_so).or(same.first());
             r.moved += usize::from(moved.is_some());
             r.added += usize::from(moved.is_none());
@@ -580,8 +597,8 @@ fn write(
     write_machines(tx, id, &machines)
 }
 
-/// Guesses at every sound again if what the guesses go by has changed: another version of `classify`,
-/// another genre or machine of the user's, or other folders.
+/// Guesses again what every sound is, if anything that guesses depend on has changed: the rules in `classify` (see
+/// `GUESS_VERSION`), the user's own genres and machines, or the library's folders.
 fn guess_again(conn: &Connection, guesser: &Guesser, r: &mut ScanReport) -> rusqlite::Result<()> {
     let by =
         format!("{} {:?} {:?} {:?}", classify::VERSION, guesser.own_genres, guesser.machines, guesser.roots);
@@ -590,7 +607,7 @@ fn guess_again(conn: &Connection, guesser: &Guesser, r: &mut ScanReport) -> rusq
     if before.as_ref() == Some(&by) {
         return Ok(());
     }
-    // (Guessed before anything is written, so that others that write needn't wait for it.)
+    // (All guesses are made before the transaction begins, so that other connections needn't wait to write.)
     struct Row {
         id: i64,
         path: String,
@@ -622,7 +639,7 @@ fn guess_again(conn: &Connection, guesser: &Guesser, r: &mut ScanReport) -> rusq
             tx.prepare_cached("UPDATE sounds SET instrument = ?2, genre = ?3, kind = ?4 WHERE id = ?1")?
                 .execute(params![row.id, guess.instrument, guess.genre, guess.kind])?;
         }
-        // (What the user said of a machine counts, not what is found.)
+        // (Where the user has said whether the sound is from a machine, that counts and not the guess.)
         let (found, said): (Vec<_>, Vec<_>) =
             linked.remove(&row.id).unwrap_or_default().into_iter().partition(|(_, is_found)| *is_found);
         machines.retain(|m| !said.iter().any(|(s, _)| s == m));
@@ -636,7 +653,8 @@ fn guess_again(conn: &Connection, guesser: &Guesser, r: &mut ScanReport) -> rusq
     tx.commit()
 }
 
-/// Forgets sounds that have been gone for long and that the user has done nothing with.
+/// Deletes sounds from the library whose files have been gone for 30 days, unless the user has done
+/// something with them.
 fn forget_old(conn: &Connection) -> rusqlite::Result<()> {
     let sql = format!("DELETE FROM sounds WHERE missing_since < ?1 AND NOT {}", super::marks::HAS_MARKS);
     conn.execute(&sql, [now() - KEEP_MISSING_SECS])?;

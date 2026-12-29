@@ -2,15 +2,15 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// SQL that is true of a row of `sounds` with anything of the user's: such a sound isn't forgotten. (What is
-/// added here is also to be in `undo`'s tables.)
+/// An SQL condition that is true for a row of `sounds` that the user has done something with: such a sound is never
+/// forgotten. (If you add something here, add its table to the list `TABLES` in `undo.rs` too.)
 pub(super) const HAS_MARKS: &str = "(favourite
     OR my_instrument IS NOT NULL OR my_genre IS NOT NULL OR my_kind IS NOT NULL
     OR EXISTS (SELECT 1 FROM sound_tags WHERE sound = sounds.id)
     OR EXISTS (SELECT 1 FROM items WHERE sound = sounds.id)
     OR EXISTS (SELECT 1 FROM sound_machines WHERE sound = sounds.id AND state <> 'found'))";
 
-/// What a sound is sorted by and the user can correct.
+/// The three things that Digistiph guesses about a sound and that the user can correct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
     Instrument,
@@ -28,7 +28,8 @@ impl Group {
     }
 }
 
-/// Says what the sounds are. `None`: what Digistiph guesses again; `""`: none of them all.
+/// Saves the user's correction of the sounds' instrument, genre or type. `None` takes the correction away, so that
+/// Digistiph's guess counts again; `""` says that the sounds have none, and are unsorted.
 pub fn correct(conn: &Connection, sounds: &[i64], group: Group, value: Option<&str>) -> rusqlite::Result<()> {
     let value = value.map(str::trim);
     let mut st = conn.prepare(&format!("UPDATE sounds SET {} = ?2 WHERE id = ?1", group.column()))?;
@@ -38,7 +39,8 @@ pub fn correct(conn: &Connection, sounds: &[i64], group: Group, value: Option<&s
     Ok(())
 }
 
-/// The genres the user typed, which new sounds are looked at for too.
+/// The genres that the user has typed. A scan looks for them in the names of files and folders, as for the built-in
+/// ones.
 pub fn own_genres(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT DISTINCT my_genre FROM sounds WHERE my_genre <> '' ORDER BY my_genre")?
         .query_map([], |r| r.get(0))?
@@ -70,7 +72,7 @@ pub fn tags(conn: &Connection) -> rusqlite::Result<Vec<Named>> {
     named(conn, "tags")
 }
 
-/// Adds a tag to the sounds, or takes it away. A tag that no sound has any more is gone.
+/// Adds a tag to the sounds, or takes it away. A tag that no sound has any more is deleted.
 pub fn set_tag(conn: &Connection, sounds: &[i64], name: &str, on: bool) -> rusqlite::Result<()> {
     let name = name.trim();
     if name.is_empty() {
@@ -96,7 +98,7 @@ pub fn machines(conn: &Connection) -> rusqlite::Result<Vec<Named>> {
     named(conn, "machines")
 }
 
-/// The spellings a machine is found by.
+/// The spellings by which a machine is found in the names of files and folders.
 pub fn machine_words(conn: &Connection, machine: i64) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT word FROM machine_words WHERE machine = ?1 ORDER BY word")?
         .query_map([machine], |r| r.get(0))?
@@ -110,8 +112,9 @@ pub fn not_from_machine(conn: &Connection, machine: i64) -> rusqlite::Result<std
         .collect()
 }
 
-/// Makes a machine, or changes one (`id`): its name, the spellings it is found by, the sounds that are
-/// from it (of those looked at), and those that only look so. None: another has that name.
+/// Makes a new machine, or changes the one with this `id`. `spellings`: what it is found by. `sounds_from_it` and
+/// `sounds_not_from_it`: what the user answered about the sounds that were found; other sounds keep what they have.
+/// Gives the machine's id. None: the name is empty, or another machine has it.
 pub fn save_machine(
     conn: &Connection,
     id: Option<i64>,
@@ -140,7 +143,7 @@ pub fn save_machine(
     for word in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
         conn.execute("INSERT OR IGNORE INTO machine_words VALUES (?1, ?2)", params![id, word])?;
     }
-    // Found by a spelling it no longer has.
+    // (These may have been found by a spelling that the machine no longer has. The next scan finds the rest again.)
     conn.execute("DELETE FROM sound_machines WHERE machine = ?1 AND state = 'found'", [id])?;
     let mut keep = conn.prepare("INSERT OR REPLACE INTO sound_machines VALUES (?1, ?2, 'mine')")?;
     for sound in yes {

@@ -1,5 +1,5 @@
-//! Settings Digistiph keeps between runs: `~/.config/digistiph/settings.toml`. Only what the user chose;
-//! anything missing or unreadable is the default.
+//! The settings that Digistiph remembers, in `~/.config/digistiph/settings.toml`. The file has only what the user has
+//! changed. A setting that is missing from it, or can't be read, has its default value.
 
 use crate::samplers::Sampler;
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ pub fn set_plays_at_once(on: bool) {
     set_flag("play-at-once", on)
 }
 
-/// Whether the notes and formats of a sound show as one.
+/// Whether the notes of an instrument, and the formats of a sound, show as one row.
 pub fn groups() -> bool {
     flag("groups", true)
 }
@@ -81,6 +81,7 @@ pub fn set_groups(on: bool) {
     set_flag("groups", on)
 }
 
+/// Whether a sound plays over and over.
 pub fn repeats() -> bool {
     flag("repeat", false)
 }
@@ -89,7 +90,7 @@ pub fn set_repeats(on: bool) {
     set_flag("repeat", on)
 }
 
-/// Whether the grid shows, not the list.
+/// Whether the window shows sounds as tiles in the grid, and not in the list.
 pub fn shows_grid() -> bool {
     flag("grid", false)
 }
@@ -150,7 +151,7 @@ pub fn set_packs_folder(dir: &Path) {
     set_word("packs-folder", &dir.to_string_lossy())
 }
 
-/// The one that a kit or pack was made for last.
+/// The sampler that the user chose last for a kit or pack. A new one is for the same.
 pub fn sampler() -> Sampler {
     word("sampler").and_then(|s| Sampler::from_saved_name(&s)).unwrap_or_default()
 }
@@ -160,7 +161,7 @@ pub fn set_sampler(sampler: Sampler) {
 }
 
 fn export_folder_key(sampler: Sampler) -> String {
-    // (The first had none of its own once.)
+    // (The key for the default sampler has no name in it, because it is older than the support for several samplers.)
     if sampler == Sampler::default() {
         "export-folder".into()
     } else {
@@ -168,7 +169,7 @@ fn export_folder_key(sampler: Sampler) -> String {
     }
 }
 
-/// The folder that kits and packs for it were exported to last.
+/// The folder that kits and packs for this sampler were exported to last.
 pub fn export_folder(sampler: Sampler) -> Option<PathBuf> {
     word(&export_folder_key(sampler)).map(PathBuf::from)
 }
@@ -177,6 +178,7 @@ pub fn set_export_folder(sampler: Sampler, dir: &Path) {
     set_word(&export_folder_key(sampler), &dir.to_string_lossy())
 }
 
+/// Whether exported sounds keep their channels, or become mono or stereo.
 pub fn export_channels() -> crate::audio::ChannelMode {
     word("export-channels").and_then(|c| crate::audio::ChannelMode::from_saved_name(&c)).unwrap_or_default()
 }

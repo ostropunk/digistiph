@@ -1,10 +1,11 @@
-//! Work on many things at once.
+//! Does the same work on many items, on several threads at once.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// `f` for each of `all`, on up to `most` threads; what it gives, in the same order, and none where it panicked.
-/// Once `is_over` says so, no more are begun: then the last ones are missing.
+/// Calls `process_item` with each of `items` and its index, on up to `max_threads` threads. Gives the results in the
+/// order of the items, and `None` for an item where it panicked. Once `should_stop` says yes, no more items are begun,
+/// and there are fewer results than items.
 pub fn process_in_parallel<T: Sync, R: Send>(
     items: &[T],
     max_threads: usize,

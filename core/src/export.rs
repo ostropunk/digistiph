@@ -1,5 +1,5 @@
-//! Writes a kit or a pack as a folder of WAV files, numbered in order, in the format of the sampler it is for; or as a
-//! project of that sampler's. The sounds themselves are only read.
+//! Exports a kit or a pack: as a folder of numbered WAV files in the format of its sampler, or as a project that the
+//! sampler can open. The user's own sound files are only read.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,19 +10,19 @@ use crate::fsx;
 use crate::library::Kind;
 use crate::samplers::{Fault, ProjectBuilder, Sampler, WavFormat};
 
-/// Where an export goes.
+/// Where an export goes: a new folder, that has been made already.
 pub struct Destination {
     sampler: Sampler,
     /// The new folder for the sounds.
     pub folder: PathBuf,
-    /// The project's file beside it, and what makes it.
+    /// If it becomes a project: the path of the project's file, and what builds that file.
     project: Option<(PathBuf, Box<dyn ProjectBuilder>)>,
 }
 
-/// A sound that is in its place.
+/// A sound that has been written into the new folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WrittenSound {
-    /// In a kit its slot: 1 is the first.
+    /// The number of its slot in a kit, or its place in a pack. 1 is the first.
     pub number: i64,
     /// The name of its file.
     pub file_name: String,
@@ -31,29 +31,29 @@ pub struct WrittenSound {
 
 #[derive(Debug, PartialEq)]
 pub struct ExportResult {
-    /// The one that shows what was made.
+    /// The folder to show the user: the one with the sounds, or for a project the one with the project's file.
     pub folder: PathBuf,
     pub sound_count: usize,
-    /// Those that couldn't be, and why.
+    /// The names of the files that couldn't be exported, and why.
     pub failed: Vec<(String, String)>,
     pub was_stopped: bool,
 }
 
-/// A sound as a sampler takes it.
+/// A sound converted to a sampler's format.
 pub struct ConvertedSound {
-    /// Of its WAV file.
+    /// The bytes of its WAV file.
     pub bytes: Vec<u8>,
     pub frame_count: usize,
 }
 
-/// A name that every file system takes.
+/// The name with "-" for characters that some file systems refuse, and cut to fit. It can become empty.
 pub fn safe_file_name(name: &str) -> String {
     let safe_char = |character: char| {
         if character.is_control() || r#"<>:"/\|?*"#.contains(character) { '-' } else { character }
     };
     let name: String = name.chars().map(safe_char).collect();
     let name = name.trim().trim_start_matches('.').trim_end_matches('.').trim();
-    // (A file's name has room for 255 bytes, with the number and the ending.)
+    // (A file's name can have 255 bytes. This leaves room for the number and the ending.)
     let mut end = name.len().min(200);
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -61,14 +61,15 @@ pub fn safe_file_name(name: &str) -> String {
     name[..end].trim().to_owned()
 }
 
-/// The sound's file as a sampler takes it.
+/// Reads a sound file and converts it to a sampler's format.
 pub fn convert_sound(
     path: &Path,
     channel_mode: ChannelMode,
     format: WavFormat,
 ) -> Result<ConvertedSound, audio::Error> {
     let sound = audio::read_sound(path, audio::MAX_SOUND_SECS)?;
-    // (The Digitakt II has 400 MB of memory for a whole project.)
+    // (A sound longer than `MAX_SOUND_SECS` is refused, not cut short. The Digitakt II, for one, has only 400 MB
+    // of memory for a whole project.)
     if sound.is_cut {
         return Err(audio::Error::Unreadable(t!("sound.too_long")));
     }
@@ -77,7 +78,8 @@ pub fn convert_sound(
     Ok(ConvertedSound { bytes, frame_count: sound.frame_count() })
 }
 
-/// The name for a sound among `sounds`, its number first.
+/// The name that a sound gets in the export, without its ending: "01 Kick". `sounds` are all that are exported; the
+/// highest number among them decides how many digits each gets, at least two.
 pub fn numbered_name(sounds: &[(i64, PathBuf)], number: i64, path: &Path) -> String {
     let highest_number = sounds.iter().map(|(number, _)| *number).max().unwrap_or(0);
     let digits = highest_number.to_string().len().max(2);
@@ -85,8 +87,9 @@ pub fn numbered_name(sounds: &[(i64, PathBuf)], number: i64, path: &Path) -> Str
 }
 
 impl Destination {
-    /// A new folder in `into` for a kit or pack called `name`, or that with a number if there is one already. If the
-    /// sampler has projects for these, and the user has given what they are made from, it becomes one.
+    /// Makes a new folder in `parent` for a kit or pack called `name`. If that name is taken, the folder gets a
+    /// number too. It becomes a project if the sampler has projects for this kind, and the user has given a project
+    /// to make them from; a copy of that is kept beside `library`.
     pub fn create(
         parent: &Path,
         name: &str,
@@ -117,14 +120,15 @@ impl Destination {
         unreachable!("there is always another number")
     }
 
-    /// Whether it becomes a project, not only a folder of sounds.
+    /// Whether the export becomes a project for the sampler, not only a folder of sounds.
     pub fn is_project(&self) -> bool {
         self.project.is_some()
     }
 }
 
-/// Writes `sounds` (each with its number) into a new place. That is removed again if none could be, and a project
-/// that was stopped too.
+/// Writes `sounds`, each with its number, into the folder of `destination`. `progress` is called with how many are
+/// done, and how many there are. If no sound could be written, the folder is removed again. So is a project that was
+/// stopped, or whose file couldn't be written.
 pub fn export_sounds(
     sounds: &[(i64, PathBuf)],
     place: Destination,
@@ -133,7 +137,7 @@ pub fn export_sounds(
     progress: &mut dyn FnMut(usize, usize),
 ) -> ExportResult {
     let Destination { sampler, folder, project } = place;
-    // (On several threads, but few: a long sound takes much memory.)
+    // (On four threads at most, for a long sound takes much memory.)
     let thread_count = std::thread::available_parallelism().map_or(2, |cores| cores.get().clamp(1, 4));
     let next_index = AtomicUsize::new(0);
     let (result_sender, result_receiver) = mpsc::channel();
@@ -183,21 +187,22 @@ pub fn export_sounds(
         if is_project_written {
             shown_folder = file.parent().unwrap_or(&folder).to_path_buf();
         } else {
-            // Its sounds alone are of no use there.
+            // The sounds are of no use without the project's file, so they are removed.
             for sound in written.drain(..) {
                 let _ = std::fs::remove_file(folder.join(sound.file_name));
             }
         }
     }
     if written.is_empty() {
-        // (Only if it is empty.)
+        // (`remove_dir` only removes a folder that is empty.)
         let _ = std::fs::remove_dir(&folder);
     }
     ExportResult { folder: shown_folder, sound_count: written.len(), failed, was_stopped }
 }
 
-/// `folder` as the library has it, if it is in one of its folders, `roots`: an export there is left out of it, or
-/// its sounds would show twice. (It can be reached by another way, through a link.)
+/// The path of `folder` as the library writes it, if it is in one of `roots`, the library's folders. An export there
+/// is left out of the library, or its sounds would show twice. (`folder` may lead there by another path, through a
+/// link.)
 pub fn path_in_library(folder: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
     let real_folder = folder.canonicalize().ok()?;
     roots.iter().find_map(|root| Some(root.join(real_folder.strip_prefix(root.canonicalize().ok()?).ok()?)))
@@ -214,7 +219,7 @@ mod tests {
         Sampler::from_saved_name("mpc-sample").unwrap()
     }
 
-    /// Has the user's empty project beside the library.
+    /// Puts an empty project beside the library, as when the user has given one.
     fn save_template(library: &Path) {
         let template_path = mpc_sampler().project_template(Kind::Kit).unwrap().copy_path(library);
         std::fs::write(template_path, mpc_sample::tests::project_bytes(|_| ())).unwrap();
@@ -249,19 +254,19 @@ mod tests {
         assert_eq!((exported.folder.clone(), exported.sound_count), (parent.join("My- Kit-1"), 2));
         assert_eq!(exported.failed.len(), 1);
         assert_eq!(exported.failed[0].0, "gone.wav");
-        // What is right already is the same bit for bit; the rest gets the format.
+        // A sound that has the right format already is the same bit for bit. The other is converted.
         assert_eq!(std::fs::read(exported.folder.join("01 BD 909.wav")).unwrap(), originals.0);
         let pad_info = audio::read_info(&exported.folder.join("16 Pad.wav")).unwrap();
         assert_eq!((pad_info.rate, pad_info.channels, pad_info.bits), (Some(48000), Some(2), Some(16)));
         assert!((pad_info.seconds.unwrap() - 1.0).abs() < 0.001);
         assert_eq!((std::fs::read(&kick_file).unwrap(), std::fs::read(&pad_file).unwrap()), originals);
-        // Another time: another folder.
+        // Exporting again makes another folder.
         let second_export = export_kit(&sounds, &parent, "My: Kit/1", ChannelMode::Mono);
         assert_eq!(second_export.folder, parent.join("My- Kit-1 2"));
         assert_eq!(audio::read_info(&second_export.folder.join("16 Pad.wav")).unwrap().channels, Some(1));
         let stereo_export = export_kit(&sounds[..1], &parent, "S", ChannelMode::Stereo);
         assert_eq!(audio::read_info(&stereo_export.folder.join("01 BD 909.wav")).unwrap().channels, Some(2));
-        // Nothing worked: no empty folder.
+        // If no sound could be exported, no empty folder is left.
         assert!(!export_kit(&sounds[2..], &parent, "None", ChannelMode::Mono).folder.exists());
     }
 
@@ -296,21 +301,22 @@ mod tests {
         let kick_layer = &pads[0]["layersv"][0];
         assert_eq!(kick_layer["sampleFile"], "01 Kick pa.wav");
         assert_eq!(pads[1]["layersv"][0]["sampleFile"], "");
-        // The file is there, in the MPC Sample's format, and as long as the project says.
+        // The sound file is there, in the MPC Sample's format, and as long as the project says.
         let kick_file = projects.join("Kit_[ProjectData]/01 Kick pa.wav");
         let (info, sound) =
             (audio::read_info(&kick_file).unwrap(), audio::read_sound(&kick_file, 10).unwrap());
         assert_eq!((info.rate, info.bits), (Some(44100), Some(24)));
         assert_eq!(kick_layer["sampleEnd"].as_u64(), Some(sound.frame_count() as u64));
-        // Another time: another project. Nor is one replaced that lacks its folder.
+        // Exporting again makes another project. A project file that has no folder isn't replaced either.
         std::fs::write(projects.join("Kit 2.xpj"), "mine").unwrap();
         export_kit(&sounds, &library, &AtomicBool::new(false));
         assert!(projects.join("Kit 3.xpj").is_file() && projects.join("Kit 3_[ProjectData]").is_dir());
         assert_eq!(std::fs::read(projects.join("Kit 2.xpj")).unwrap(), b"mine");
-        // Without a pattern the sounds alone, where the MPC Sample looks for those.
+        // Without an empty project from the user, only the sounds are exported, to where the MPC Sample looks for
+        // sounds.
         let sounds_only = export_kit(&sounds, &library_without_template, &AtomicBool::new(false));
         assert_eq!((sounds_only.folder, sounds_only.sound_count), (card.join("MPC-Sample/Samples/Kit"), 2));
-        // Stopped, or nothing worked: nothing is left.
+        // If it was stopped, or no sound could be exported, nothing is left.
         let count_projects = || std::fs::read_dir(&projects).unwrap().count();
         let count_before = count_projects();
         assert!(export_kit(&sounds, &library, &AtomicBool::new(true)).was_stopped);
@@ -318,7 +324,7 @@ mod tests {
         assert_eq!(count_projects(), count_before);
     }
 
-    /// Stopped when some of it is written already.
+    /// Here it is stopped when some of the sounds are written already.
     #[test]
     fn a_project_that_is_stopped_leaves_nothing() {
         let temp_dir = TempDir::new("export-mpc-stop");
@@ -358,7 +364,7 @@ mod tests {
         let roots = [other.join("gone"), root.clone()];
         assert_eq!(path_in_library(&kit_folder, &roots), Some(kit_folder.clone()));
         assert_eq!(path_in_library(&new_folder(&other, "Kit"), &roots), None);
-        // Through a link: as the library has it.
+        // Through a link, it still gives the path that the library has.
         let link = temp_dir.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
         assert_eq!(path_in_library(&link.join("Out/Kit"), &roots), Some(kit_folder));

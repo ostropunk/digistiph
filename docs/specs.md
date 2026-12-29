@@ -53,15 +53,15 @@ Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/d
 Each sampler is a file of its own in `core/src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of Digistiph has no
 device by name; it asks a `Sampler` for what it needs. To add one:
 
-1. Write a file with its `Device`. It must have a key (kept in the library, so never changed), a name, and the format of
+1. Write a file with its `Device`. It must have a `saved_name` (kept in the library, so never changed), a name, and the format of
    its WAV files. That is enough for exports.
 2. Say more if it is so: how many sounds it has room for, which names it can show, what its card looks like, how a kit
-   becomes a project (`Pattern` and `Project`), or how sounds are sent to it (`Link`).
-3. Put it in `ALL` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
+   becomes a project (`ProjectTemplate` and `ProjectBuilder`), or how sounds are sent to it (`SamplerConnection`).
+3. Put it in `DEVICES` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
 
 They are built into the program: a new one comes with a new version of Digistiph, not as a file to install. The library
 keeps the key in the column `sampler` of `collections` (version 3). A key that this version doesn't know counts as the
-first in `ALL`.
+first in `DEVICES`.
 
 A project for the MPC Sample is five lines of text and then JSON, packed with gzip. Digistiph changes the user's own empty
 project: it adds the sounds to the lists `samples`, and puts each on the first layer of its pad, up to its last sample

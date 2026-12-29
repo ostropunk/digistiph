@@ -1,5 +1,5 @@
-//! Reading the library's sounds for the window, which keeps them all in memory: that way each key typed
-//! in the search answers at once.
+//! Reads the library's sounds for the window. The window keeps them all in memory, so that a search shows its results
+//! at each key that is typed.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -7,31 +7,36 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
+/// A sound file in the library, and what is known about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sound {
     pub id: i64,
     pub path: PathBuf,
-    /// Its file's name without the ending.
+    /// The file's name without the ending.
     pub name: String,
-    /// The folders from the library's own folder to it: "Packs / 909 Test Pack / Kits".
+    /// The names of the folders that the file is in, from the library's folder on: "Packs / 909 Test Pack / Kits".
     pub folder: Arc<str>,
+    /// This and the three below are None where the file doesn't say, or can't be read.
     pub seconds: Option<f64>,
     pub rate: Option<u32>,
     pub channels: Option<u32>,
     pub bits: Option<u32>,
-    /// What it is, by the user or guessed; "": unsorted.
+    /// What the user has said that the sound is, or else what Digistiph guesses; "" if it is unsorted. The same goes
+    /// for `genre` and `kind`.
     pub instrument: Arc<str>,
     pub genre: Arc<str>,
     pub kind: Arc<str>,
     pub is_favourite: bool,
+    /// When the file came to this computer, in seconds since 1970.
     pub added: i64,
+    /// The ids of the machines that it is from, and below those of its tags.
     pub machines: Vec<i64>,
     pub tags: Vec<i64>,
-    /// Name and folder in small letters, for searching.
+    /// `name` and `folder` in small letters. This is the text that a search looks in.
     pub search: String,
 }
 
-/// One copy of each text that many sounds share.
+/// Keeps one copy of each text, for the many sounds that have the same folder, instrument or genre. Saves memory.
 #[derive(Default)]
 struct Shared(std::collections::HashSet<Arc<str>>);
 
@@ -46,6 +51,7 @@ impl Shared {
     }
 }
 
+/// Runs a query that gives pairs of ids, and collects the second ids under each first one.
 fn many(conn: &Connection, sql: &str) -> rusqlite::Result<HashMap<i64, Vec<i64>>> {
     let mut out: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut st = conn.prepare(sql)?;
@@ -56,16 +62,16 @@ fn many(conn: &Connection, sql: &str) -> rusqlite::Result<HashMap<i64, Vec<i64>>
     Ok(out)
 }
 
-/// The folder as the window shows it: from the library's folder on, with its name.
+/// The names of the folders that a file is in, as the window shows them: from the library's folder on.
 fn shown_folder(path: &Path, roots: &[PathBuf]) -> String {
     let mut names = super::scan::folder_names(path, roots);
     names.reverse();
     names.join(" / ")
 }
 
-/// Every sound that is there, by name.
+/// Every sound whose file isn't missing, in no particular order.
 pub fn sounds(conn: &Connection) -> rusqlite::Result<Vec<Arc<Sound>>> {
-    // (One moment's library, though a scan writes meanwhile.)
+    // (A transaction, so that all queries see the library at the same moment, even if a scan is writing to it.)
     let tx = conn.unchecked_transaction()?;
     let roots = super::roots(&tx)?;
     let mut machines = many(&tx, "SELECT sound, machine FROM sound_machines WHERE state <> 'not'")?;

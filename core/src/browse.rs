@@ -1,4 +1,5 @@
-//! Which sounds show, how many there are of each sort, and in what order. All in memory.
+//! Which sounds the window shows and in what order, how many each filter would show, and what is in a folder of the
+//! grid. Works on sounds in memory and doesn't read the library.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -11,7 +12,7 @@ use crate::groups::Row;
 use crate::library::{Kind, Named, Sound};
 use crate::{classify, groups};
 
-/// The groups that sounds are filtered by.
+/// What sounds can be filtered by. Each is a heading in the sidebar and a button above the sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Facet {
     Instrument,
@@ -27,38 +28,40 @@ impl Facet {
         [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag, Facet::Format];
 }
 
-/// A row in one of them. (`Text("")`: unsorted; `None`: from no machine, without a tag, or of a
-/// format that isn't known.)
+/// Something that can be chosen in a [`Facet`], and so a row under its heading: "Kick" under Instrument, say.
+/// `Text("")` stands for the sounds that are unsorted, and `Unset` for those that are from no machine, have no tag, or
+/// whose format isn't known.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Text(Arc<str>),
     Id(i64),
-    /// How many bits, and channels.
+    /// How many bits a sample has, and how many channels there are.
     Format(u32, u32),
     None,
 }
 
 impl Value {
-    /// The row of the sounds that aren't sorted.
+    /// Whether this is the row for the sounds that have no value here.
     pub fn is_none(&self) -> bool {
         matches!(self, Value::None) || matches!(self, Value::Text(t) if t.is_empty())
     }
 }
 
-/// What is chosen. The groups go together, and in a group any of what is chosen will do: a 909, and a kick or
-/// a snare, and a favourite.
+/// What the user has chosen to see. A sound shows if it fits every part of the filter. Of the values chosen in one
+/// facet it needs only one: with Kick, Snare and TR-909 chosen, the kicks and snares from the TR-909 show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     pub text: String,
     pub favourites: bool,
     pub folder: Option<PathBuf>,
-    /// The group that is open, whose sounds show one by one.
+    /// The group that is open in the grid: only its sounds show, one by one.
     pub group: Option<groups::Id>,
     pub chosen: HashMap<Facet, HashSet<Value>>,
 }
 
 impl Filter {
-    /// Takes off what is chosen of machines or tags that are gone: it would have no row to be seen in.
+    /// Drops the chosen machines or tags that no longer exist. They have no row, so the user couldn't take them off.
+    /// `existing`: those there are.
     pub fn forget_all_but(&mut self, facet: Facet, there: &[Named]) {
         let Some(all) = self.chosen.get_mut(&facet) else { return };
         all.retain(|v| !matches!(v, Value::Id(id) if !there.iter().any(|n| n.id == *id)));
@@ -75,7 +78,7 @@ impl Filter {
         self.chosen.get(&facet).is_some_and(|all| all.contains(v))
     }
 
-    /// Chooses one more of a group, or takes it off.
+    /// Chooses this value too, or takes it off if it is chosen.
     pub fn toggle(&mut self, facet: Facet, v: Value) {
         let all = self.chosen.entry(facet).or_default();
         if !all.remove(&v) {
@@ -86,7 +89,7 @@ impl Filter {
         }
     }
 
-    /// Chooses only this one of a group, or none if it is so already.
+    /// Chooses this value and no other in the facet. If it is the only one already, takes it off.
     pub fn only(&mut self, facet: Facet, v: Value) {
         let is_so = self.chosen.get(&facet).is_some_and(|all| all.len() == 1 && all.contains(&v));
         self.chosen.remove(&facet);
@@ -110,8 +113,9 @@ fn values(s: &Sound, facet: Facet) -> Vec<Value> {
     }
 }
 
-/// The rows of a group, in order: those with sounds, and what is chosen, so that it can be taken off. `named`:
-/// the machines or tags there are. A machine always has its row: it can be changed there.
+/// The rows under a facet's heading, in order: the values that some sound has, and those that are chosen, so that they
+/// can be taken off. Every machine has a row even without sounds, because that is where the user changes it.
+/// `machines_or_tags`: all there are, if the facet is one of these.
 pub fn rows(
     facet: Facet,
     counts: &HashMap<Value, usize>,
@@ -138,7 +142,7 @@ pub fn rows(
         }
     };
     rows.retain(|v| counts.contains_key(v) || is_chosen(v) || facet == Facet::Machine);
-    // Where nothing is sorted there is nothing to choose between.
+    // The row for the unsorted sounds comes last. It is left out if it would be the only one.
     let has_text = matches!(facet, Facet::Instrument | Facet::Genre | Facet::Kind);
     let none = if has_text { Value::Text("".into()) } else { Value::None };
     if is_chosen(&none) || (!rows.is_empty() && counts.contains_key(&none)) {
@@ -147,9 +151,10 @@ pub fn rows(
     rows
 }
 
+/// The sounds that a filter lets through.
 pub struct Shown {
     pub sounds: Vec<Arc<Sound>>,
-    /// How many sounds each row of the sidebar would show, with what is chosen in the other groups.
+    /// How many sounds each value would show if it were chosen, with what is chosen in the other facets.
     pub counts: HashMap<Facet, HashMap<Value, usize>>,
 }
 
@@ -173,7 +178,8 @@ pub fn show(all: &[Arc<Sound>], filter: &Filter) -> Shown {
         if first.is_none() {
             shown.sounds.push(s.clone());
         }
-        // One that only misses what is chosen in one group counts in that group.
+        // A sound that fits counts in every facet. One that fits all but a single facet counts in that one: it would
+        // show if its value were chosen there.
         if second.is_none() {
             for facet in Facet::ALL.into_iter().filter(|f| first.is_none_or(|m| m == *f)) {
                 let counts = shown.counts.entry(facet).or_default();
@@ -186,14 +192,15 @@ pub fn show(all: &[Arc<Sound>], filter: &Filter) -> Shown {
     shown
 }
 
-/// Whether `path` is somewhere in `folder`. (By their text: part by part takes longer, for so many.)
+/// Whether `path` is in `folder` or a folder below it. (Compares the texts of the paths, which is faster than comparing
+/// them part by part. There are many to compare.)
 fn is_below(path: &Path, folder: &Path) -> bool {
     let folder = folder.as_os_str().as_bytes();
     let rest = path.as_os_str().as_bytes().strip_prefix(folder);
     rest.is_some_and(|r| r.starts_with(b"/") || folder.ends_with(b"/"))
 }
 
-/// Where a tile of the grid leads.
+/// What a tile in the grid opens.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
     Folder(PathBuf),
@@ -205,20 +212,21 @@ pub enum Place {
 pub struct Tile {
     pub place: Place,
     pub name: String,
-    /// How many of the sounds that show are in it, and below.
+    /// How many of the sounds that show are in the folder and those below it, or how many a kit or pack has.
     pub count: usize,
-    /// Up to four of them, whose shapes are on it.
+    /// Up to four of its sounds, whose shapes are drawn on the tile.
     pub previews: Vec<PathBuf>,
 }
 
-/// Up to `most` of `all`, as far apart as they get.
+/// Up to `max_items` of the items, evenly spaced from the first on.
 pub fn spread<T>(all: &[T], most: usize) -> impl Iterator<Item = &T> {
     let count = all.len().min(most);
     (0..count).map(move |i| &all[i * all.len() / count])
 }
 
-/// What the grid shows of a folder: the folders in it with any of `sounds`, by name, and the sounds that are
-/// in the folder itself. `None`: the library, which begins with its folders, or with what is in the only one.
+/// What the grid shows for a folder: tiles for the folders in it that have any of `sounds` in them or below, sorted by
+/// name, and the sounds that are in the folder itself. If `folder` is `None`, it is the start of the library: tiles
+/// for the library's folders, or if there is only one, what is in that.
 pub fn in_folder(
     sounds: &[Arc<Sound>],
     folder: Option<&Path>,
@@ -244,7 +252,8 @@ pub fn in_folder(
             folders.len() - 1
         }))
     };
-    // Where the sounds of each folder go. (By its text: comparing paths part by part takes longer.)
+    // Where the sounds of each folder belong, so that it is found out once for each. (The key is the path's text, which
+    // is faster to compare than the path.)
     let mut places = HashMap::<&OsStr, At>::new();
     let mut below = vec![];
     for s in sounds {
@@ -269,7 +278,8 @@ pub fn in_folder(
     (folders, own)
 }
 
-/// The folders from the library's own to `folder`, itself the last.
+/// The folders on the way to `folder`: first the library's folder that it is in, and last `folder` itself. Empty if it
+/// isn't in the library.
 pub fn way_to(folder: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
     let root = roots.iter().filter(|r| folder.starts_with(r)).min_by_key(|r| r.components().count());
     let mut way: Vec<PathBuf> = folder
@@ -293,8 +303,8 @@ pub enum SortBy {
     Added,
 }
 
-/// What a name is sorted by: big and small letters are the same, and numbers go by their size ("Kick 2"
-/// before "Kick 10").
+/// A text to sort a name by. Capital and small letters count as the same, and numbers go by their size: "Kick 2" comes
+/// before "Kick 10".
 pub fn name_key(name: &str) -> String {
     let mut key = String::with_capacity(name.len() + 8);
     let mut chars = name.chars().peekable();
@@ -307,7 +317,8 @@ pub fn name_key(name: &str) -> String {
         while let Some(d) = chars.next_if(char::is_ascii_digit) {
             digits.push(d);
         }
-        // How long a number is decides before its digits do. (The 0 puts it among letters and signs.)
+        // (A number becomes "0", then how many digits it has, then the digits. So a shorter number comes first. The
+        // "0" gives numbers their usual place among letters and other characters.)
         let short = digits.trim_start_matches('0');
         key.push('0');
         key.extend(char::from_u32(short.len() as u32 + 1));
@@ -322,7 +333,7 @@ pub fn by_name(a: &str, b: &str) -> Ordering {
 
 pub fn sort(sounds: &mut [Arc<Sound>], by: SortBy, reverse: bool) {
     struct Key {
-        /// What isn't known comes last, whichever way it goes.
+        /// Sounds where this isn't known come last, in both directions.
         is_unknown: bool,
         text: String,
         number: f64,
@@ -354,8 +365,9 @@ pub fn sort(sounds: &mut [Arc<Sound>], by: SortBy, reverse: bool) {
     }
 }
 
-/// Puts instruments where their own names belong among sounds that are in order by name: their files' names may
-/// begin with a number. (Other groups are named as their files are.)
+/// Moves each multisample to where its own name belongs. `rows` are in order by the names of the files, and these may
+/// begin with a number that the multisample's name doesn't have. (A group of formats is named as its files, and is in
+/// the right place already.)
 pub fn sort_groups(rows: Vec<Row>, reverse: bool) -> Vec<Row> {
     let is_instrument = |r: &Row| matches!(r, Row::Group(g) if !g.notes.is_empty());
     let (groups, others): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(is_instrument);
@@ -431,7 +443,7 @@ mod tests {
             let chosen = chosen.map(|v| HashSet::from([v.clone()]));
             rows(f, counts.get(&f).unwrap_or(&HashMap::new()), chosen.as_ref(), named)
         };
-        // In their own order, the unsorted ones last.
+        // Instruments come in the order of `INSTRUMENTS`, and the unsorted sounds last.
         assert_eq!(of(Facet::Instrument, None, &[]), [sort("kick"), sort("hihat"), sort("")]);
         assert_eq!(of(Facet::Genre, None, &[]), [sort("House"), sort("Techno"), sort("")]);
         // What is chosen can be taken off, though it has no sounds now.
@@ -442,7 +454,7 @@ mod tests {
             [Value::Id(808), Value::Id(5), Value::None]
         );
         assert!(of(Facet::Machine, None, &[]).is_empty());
-        // Nothing is of any type, and there are no tags.
+        // No sound here has a type or a tag, so there is nothing to choose between.
         assert!(of(Facet::Kind, None, &[]).is_empty() && of(Facet::Tag, None, &[]).is_empty());
     }
 

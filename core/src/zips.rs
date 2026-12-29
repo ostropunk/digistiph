@@ -1,8 +1,7 @@
-//! Sample packs in zip files: which files in one are worth unpacking, and unpacking them.
+//! Sample packs in zip files: chooses which files in a zip file to unpack, and unpacks them.
 //!
-//! A zip file is somebody else's, and may be made to do harm: nothing in it decides where a file goes but
-//! by plain folder names below the pack's own folder, links are left out, and no file gets larger than
-//! the zip says it is.
+//! A zip file comes from somebody else, and may be made to do harm. So files are only unpacked below the pack's own
+//! folder, links are left out, and no file becomes larger than the zip file says it is.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -39,11 +38,11 @@ pub enum Error {
 pub struct UnpackedPack {
     pub folder: PathBuf,
     pub sound_count: usize,
-    /// Sounds left out: copies for other samplers.
+    /// How many sounds were left out: copies for other samplers, and Apple Loops that are there as WAV files too.
     pub left_out_count: usize,
 }
 
-/// Folders with a pack's sounds once more, for a certain sampler or program.
+/// Names of samplers and programs. A folder with such a name holds the pack's sounds once more, for that one only.
 const OTHER_SAMPLERS: &[&str] = &[
     "ableton",
     "ableton live",
@@ -72,7 +71,7 @@ pub fn is_zip(path: &Path) -> bool {
     crate::fsx::has_ending(path, &["zip"])
 }
 
-/// Whether a folder's name is one of those, also with a version ("Kontakt 5.6", "MPC1000 and MPC2500").
+/// Whether a folder's name begins with one of `OTHER_SAMPLERS`, such as "Kontakt 5.6" or "MPC1000 and MPC2500".
 fn is_sampler_folder(name: &str) -> bool {
     let words: Vec<String> = crate::classify::words(name).iter().map(|word| word.to_lowercase()).collect();
     let begins_with = |sampler: &str| {
@@ -80,11 +79,12 @@ fn is_sampler_folder(name: &str) -> bool {
         words.len() >= sampler_words.len()
             && words.iter().zip(&sampler_words).all(|(word, sampler_word)| word == sampler_word)
     };
-    // (The name begins with it: "Sampled Kontakt Mics" is something else.)
+    // (Only at the beginning of the name: "Sampled Kontakt Mics" is something else.)
     OTHER_SAMPLERS.iter().any(|sampler| begins_with(sampler))
 }
 
-/// A file in the zip that is to be unpacked: its number, and its path below the pack's folder.
+/// A file that is to be unpacked: its index in the zip file, its path below the pack's own folder, and its size in
+/// bytes.
 #[derive(Debug, PartialEq)]
 struct WantedFile {
     index: usize,
@@ -92,7 +92,7 @@ struct WantedFile {
     size: u64,
 }
 
-/// Folders that say what is in them, not which pack it is.
+/// Whether a folder's name only says what is in it, such as "WAV", and not which pack it is.
 fn is_generic_name(folder: &str) -> bool {
     let name = folder.to_lowercase();
     ["wav", "wavs", "audio", "samples", "sounds"].contains(&name.as_str())
@@ -100,8 +100,9 @@ fn is_generic_name(folder: &str) -> bool {
         || is_sampler_folder(folder)
 }
 
-/// Which files to unpack, from all of the zip's sounds: number, folders and name, size. Gives the pack's name
-/// if one folder holds everything.
+/// Chooses which files to unpack. `sounds` has all sounds in the zip file: the index of each, the names of its
+/// folders and last its own, and its size. Gives the files, and before them the name of the folder that holds
+/// everything, if there is one and its name says which pack it is.
 fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<WantedFile>) {
     let first_folder =
         sounds.first().filter(|(_, path, _)| path.len() > 1).map(|(_, path, _)| path[0].clone());
@@ -113,19 +114,21 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
         sounds.iter().map(|(index, path, size)| (*index, &path[skipped_levels..], *size)).collect();
     let first_folder_of = |path: &[String]| (path.len() > 1).then(|| path[0].to_lowercase());
 
-    // The pack's plain WAV files, if it has them in a folder of their own.
+    // Whether a file is in a folder "WAV", where many packs have their plain files.
     let is_in_wav_folder =
         |path: &[String]| first_folder_of(path).is_some_and(|folder| folder == "wav" || folder == "wavs");
     let has_wav_folder = files.iter().any(|(_, path, _)| is_in_wav_folder(path));
     let is_for_other_sampler = |path: &[String]| path.len() > 1 && is_sampler_folder(&path[0]);
     let has_other_sounds = files.iter().any(|(_, path, _)| !is_for_other_sampler(path));
-    // Beside the WAV folder only copies are left out: a folder of loops stays.
+    // If there is a WAV folder, the files outside it that have the same name as one in it are copies, and are left
+    // out. Others stay, such as those in a folder of loops.
     let wav_folder_names: HashSet<&str> = files
         .iter()
         .filter(|(_, path, _)| is_in_wav_folder(path))
         .map(|(_, path, _)| path[path.len() - 1].as_str())
         .collect();
-    // Apple Loops are often the WAV files once more, in another format, and sometimes the only ones.
+    // Apple Loops are often the same sounds as the WAV files, in another format. Those are left out. But sometimes a
+    // loop is there only as an Apple Loop.
     let is_apple_loop = |path: &[String]| {
         path[..path.len() - 1].iter().any(|folder| folder.to_lowercase().starts_with("apple loops"))
     };
@@ -163,7 +166,8 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
     (top_folder, wanted)
 }
 
-/// The path in a zip as plain names; None if it is anything else ("../x", "/x").
+/// The names of the folders in a path, and last the file's. None if it isn't made of plain names only, as "../x" and
+/// "/x".
 fn plain_names(path: &Path) -> Option<Vec<String>> {
     let names: Option<Vec<String>> = path
         .components()
@@ -175,7 +179,7 @@ fn plain_names(path: &Path) -> Option<Vec<String>> {
     names.filter(|names| !names.is_empty())
 }
 
-/// How many bytes there is room for on the disk that `dir` is on.
+/// How many bytes are free on the disk that `dir` is on. None if the system doesn't say.
 pub fn free_room(dir: &Path) -> Option<u64> {
     let free_attribute = gio::FILE_ATTRIBUTE_FILESYSTEM_FREE;
     let info = gio::File::for_path(dir).query_filesystem_info(free_attribute, gio::Cancellable::NONE).ok()?;
@@ -185,11 +189,12 @@ pub fn free_room(dir: &Path) -> Option<u64> {
 /// What unpacking a zip file gives.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PackContents {
-    /// The name that the pack has inside, or that of the zip file.
+    /// The name of the pack: that of the folder that holds everything in the zip file, or else the zip file's own.
     pub pack_name: String,
     pub sound_count: usize,
     pub bytes: u64,
-    /// The first sound: where it goes in the pack's folder, where it is in the zip file, and its size.
+    /// The first sound's path below the pack's own folder. With `first_in_zip`, its path in the zip file, and
+    /// `first_size`, its size in bytes, it shows whether the pack has been unpacked already.
     pub first_sound: PathBuf,
     pub first_in_zip: PathBuf,
     pub first_size: u64,
@@ -200,13 +205,14 @@ fn name_of_zip(zip: &Path) -> String {
 }
 
 impl PackContents {
-    /// The name that the pack's own folder in `packs` gets: its own, or if something else has that, the zip
-    /// file's. An error if it has been unpacked there, by Digistiph or another program.
+    /// A free name for the pack's own folder in `packs_folder`: the pack's name, or if something else has that, the
+    /// zip file's, or that with a number. Gives an error if the pack has been unpacked there already, by Digistiph or
+    /// another program.
     pub fn free_folder_name(&self, zip: &Path, packs_folder: &Path) -> Result<String, Error> {
         let is_first_sound = |path: PathBuf| {
             path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() == self.first_size)
         };
-        // (As the zip file has it.)
+        // (Another program unpacks the files with the same paths as in the zip file.)
         if is_first_sound(packs_folder.join(&self.first_in_zip)) {
             return Err(Error::AlreadyUnpacked(self.pack_name.clone()));
         }
@@ -238,10 +244,10 @@ struct OpenedZip {
     left_out_count: usize,
 }
 
-/// Whether the file has the end that a zip file has: its list of files. One that is still being copied doesn't,
-/// and the zip library would look for it through all of the file.
+/// Whether the list of files, which a zip file has at its end, is there. It isn't while the file is still being
+/// copied, and the `zip` library would then search the whole file for it.
 fn has_file_list(file: &mut File) -> io::Result<bool> {
-    // (A comment of up to 64 KB may come after it.)
+    // (The part that ends the zip file takes 22 bytes, and a comment of up to 64 KB may come after it.)
     const MAX_TAIL_BYTES: u64 = 22 + 65535;
     let size = file.metadata()?.len();
     file.seek(io::SeekFrom::Start(size.saturating_sub(MAX_TAIL_BYTES)))?;
@@ -263,7 +269,7 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
     let mut archive = ZipArchive::new(BufReader::new(file))?;
     let mut sounds = vec![];
     for index in 0..archive.len() {
-        // (Each file that is asked about is a place in the zip file to read: only sounds.)
+        // (Only sounds are looked at further: that means reading at another place in the zip file for each.)
         if !archive.name_for_index(index).is_some_and(|name| audio::is_sound_file(Path::new(name))) {
             continue;
         }
@@ -299,10 +305,10 @@ pub fn read_contents(zip: &Path) -> Result<PackContents, Error> {
     Ok(open_zip(zip)?.contents)
 }
 
-/// Room on the disk that is left alone.
+/// How many bytes are always left free on the disk.
 const SPARE_ROOM_BYTES: u64 = 100_000_000;
 
-/// The room on a disk, and what is to go there.
+/// How many bytes are free on a disk, and how many are needed there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub needed: u64,
@@ -315,8 +321,9 @@ impl Room {
     }
 }
 
-/// The room on the disk where it is tightest, for `all`: which disk, and how many bytes go there.
-/// `free`: what is free on each disk.
+/// The room on the disk that will have the least left once all packs are unpacked. `packs` has the number of the disk
+/// and the bytes needed for each pack, and `free` how many bytes are free on each disk. None if there are no packs,
+/// or it isn't known what is free.
 pub fn tightest_room(packs: impl Iterator<Item = (u64, u64)>, free: &HashMap<u64, u64>) -> Option<Room> {
     let mut needed = HashMap::<u64, u64>::new();
     for (disk, bytes) in packs {
@@ -328,12 +335,12 @@ pub fn tightest_room(packs: impl Iterator<Item = (u64, u64)>, free: &HashMap<u64
     rooms.min_by_key(|room| i128::from(room.free) - i128::from(room.needed))
 }
 
-/// The room that is promised to packs that are being unpacked, by the disk: several are at a time, and each only
-/// sees what the others have written so far.
+/// How many bytes are reserved on each disk for the packs that are being unpacked. Several are unpacked at a time,
+/// and the free room on the disk only shows what they have written so far, not what they will write.
 #[derive(Default)]
 pub struct RoomReservations(Mutex<HashMap<u64, u64>>);
 
-/// One of them, over once it is dropped.
+/// The bytes reserved for one pack. They are given back when it is dropped.
 struct RoomReservation<'a> {
     reservations: &'a RoomReservations,
     disk: u64,
@@ -362,8 +369,8 @@ impl Drop for RoomReservation<'_> {
     }
 }
 
-/// Unpacks the sounds of `zip` into a folder of their own in `packs`. `progress` is told how many bytes of
-/// how many are done. The zip file itself isn't touched.
+/// Unpacks the sounds in `zip` into a new folder in `packs_folder`. `progress` is called with how many bytes are
+/// done, and how many there are. The zip file itself isn't changed.
 pub fn unpack(
     zip: &Path,
     packs_folder: &Path,
@@ -385,7 +392,7 @@ pub fn unpack(
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // (`create_new`: two files with one name in the zip; the first stays.)
+        // (If two files in the zip file have the same path, only the first is unpacked.)
         let mut out_file = match File::create_new(&target) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -411,7 +418,7 @@ pub fn unpack(
         }
         sounds += 1;
     }
-    // (Another pack may have got the name meanwhile.)
+    // (Another pack may have taken the name meanwhile: then another name is tried.)
     let folder = loop {
         let folder = packs_folder.join(contents.free_folder_name(zip, packs_folder)?);
         match fsx::rename_new(unfinished.path(), &folder) {
@@ -423,16 +430,16 @@ pub fn unpack(
     Ok(UnpackedPack { folder, sound_count: sounds, left_out_count: left_out })
 }
 
-/// What came of unpacking several.
+/// The zip files that were unpacked, and those that failed.
 #[derive(Debug, Default)]
 pub struct UnpackResult {
     pub unpacked: Vec<PathBuf>,
-    /// Those that couldn't be, and why.
+    /// Those that couldn't be unpacked, and why.
     pub failed: Vec<(PathBuf, Error)>,
 }
 
-/// Unpacks each of `all` (a zip file, and the folder that the pack's own is made in), a few at a time.
-/// `progress` is told about one of them, and how much of all of them is done, 0 to 1.
+/// Unpacks each of `zips`, a few at a time. Each is a zip file and the folder that the pack's own folder is made in.
+/// `progress` is called with one zip file that is being unpacked, and how much of them all is done, from 0 to 1.
 pub fn unpack_all(
     zips: &[(PathBuf, PathBuf)],
     should_stop: &AtomicBool,
@@ -440,7 +447,7 @@ pub fn unpack_all(
 ) -> UnpackResult {
     let zip_size = |zip: &Path| std::fs::metadata(zip).map_or(0, |metadata| metadata.len()).max(1) as f64;
     let total_size: f64 = zips.iter().map(|(zip, _)| zip_size(zip)).sum();
-    // (Each one's share is its zip file's size; `done`: that of each, in bytes.)
+    // (Each pack counts for as much as its zip file is large. `done_by_zip` has how many of those bytes are done.)
     let done_by_zip: Vec<AtomicU64> = zips.iter().map(|_| AtomicU64::new(0)).collect();
     let reservations = RoomReservations::default();
     let results = threads::process_in_parallel(
@@ -464,7 +471,7 @@ pub fn unpack_all(
         },
     );
     let mut summary = UnpackResult::default();
-    // (Those that weren't begun when it was stopped are the last.)
+    // (If it was stopped, there are no results for the last zip files, which weren't begun.)
     for ((zip, _), result) in zips.iter().zip(results) {
         let zip = zip.clone();
         match result.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::InvalidData).into())) {
@@ -479,7 +486,7 @@ pub fn unpack_all(
     summary
 }
 
-/// The date of a file in a zip, which has no time zone: taken as UTC.
+/// When a file in a zip file was changed last. Zip files don't say in which time zone, so it is taken as UTC.
 fn modified_time(zip_date: zip::DateTime) -> Option<std::time::SystemTime> {
     let to_i32 = i32::from;
     let (hour, minute, second) =
@@ -531,7 +538,7 @@ mod tests {
         unpack(zip, packs_folder, &RoomReservations::default(), &AtomicBool::new(false), &mut |_, _| {})
     }
 
-    /// Packs are told apart by what is in them, not by the names of their folders.
+    /// Two packs whose folders have the same name are both unpacked. The same pack isn't unpacked twice.
     #[test]
     fn packs_with_the_same_name() {
         let temp_dir = TempDir::new("zips-names");
@@ -540,7 +547,7 @@ mod tests {
         // Only a folder of WAV files: named after the zip file.
         make_zip(&path_of("Dust.zip"), &[("WAV/a.wav", b"1")]);
         make_zip(&path_of("Rust.zip"), &[("WAV/a.wav", b"22")]);
-        // Two parts of one, and another's folder with that name.
+        // Two parts of one pack, when another pack already has a folder with that name.
         make_zip(&path_of("Big 1.zip"), &[("Big/a.wav", b"333")]);
         make_zip(&path_of("Big 2.zip"), &[("Big/a.wav", b"4444")]);
         std::fs::create_dir_all(packs_folder.join("Big")).unwrap();
@@ -551,7 +558,7 @@ mod tests {
         let result = unpack_all(&zips, &AtomicBool::new(false), &|_, _| {});
         assert!(result.failed.is_empty(), "{:?}", result.failed);
         assert_eq!(files_below(&packs_folder), ["Big 1/a.wav", "Big 2 2/a.wav", "Dust/a.wav", "Rust/a.wav"]);
-        // All are there now; also one that another program unpacked as it is.
+        // All are unpacked already now, and so is one that another program has unpacked with all its folders.
         let result = unpack_all(&zips, &AtomicBool::new(false), &|_, _| {});
         assert!(
             result.failed.len() == 4
@@ -567,7 +574,7 @@ mod tests {
         ));
     }
 
-    /// Each pack may fit by itself, and not all together.
+    /// There may be room for each pack by itself, but not for all together.
     #[test]
     fn room_is_promised_once() {
         let temp_dir = TempDir::new("zips-room");
@@ -617,7 +624,7 @@ mod tests {
         );
         assert!(*highest_share.lock().unwrap() > 0.99);
         assert_eq!(files_below(&temp_dir.path().join("Packs/4")), ["a.wav", "b.wav"]);
-        // Stopped before it began: nothing is done, and nothing is a fault.
+        // Stopped before it began: nothing is unpacked, and nothing counts as failed.
         let result = unpack_all(&zips, &AtomicBool::new(true), &report_progress);
         assert!(result.unpacked.is_empty() && result.failed.is_empty());
     }
@@ -656,12 +663,13 @@ mod tests {
             std::fs::read(packs_folder.join("909 Test Pack/Kits/01. Clean Kit/SD 01.wav")).unwrap(),
             b"two"
         );
-        // Once more: what is there stays as it is.
+        // Unpacking it again gives an error, and what is there stays as it is.
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::AlreadyUnpacked(_))));
         assert_eq!(files_below(&packs_folder).len(), 3);
     }
 
-    /// Without a WAV folder everything but the samplers' copies; if there is nothing else, those.
+    /// Without a WAV folder, everything is unpacked but the copies for other samplers. If there is nothing else,
+    /// those are unpacked.
     #[test]
     fn packs_without_a_wav_folder() {
         let temp_dir = TempDir::new("zip-other");
@@ -691,7 +699,7 @@ mod tests {
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::Zip(_))));
     }
 
-    /// Nothing gets outside the pack's folder, and nothing is left of one that was stopped.
+    /// No file ends up outside the pack's own folder, and nothing is left of a pack that was stopped.
     #[test]
     fn a_zip_made_to_do_harm() {
         let temp_dir = TempDir::new("zip-harm");
@@ -710,7 +718,7 @@ mod tests {
             unpack(&zip, &packs_folder, &RoomReservations::default(), &AtomicBool::new(true), &mut |_, _| {});
         assert!(matches!(result, Err(Error::Stopped)));
         assert_eq!(std::fs::read_dir(&packs_folder).unwrap().count(), 0);
-        // A folder that is called so in the zip can't hide the pack, or be the folder above.
+        // Folders with these names in the zip file can't make the pack hidden, or lead to the folder above.
         for name in ["..", ".", ".hidden"] {
             make_zip(&zip, &[(&format!("{name}/in.wav"), b"x")]);
             let _ = unpack_one(&zip, &packs_folder);

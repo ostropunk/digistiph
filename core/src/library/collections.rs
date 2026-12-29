@@ -1,6 +1,5 @@
-//! Kits and packs. A kit has 16 slots, as the Digitakt II has tracks and
-//! the MPC Sample pads; a pack any number of sounds in
-//! order. Both only point to sounds: no file is touched.
+//! Kits and packs; the code calls both "collections". A kit has 16 slots, as many as the Digitakt II has tracks and
+//! the MPC Sample has pads in a bank. A pack is a list of any length. Both only point to sounds: no file is touched.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,14 +23,14 @@ pub struct Collection {
     pub id: i64,
     pub name: String,
     pub kind: Kind,
-    /// Which it is made for.
+    /// The sampler that the kit or pack is made for.
     pub sampler: Sampler,
     pub count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
-    /// In a kit the slot, 1 to 16; in a pack 1, 2, 3 and so on.
+    /// In a kit the number of the slot, 1 to 16; in a pack the place in the list, from 1.
     pub position: i64,
     pub sound: i64,
     pub path: PathBuf,
@@ -59,7 +58,7 @@ fn is_free(conn: &Connection, name: &str, but: Option<i64>) -> rusqlite::Result<
     Ok(!name.is_empty() && (has.is_none() || has == but))
 }
 
-/// Makes an empty one. None: the name is taken, or empty.
+/// Makes an empty kit or pack, and gives its id. None: the name is empty, or another kit or pack has it.
 pub fn create_collection(
     conn: &Connection,
     name: &str,
@@ -78,7 +77,7 @@ pub fn create_collection(
     Ok(Some(conn.last_insert_rowid()))
 }
 
-/// `name`, or with a number after it if that is taken.
+/// `name`, or if another kit or pack has it, `name` with the first free number after it, such as "Kit 2".
 pub fn free_collection_name(conn: &Connection, name: &str) -> rusqlite::Result<String> {
     let mut free = name.trim().to_owned();
     let mut n = 1;
@@ -89,7 +88,7 @@ pub fn free_collection_name(conn: &Connection, name: &str) -> rusqlite::Result<S
     Ok(free)
 }
 
-/// False: the name is taken, or empty.
+/// Gives the kit or pack another name. False: the name is empty, or another kit or pack has it.
 pub fn rename_collection(conn: &Connection, id: i64, name: &str) -> rusqlite::Result<bool> {
     let name = name.trim();
     if !is_free(conn, name, Some(id))? {
@@ -109,7 +108,7 @@ pub fn delete_collection(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The first sounds of each, up to four, by its number.
+/// The files of the first four sounds in each kit and pack, by the id of the kit or pack.
 pub fn collection_previews(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<PathBuf>>> {
     let mut out: HashMap<i64, Vec<PathBuf>> = HashMap::new();
     let mut st = conn.prepare(
@@ -141,9 +140,9 @@ fn kind(conn: &Connection, collection: i64) -> rusqlite::Result<Kind> {
         .map(|is_kit| if is_kit { Kind::Kit } else { Kind::Pack })
 }
 
-/// Adds sounds: in a kit to the free slots, first the one at `from` and those after it, then from the
-/// start; in a pack at the end, but for those that are in it already. Gives how many had a place, and in a
-/// kit the slot for the next one, if any is free.
+/// Adds sounds to a kit or pack. In a kit they go into the empty slots, beginning with `first_slot` and those after
+/// it, and then from slot 1. In a pack they go last, but for sounds that are in it already. Gives how many sounds
+/// were added, and for a kit the empty slot where the next sound would go. (None if the kit is full, or for a pack.)
 pub fn add_items(
     conn: &Connection,
     collection: i64,
@@ -180,7 +179,7 @@ pub fn set_slot(conn: &Connection, kit: i64, slot: i64, sound: i64) -> rusqlite:
     Ok(())
 }
 
-/// Takes what is at `position` out. What comes after it in a pack moves up; a kit's slot is empty.
+/// Takes out the sound at `position`. In a kit the slot is empty then. In a pack the sounds after it move up one place.
 pub fn remove_item(conn: &Connection, collection: i64, position: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM items WHERE collection = ?1 AND position = ?2", [collection, position])?;
     if kind(conn, collection)? == Kind::Pack {
@@ -198,7 +197,7 @@ pub fn remove_item(conn: &Connection, collection: i64, position: i64) -> rusqlit
     Ok(())
 }
 
-/// Lets two places change what is in them; either may be an empty slot.
+/// Lets the sounds at two positions change places. In a kit either may be an empty slot.
 pub fn swap_items(conn: &Connection, collection: i64, a: i64, b: i64) -> rusqlite::Result<()> {
     let most = match kind(conn, collection)? {
         Kind::Kit => SLOTS,
@@ -211,7 +210,7 @@ pub fn swap_items(conn: &Connection, collection: i64, a: i64, b: i64) -> rusqlit
     if a == b || ![a, b].iter().all(|p| (1..=most).contains(p)) {
         return Ok(());
     }
-    // (By way of a place that nothing has.)
+    // (Two sounds can't have the same position, so the first one waits at -1, which no sound has.)
     for (from, to) in [(a, -1), (b, a), (-1, b)] {
         conn.execute(
             "UPDATE items SET position = ?3 WHERE collection = ?1 AND position = ?2",

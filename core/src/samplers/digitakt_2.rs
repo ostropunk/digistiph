@@ -1,5 +1,6 @@
-//! The Elektron Digitakt II. It takes plain folders of WAV files. A kit's or pack's sounds are sent to it with `elektroid-cli` from Elektroid. They go into a new folder
-//! there: nothing on the Digitakt is replaced, moved or deleted.
+//! The Elektron Digitakt II. It takes plain folders of WAV files. Sounds can also be sent straight to it over USB
+//! with `elektroid-cli`, a program that comes with Elektroid. They go into a new folder: nothing on the Digitakt is
+//! replaced, moved or deleted.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,12 +25,12 @@ impl Device for Digitakt2 {
         t!("digitakt_2.name")
     }
 
-    /// Its own (its manual, OS 1.17).
+    /// The format that the Digitakt II itself uses, from its manual for OS 1.17.
     fn wav_format(&self) -> WavFormat {
         WavFormat { rate: 48000, bits: 16 }
     }
 
-    /// (Its manual too.)
+    /// This number is also from its manual.
     fn max_sounds(&self) -> Option<usize> {
         Some(1016)
     }
@@ -39,17 +40,17 @@ impl Device for Digitakt2 {
     }
 }
 
-/// The folder on the Digitakt that all others are made in.
+/// The folder on the Digitakt that Digistiph makes all its folders in. Also the name of a folder that has no other.
 const PARENT_FOLDER: &str = "Digistiph";
-/// What the Digitakt II calls itself.
+/// The name that shows which of Elektroid's devices is the Digitakt II.
 const DEVICE_NAME: &str = "Digitakt II";
-/// The longest name it has, as Elektroid knows it.
+/// The most characters in the name of a file or folder on the Digitakt, according to Elektroid.
 const MAX_NAME_CHARS: usize = 32;
-/// An answer takes no longer than this, unless a sound is sent.
+/// How long to wait for an answer from Elektroid. Sending a sound gets more time, by its size.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
-/// The slowest that a sound is sent, in bytes a second. (Some 60 KB is usual.)
+/// The slowest speed that a sound may be sent at before it is given up. (About 60,000 bytes a second is usual.)
 const SLOWEST_BYTES_PER_SEC: u64 = 10_000;
-/// How long Elektroid gets to end by itself.
+/// How long Elektroid gets to end by itself when it is asked to, before it is forced to.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
@@ -58,12 +59,12 @@ enum Error {
     NotConnected,
     #[error("{}", t!("digitakt_2.no_answer"))]
     NoAnswer,
-    /// The new folder isn't there, or isn't empty: sending could replace something.
+    /// The new folder isn't on the Digitakt, or isn't empty. Nothing is sent then, as that could replace something.
     #[error("{}", t!("digitakt_2.no_folder"))]
     FolderNotNew,
     #[error("{}", t!("window.stopping"))]
     Stopped,
-    /// What Elektroid says.
+    /// Elektroid reported an error: this is its message.
     #[error("{0}")]
     ElektroidFailed(String),
     #[error(transparent)]
@@ -72,17 +73,19 @@ enum Error {
     Io(#[from] std::io::Error),
 }
 
-/// Elektroid's program for the command line.
+/// The path of `elektroid-cli`, Elektroid's program for the command line.
 struct Elektroid(PathBuf);
 
 impl Elektroid {
-    /// None: it isn't installed. (Looked for once.)
+    /// None if Elektroid isn't installed. (It is only looked for the first time, so Digistiph has to be started again
+    /// after Elektroid is installed.)
     fn find_installed() -> Option<Elektroid> {
         static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
         PROGRAM.get_or_init(|| glib::find_program_in_path("elektroid-cli")).clone().map(Elektroid)
     }
 
-    /// What it answers, and what it says of errors. It is ended if it takes longer than `most`, or at `stop`.
+    /// Runs Elektroid with these arguments. Gives what it writes as its answer, and what it writes about errors. It
+    /// is ended if it takes longer than `timeout`, or when `should_stop` becomes true.
     fn run(
         &self,
         args: &[&str],
@@ -96,7 +99,7 @@ impl Elektroid {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        // (Read all the while: it would wait if nobody did.)
+        // (Its output is read while it runs. Otherwise it would stand still once there is no room for more output.)
         fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
             std::thread::spawn(move || {
                 let mut bytes = vec![];
@@ -115,12 +118,13 @@ impl Elektroid {
         if status.success() { Ok((output, errors)) } else { Err(Error::ElektroidFailed(last_error(&errors))) }
     }
 
-    /// A question, that nothing stops.
+    /// Runs a command that only asks for something, and gives the answer. The user can't stop it.
     fn run_query(&self, args: &[&str]) -> Result<String, Error> {
         self.run(args, ANSWER_TIMEOUT, &AtomicBool::new(false)).map(|(output, _)| output)
     }
 
-    /// Something to do. Elektroid can end well though the Digitakt said no: then it only tells.
+    /// Runs a command that changes something on the Digitakt. If the Digitakt refuses, Elektroid may still end as if
+    /// all went well, and only write a line that begins with "ERROR:". That counts as an error here.
     fn run_action(&self, args: &[&str], timeout: Duration, should_stop: &AtomicBool) -> Result<(), Error> {
         let (_, errors) = self.run(args, timeout, should_stop)?;
         if errors.lines().any(|line| line.starts_with("ERROR:")) {
@@ -130,7 +134,8 @@ impl Elektroid {
         }
     }
 
-    /// The number that Elektroid has for the Digitakt II now. It can change when something is connected.
+    /// The number that Elektroid gives the Digitakt II. It is asked for each time, as it can change when another
+    /// device is connected.
     fn device_number(&self) -> Result<String, Error> {
         let device_list = self.run_query(&["ld"])?;
         let line = device_list.lines().find(|line| line.contains(DEVICE_NAME)).ok_or(Error::NotConnected)?;
@@ -141,7 +146,7 @@ impl Elektroid {
         Ok(number.to_owned())
     }
 
-    /// The names in a folder of samples.
+    /// The names of the files and folders in a folder on the Digitakt.
     fn names_in_folder(&self, folder: &str) -> Result<Vec<String>, Error> {
         let file_list =
             self.run_query(&["elektron:sample:ls", &format!("{}:{folder}", self.device_number()?)])?;
@@ -153,10 +158,10 @@ impl Elektroid {
         self.run_action(&["elektron:sample:mkdir", &target], ANSWER_TIMEOUT, &AtomicBool::new(false))
     }
 
-    /// Makes a folder called `name`, or that with a number if there is one already; gives where it is. An upload
-    /// replaces what has the same name, so the folder has to be new.
+    /// Makes a new folder called `name`, with a number if that name is taken, and gives its path on the Digitakt. The
+    /// folder has to be new, because a sound that is sent replaces one with the same name.
     fn make_new_folder(&self, name: &str) -> Result<String, Error> {
-        // (The Digitakt may not tell big letters from small ones.)
+        // (The Digitakt may take "Kit" and "KIT" for the same name.)
         let is_same_name = |name: &str, other: &str| name.to_lowercase() == other.to_lowercase();
         let find_parent =
             |names: Vec<String>| names.into_iter().find(|name| is_same_name(name, PARENT_FOLDER));
@@ -180,7 +185,7 @@ impl Elektroid {
         }
         let folder = format!("/{parent_name}/{free_name}");
         self.make_folder(&folder)?;
-        // Is it there under just that name, and empty?
+        // Checks that the folder is there with exactly that name, and is empty.
         let is_new = self.names_in_folder(&format!("/{parent_name}"))?.contains(&free_name)
             && self.names_in_folder(&folder)?.is_empty();
         if is_new { Ok(folder) } else { Err(Error::FolderNotNew) }
@@ -211,7 +216,6 @@ impl SamplerConnection for Elektroid {
         tn!("digitakt_2.about", sound_count)
     }
 
-    /// (The folder is called `name`, or that with a number if there is one already.)
     fn send_sounds(
         &self,
         sounds: &[(i64, PathBuf)],
@@ -245,7 +249,7 @@ impl SamplerConnection for Elektroid {
                 Err(e) => {
                     let is_about_the_sound = matches!(e, Error::Audio(_));
                     sent.failed.push((fsx::name_of(path), e.to_string()));
-                    // (Without a Digitakt that answers there is no use in trying the others.)
+                    // (If the Digitakt doesn't answer any more, there is no use in trying to send the rest.)
                     if !is_about_the_sound && let Err(e) = self.names_in_folder(&folder) {
                         let not_tried =
                             sounds[index + 1..].iter().map(|(_, path)| (fsx::name_of(path), e.to_string()));
@@ -256,7 +260,7 @@ impl SamplerConnection for Elektroid {
             }
         }
         sent.sound_count = sent_sounds.len();
-        // What the Digitakt itself says is there.
+        // Asks the Digitakt which sounds it has. Those that it doesn't list count as failed.
         if !sent_sounds.is_empty() {
             match self.names_in_folder(&folder) {
                 Ok(shown_names) => {
@@ -273,7 +277,8 @@ impl SamplerConnection for Elektroid {
     }
 }
 
-/// None: it took longer than `most`, or was stopped.
+/// Waits until the process has ended. None if it took longer than `timeout`, or `should_stop` became true: the
+/// process then still runs.
 fn wait_for_exit(
     child: &mut Child,
     timeout: Duration,
@@ -291,9 +296,10 @@ fn wait_for_exit(
     }
 }
 
-/// Lets it end what it says to the Digitakt first.
+/// Ends the process. It is asked to end first, so that it can finish what it is sending to the Digitakt, and forced
+/// to if it doesn't.
 fn stop_process(child: &mut Child) {
-    // SAFETY: the child hasn't been waited for to its end, so the number is still its own.
+    // SAFETY: nobody has waited for the end of this process yet, so its number can't have gone to another process.
     unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
     if !matches!(wait_for_exit(child, EXIT_TIMEOUT, &AtomicBool::new(false)), Ok(Some(_))) {
         let _ = child.kill();
@@ -301,8 +307,9 @@ fn stop_process(child: &mut Child) {
     }
 }
 
-/// `name` as the Digitakt can have it: only characters of Windows-1252, and at most `most` of them. (Elektroid
-/// changes the whole path for one that isn't, and then it leads to another folder.)
+/// The name as the Digitakt can have it: at most `max_chars` characters, all from the character set Windows-1252,
+/// with "-" for any others. (If there were another one, Elektroid would change the whole path, and it would lead to
+/// another folder.)
 fn digitakt_name(name: &str, max_chars: usize) -> String {
     const EXTRA_CHARS: &str = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
     let is_known = |character: char| {
@@ -319,7 +326,8 @@ fn digitakt_name(name: &str, max_chars: usize) -> String {
     name.trim().trim_end_matches('.').trim_end().to_owned()
 }
 
-/// The name in a line such as "F   42.41KiB 0a0c69dd Kick 1".
+/// The name in a line of Elektroid's list of files, such as "F   42.41KiB 0a0c69dd Kick 1". The line begins with F
+/// for a file and D for a folder.
 fn name_in_line(line: &str) -> Option<String> {
     let rest = line.strip_prefix(['F', 'D'])?.trim_start();
     let (_size, rest) = rest.split_once(' ')?;
@@ -327,7 +335,7 @@ fn name_in_line(line: &str) -> Option<String> {
     Some(name.trim_end().to_owned())
 }
 
-/// The last thing that went wrong: "ERROR:file.c:12:function: Error: This" is "This".
+/// The message in the last error that Elektroid wrote: "This" from "ERROR:file.c:12:function: Error: This".
 fn last_error(errors: &str) -> String {
     let line = errors.lines().rev().find(|line| line.starts_with("ERROR:")).unwrap_or_else(|| errors.trim());
     let text = line.split_once(": ").map_or(line, |(_, text)| text);
@@ -343,7 +351,8 @@ mod tests {
 
     fn ignore_progress(_: usize, _: usize) {}
 
-    /// A stand-in for Elektroid, whose Digitakt is a folder. It never sends to a real one.
+    /// A script that takes the place of `elektroid-cli` in the tests, with a folder as its Digitakt. Nothing is sent
+    /// to a real one. A sound with "Bad", "Pull", "Lose", "Quiet" or "Slow" in its name fails, each in its own way.
     const FAKE_ELEKTROID: &str = r#"#!/bin/sh
 D="$(dirname "$0")/device"
 path() { echo "$D/${1#*:}"; }
@@ -401,7 +410,7 @@ esac
         sent
     }
 
-    /// All files on the stand-in's Digitakt.
+    /// The names of all files in a folder on the fake Digitakt.
     fn names_on_fake(temp_dir: &TempDir, folder: &str) -> Vec<String> {
         let entries = std::fs::read_dir(temp_dir.path().join("device").join(folder)).unwrap().flatten();
         let mut names: Vec<String> = entries.map(|entry| fsx::name_of(&entry.path())).collect();
@@ -432,14 +441,14 @@ esac
         let temp_dir = TempDir::new("digitakt-same");
         let elektroid = fake_elektroid(&temp_dir);
         let sounds = write_sounds(&temp_dir, &["Kick"]);
-        // The user's own folder, in other letters.
+        // The user already has a folder with the same name in capital letters.
         std::fs::create_dir_all(temp_dir.path().join("device/DIGISTIPH/My Kit")).unwrap();
         std::fs::write(temp_dir.path().join("device/DIGISTIPH/My Kit/01 Kick"), "mine").unwrap();
         assert_eq!(
             send_to_fake(&elektroid, &temp_dir, &sounds, "My Kit").unwrap().folder,
             "DIGISTIPH/My Kit 2"
         );
-        // Names that the Digitakt can't have, and long ones, twice.
+        // Names that the Digitakt can't have, and one that is too long. Each is sent twice, and gets two folders.
         let long_name = "A very long name of a kit that goes on";
         for name in ["キック", "Trap ♥", long_name] {
             let folders =
@@ -452,7 +461,7 @@ esac
                 );
             }
         }
-        // It gives another name than asked for, one that is there: nothing is sent.
+        // Here Elektroid says that it made the folder, but didn't. Then nothing is sent.
         let script = std::fs::read_to_string(&elektroid.0).unwrap();
         let changed_script = script.replace(r#"mkdir) mkdir -p "$(path "$2")""#, "mkdir) true");
         assert_ne!(script, changed_script);
@@ -465,7 +474,7 @@ esac
     #[test]
     fn names_for_the_digitakt() {
         assert_eq!(digitakt_name("01 Café – ½ på", 32), "01 Café – ½ på");
-        // The same, with the accent on its own.
+        // Here the accent is a character of its own. The result is the same.
         assert_eq!(digitakt_name("Cafe\u{301}", 32), "Café");
         assert_eq!(digitakt_name("01 日本 a/b:c", 32), "01 -- a-b-c");
         assert_eq!(digitakt_name("One two", 4), "One");
@@ -485,17 +494,17 @@ esac
         let failed =
             vec![("Bad.wav".into(), "No room".into()), ("Quiet.wav".into(), "Unexpected status".into())];
         assert_eq!((sent.sound_count, sent.failed), (2, failed));
-        // It said that all is well, but the sound isn't there.
+        // Elektroid said that all went well, but the sound isn't on the Digitakt.
         let sent =
             send_to_fake(&elektroid, &temp_dir, &write_sounds(&temp_dir, &["Kick", "Lose"]), "B").unwrap();
         assert_eq!(
             (sent.sound_count, sent.failed),
             (1, vec![("Lose.wav".into(), t!("digitakt_2.not_shown"))])
         );
-        // One that can't be read.
+        // A sound file that can't be read.
         let missing_sound = [(1, temp_dir.path().join("gone.wav"))];
         assert_eq!(send_to_fake(&elektroid, &temp_dir, &missing_sound, "C").unwrap().failed.len(), 1);
-        // The cable comes out: the rest isn't tried. What was sent is still told.
+        // The cable is pulled out: the remaining sounds aren't tried. The one that was sent still counts.
         let sent =
             send_to_fake(&elektroid, &temp_dir, &write_sounds(&temp_dir, &["Kick", "Pull", "Snare"]), "D")
                 .unwrap();
@@ -513,7 +522,7 @@ esac
             (write_sounds(&temp_dir, &["Kick", "Slow", "Snare"]), AtomicBool::new(false), Instant::now());
         let sent = std::thread::scope(|scope| {
             scope.spawn(|| {
-                // (Until the second is on its way.)
+                // (Waits until the second sound is being sent.)
                 while !temp_dir.path().join("device.slow").exists()
                     && started.elapsed() < Duration::from_secs(20)
                 {
@@ -534,7 +543,7 @@ esac
         });
         assert!(sent.was_stopped && sent.sound_count == 1 && sent.failed.is_empty(), "{sent:?}");
         assert!(started.elapsed() < Duration::from_secs(20));
-        // Or by the time.
+        // It is also ended when it takes too long.
         let slow_upload = ["elektron:sample:ul", "Slow", "3:/"];
         let result = elektroid.run(&slow_upload, Duration::from_millis(100), &AtomicBool::new(false));
         assert!(matches!(result, Err(Error::NoAnswer)));

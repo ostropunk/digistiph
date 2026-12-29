@@ -29,7 +29,7 @@ impl Drop for TempDir {
     }
 }
 
-/// A sound that nothing is known of but its file.
+/// A sound in the library with this path, and nothing else known about it.
 pub fn sound_at_path(id: i64, path: &str) -> crate::library::Sound {
     let path = std::path::PathBuf::from(path);
     crate::library::Sound {
@@ -52,8 +52,9 @@ pub fn sound_at_path(id: i64, path: &str) -> crate::library::Sound {
     }
 }
 
-/// Runs a test where no file can be larger than `bytes`, as on a disk that is nearly full: in a process
-/// of its own, as that goes for all of it. `name`: the test's, with its modules.
+/// Runs `test` where no file can become larger than `max_bytes`, much as on a disk that is nearly full. The limit
+/// goes for a whole process, so the test runs in a new one. `test_name` is the name of the test function with its
+/// modules, such as "fsx::tests::a_copy": the new process runs only that one.
 pub fn run_with_file_size_limit(max_bytes: u64, test_name: &str, test: impl FnOnce()) {
     const LIMITED_TEST_VAR: &str = "DIGISTIPH_TEST_LITTLE_SPACE";
     if std::env::var_os(LIMITED_TEST_VAR).is_none() {
@@ -64,8 +65,8 @@ pub fn run_with_file_size_limit(max_bytes: u64, test_name: &str, test: impl FnOn
         return;
     }
     let limit = libc::rlimit { rlim_cur: max_bytes, rlim_max: max_bytes };
-    // SAFETY: plain calls, before the test does anything. A write that is too much is an error then,
-    // not the end of the process.
+    // SAFETY: these calls only read `limit`, and the test hasn't begun. The signal is ignored so that writing too
+    // much gives an error, and doesn't end the process.
     unsafe {
         libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
         assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);

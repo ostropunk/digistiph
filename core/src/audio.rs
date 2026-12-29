@@ -1,5 +1,5 @@
-//! Sound files: what a file's header says of it, its samples, and turning them into what the
-//! Digitakt II takes. Nothing here writes to a file (see `export`).
+//! Reads sound files: what a file's header says, and its samples. Converts the samples to another sample rate or
+//! number of channels, and makes the bytes of a WAV file from them. Nothing here writes to a file (see `export`).
 
 use std::fs::File;
 use std::path::Path;
@@ -13,10 +13,10 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-/// The files that count as sounds, by the ending of their names.
+/// The endings of file names that count as sounds.
 pub const SOUND_ENDINGS: &[&str] = &["wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "oga"];
 
-/// No more than this of a sound is read into memory: a recording of an hour would take gigabytes.
+/// The most seconds of a sound that are read into memory: a recording of an hour would take gigabytes.
 pub const MAX_SOUND_SECS: u32 = 10 * 60;
 
 /// Whether the file is a sound, by its name.
@@ -24,8 +24,8 @@ pub fn is_sound_file(path: &Path) -> bool {
     crate::fsx::has_ending(path, SOUND_ENDINGS)
 }
 
-/// Whether nothing in a folder with this name counts: hidden ones, and what macOS puts in zip files beside
-/// the files themselves.
+/// Whether a folder with this name is left out, with all that is in it: a hidden folder, or the one that macOS adds
+/// to zip files for its own use.
 pub fn is_skipped_folder(name: &str) -> bool {
     name.starts_with('.') || name == "__MACOSX"
 }
@@ -38,15 +38,17 @@ pub struct SoundInfo {
     pub bits: Option<u32>,
 }
 
-/// Samples, a frame's channels after each other.
+/// A sound in memory. Its samples are stored frame by frame: a frame is one sample for each channel, all from the
+/// same moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioData {
     pub rate: u32,
     pub channels: usize,
     pub samples: Vec<f32>,
-    /// The bits of each sample in the file, if it says so and the samples are still those in the file.
+    /// How many bits each sample has in the file. None if the file doesn't say, or if the samples have been
+    /// recalculated since they were read.
     pub bits: Option<u32>,
-    /// The file goes on: it is longer than what was asked for.
+    /// Whether only the beginning was read: the file is longer than was asked for, or reading was given up.
     pub is_cut: bool,
 }
 
@@ -68,7 +70,8 @@ pub enum Error {
     Unreadable(String),
 }
 
-/// A fault in a decoder, met by a file made to be odd, mustn't end the program.
+/// Runs `read`, and turns a panic in it into an error: a damaged file, or one made to do harm, may set off a fault in
+/// a decoder, and that mustn't end the program.
 fn catch_decoder_panic<T>(read: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
         .unwrap_or_else(|_| Err(Error::Unreadable(t!("sound.odd"))))
@@ -113,12 +116,12 @@ pub fn read_info(path: &Path) -> Result<SoundInfo, Error> {
     })
 }
 
-/// The file's samples, at most `longest` seconds of them.
+/// Reads the sound in a file, at most `max_secs` seconds of it.
 pub fn read_sound(path: &Path, max_secs: u32) -> Result<AudioData, Error> {
     read_sound_while(path, max_secs, &|| true)
 }
 
-/// The same, given up (as cut) once `is_wanted` says no.
+/// Reads as `read_sound` does, but stops as soon as `is_wanted` says no. The sound then has `is_cut` set.
 pub fn read_sound_while(
     path: &Path,
     max_secs: u32,
@@ -146,7 +149,7 @@ pub fn read_sound_while(
             let packet = match reader.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => break,
-                // A file that ends too early, or is spoilt further on: what there is plays.
+                // The file ends too early, or is damaged from here on: what has been read so far is used.
                 Err(e) => {
                     decode_error = Some(e);
                     break;
@@ -174,7 +177,7 @@ pub fn read_sound_while(
             if sound.channels == 0 {
                 (sound.rate, sound.channels) = (rate, channels);
             } else if (sound.rate, sound.channels) != (rate, channels) {
-                // It changes in the middle: another sound, joined to the first.
+                // The rate or the channels change here, so another sound begins: only the first one is read.
                 break;
             }
             decoded.copy_to_vec_interleaved(&mut packet_samples);
@@ -189,7 +192,8 @@ pub fn read_sound_while(
         if sound.samples.is_empty() {
             return Err(decode_error.map_or_else(no_sound_error, unreadable));
         }
-        // Files of numbers with a point may hold ones that aren't numbers.
+        // A file with floating-point samples may hold values that aren't numbers, or are infinite: they become
+        // silence.
         for sample in sound.samples.iter_mut().filter(|sample| !sample.is_finite()) {
             *sample = 0.0;
         }
@@ -197,10 +201,10 @@ pub fn read_sound_while(
     })
 }
 
-/// How many channels a sound gets.
+/// How many channels a sound gets when it is converted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChannelMode {
-    /// Mono stays mono, stereo stays stereo.
+    /// Mono stays mono, and stereo stays stereo. A sound with more channels becomes stereo.
     #[default]
     AsTheyAre,
     Mono,
@@ -231,15 +235,15 @@ impl ChannelMode {
     }
 }
 
-/// The sound with other channels: mono is the mean of all, stereo from mono the same on both sides,
-/// and of more than two channels the first two.
+/// The sound with the channels that `mode` asks for. Mono is the mean of all channels. Stereo from mono has the same
+/// on both sides, and stereo from more than two channels has the first two.
 pub fn with_channels(sound: AudioData, mode: ChannelMode) -> AudioData {
     let (from_count, to_count) = (sound.channels, mode.output_count(sound.channels));
     if from_count == to_count {
         return sound;
     }
     let frames = sound.samples.chunks_exact(from_count);
-    // (A mean has values between the steps of the file.)
+    // (A mean can fall between two values that the file's bits can hold, so it no longer has those bits.)
     let (samples, bits) = match to_count {
         1 => (frames.map(|frame| frame.iter().sum::<f32>() / from_count as f32).collect(), None),
         _ => (frames.flat_map(|frame| [frame[0], frame[1 % from_count]]).collect(), sound.bits),
@@ -247,7 +251,7 @@ pub fn with_channels(sound: AudioData, mode: ChannelMode) -> AudioData {
     AudioData { channels: to_count, samples, bits, ..sound }
 }
 
-/// The sound at another rate, as long as before.
+/// The sound converted to another sample rate. It lasts as long as before.
 pub fn at_rate(sound: AudioData, rate: u32) -> Result<AudioData, Error> {
     if sound.rate == rate || sound.frame_count() == 0 {
         return Ok(AudioData { rate, ..sound });
@@ -261,11 +265,12 @@ pub fn at_rate(sound: AudioData, rate: u32) -> Result<AudioData, Error> {
     Ok(AudioData { rate, samples: output.take_data(), bits: None, ..sound })
 }
 
-/// The beginning of a WAV file, up to the samples.
+/// The header of a WAV file: everything before the samples.
 fn wav_header(sound: &AudioData, bits: u16) -> Vec<u8> {
     let (channels, rate, sample_bytes) = (sound.channels as u16, sound.rate, bits / 8);
     let data_bytes = sound.samples.len() * usize::from(sample_bytes);
-    // (With what makes the length even, which the file's own length counts.)
+    // (The samples have to take an even number of bytes, so one more may follow them. The length of the whole file,
+    // which is in the header, counts that byte.)
     let padded_bytes = data_bytes + data_bytes % 2;
     let mut header = Vec::with_capacity(44 + padded_bytes);
     header.extend_from_slice(b"RIFF");
@@ -283,8 +288,8 @@ fn wav_header(sound: &AudioData, bits: u16) -> Vec<u8> {
     header
 }
 
-/// The bytes of a WAV file with 24 bits a sample: as much as a sound has here, so nothing needs to hide the
-/// rounding.
+/// The bytes of a WAV file with 24 bits a sample. The samples in memory are no more exact than that, so no noise is
+/// needed to hide the rounding, as it is in `to_wav_16`.
 pub fn to_wav_24(sound: &AudioData) -> Vec<u8> {
     let mut wav = wav_header(sound, 24);
     for sample in &sound.samples {
@@ -300,8 +305,8 @@ pub fn to_wav_24(sound: &AudioData) -> Vec<u8> {
 /// The bytes of a WAV file with 16 bits a sample.
 pub fn to_wav_16(sound: &AudioData) -> Vec<u8> {
     let mut wav = wav_header(sound, 16);
-    // Rounding to fewer steps makes a faint buzz that follows the sound; noise smaller than hearing
-    // hides it. Not for what has 16 bits already, which stays bit for bit, nor in silence.
+    // Rounding to 16 bits makes a faint buzz that follows the sound. Noise too faint to hear hides it (this is called
+    // dither). None is added to a sound that has 16 bits already, which stays the same bit for bit, nor to silence.
     let has_16_bits_already = sound.bits == Some(16);
     let mut seed = 0x9E37_79B9u32;
     let mut noise = || {
@@ -318,10 +323,11 @@ pub fn to_wav_16(sound: &AudioData) -> Vec<u8> {
     wav
 }
 
-/// The lowest and highest value in each part of a channel, for drawing it.
+/// The shape of one channel, for drawing it: the channel is divided into equal parts, and this has the lowest and
+/// the highest value in each.
 pub type Outline = Vec<(f32, f32)>;
 
-/// The outline of each channel, in `columns` equal parts.
+/// The outline of each channel, in `part_count` equal parts, or fewer if the sound has fewer frames.
 pub fn channel_outlines(sound: &AudioData, part_count: usize) -> Vec<Outline> {
     let (frames, channels) = (sound.frame_count(), sound.channels);
     let used_count = part_count.min(frames);
@@ -341,7 +347,8 @@ pub fn channel_outlines(sound: &AudioData, part_count: usize) -> Vec<Outline> {
     outlines
 }
 
-/// `outline` in fewer parts, `count`.
+/// The outline with another number of parts, usually fewer. Parts that are joined keep their lowest and highest
+/// value.
 pub fn narrow_outline(outline: &[(f32, f32)], part_count: usize) -> impl Iterator<Item = (f32, f32)> {
     let old_count = outline.len();
     (0..if old_count == 0 { 0 } else { part_count }).map(move |i| {
@@ -358,7 +365,7 @@ pub mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    /// A sine tone.
+    /// A sine tone, at half of full level.
     pub fn tone(rate: u32, channels: usize, seconds: f64, hz: f64) -> AudioData {
         let frames = (f64::from(rate) * seconds) as usize;
         let sample_at =
@@ -399,7 +406,7 @@ pub mod tests {
                     .zip(&read_back.samples)
                     .all(|(written, read)| (written - read).abs() <= 1.0 / 32768.0)
             );
-            // Once it has 16 bits it stays as it is, bit for bit.
+            // A sound that has 16 bits is written back the same, bit for bit.
             assert_eq!(to_wav_16(&read_back), std::fs::read(&file).unwrap());
         }
         let cut_sound = {
@@ -409,7 +416,7 @@ pub mod tests {
         assert!(cut_sound.is_ok_and(|sound| sound.is_cut && sound.frame_count() == 16000));
     }
 
-    /// Only samples that are still the file's own are written without noise.
+    /// `bits` is kept only while the samples are still the file's own: `to_wav_16` then adds no noise.
     #[test]
     fn changed_samples_have_no_bits() {
         let bits_after_mixing = |channels, mode| with_channels(tone(48000, channels, 0.1, 100.0), mode).bits;
@@ -447,14 +454,15 @@ pub mod tests {
         assert_eq!(mixed_samples(sound_of(3, &[1.0, 2.0, 3.0]), ChannelMode::AsTheyAre), (2, vec![1.0, 2.0]));
     }
 
-    /// As long, as loud, and the same tone.
+    /// A sound converted to another rate is as long and as loud as before, and has the same tone.
     #[test]
     fn another_rate_is_the_same_sound() {
         for from_rate in [22050, 44100, 96000] {
             let resampled = at_rate(tone(from_rate, 2, 1.0, 440.0), 48000).unwrap();
             assert_eq!((resampled.rate, resampled.channels), (48000, 2));
             assert!(resampled.frame_count().abs_diff(48000) <= 1, "{from_rate}: {}", resampled.frame_count());
-            // The tone in the middle: how much of it is there, how late it is, and what else is.
+            // Measures the tone in the middle of the sound: how loud it is, how late it comes, and what is there
+            // besides the tone.
             let (first_frame, frame_count) = (4800, 38400);
             let left_samples: Vec<f64> = (first_frame..first_frame + frame_count)
                 .map(|i| f64::from(resampled.samples[2 * i]))
@@ -473,7 +481,7 @@ pub mod tests {
                 .enumerate()
                 .map(|(i, sample)| (sample - sin * angle_at(i).sin() - cos * angle_at(i).cos()).abs());
             assert!((loudness - 0.5).abs() < 0.001, "{from_rate}: {loudness}");
-            // (Within one of the original's own samples, the same all through.)
+            // (It may come up to one sample of the original late or early, but no more.)
             assert!(
                 delay_frames.abs() <= 48000.0 / f64::from(from_rate),
                 "{from_rate}: {delay_frames} samples"
@@ -501,7 +509,7 @@ pub mod tests {
             std::fs::write(&file, bytes).unwrap();
             assert!(read_sound(&file, 10).is_err(), "{name}");
         }
-        // One that ends too early plays as far as it goes.
+        // A file that ends too early is read as far as it goes.
         let file = temp_dir.path().join("half.wav");
         std::fs::write(&file, &whole_wav[..whole_wav.len() / 2]).unwrap();
         assert!(read_sound(&file, 10).is_ok_and(|sound| sound.frame_count() > 2000));
@@ -512,7 +520,7 @@ pub mod tests {
     fn wav_24_keeps_every_sample() {
         let temp_dir = TempDir::new("audio-24");
         let file = temp_dir.path().join("a.wav");
-        // (An odd number of bytes.)
+        // (Five samples of three bytes are an odd number of bytes, so one byte has to be added.)
         let sound =
             AudioData { samples: vec![0.0, 0.5, -1.0, 1.0, -0.000_000_12], ..tone(44100, 1, 0.1, 440.0) };
         let bytes = to_wav_24(&sound);
