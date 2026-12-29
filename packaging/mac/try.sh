@@ -25,6 +25,21 @@ with open(f"{root}/With Cover/Cover.png", "wb") as f:
     f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">2I5B", 200, 200, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
 PY
 
+# `is_drawn PICTURE`: whether the middle of the screen has more than a few colours. A window that isn't drawn is black.
+is_drawn() {
+  sips -s format bmp "$1" --out "$HOME/picture.bmp" > /dev/null
+  python3 - "$HOME/picture.bmp" <<'PY'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+start, width, height, bits = struct.unpack_from("<I", data, 10)[0], *struct.unpack_from("<ii", data, 18), struct.unpack_from("<H", data, 28)[0]
+size, row = bits // 8, (width * bits + 31) // 32 * 4
+height = abs(height)
+colours = {data[start + y * row + x * size:][:3] for y in range(height // 4, height * 3 // 4, 3) for x in range(0, width, 3)}
+print(f"{len(colours)} colours in the middle of {width} x {height}")
+sys.exit(len(colours) < 10)
+PY
+}
+
 # `take_picture NAME GRID`: starts the app, takes a picture called NAME.png, and ends the app. GRID is true for tiles
 # and false for a list.
 take_picture() {
@@ -45,6 +60,15 @@ library=$(find "$HOME" -name library.db)
 sqlite3 "$library" "INSERT INTO roots VALUES('$HOME/Samples')"
 take_picture tiles true
 take_picture list false
+for renderer in cairo gl vulkan; do
+  GSK_RENDERER=$renderer GSK_DEBUG=renderer take_picture "list-$renderer" false || true
+done
 count=$(sqlite3 "$library" "SELECT count(*) FROM sounds")
 echo "$count sounds"
 [ "$count" = 6 ]
+is_all_drawn=true
+for picture in "$pictures"/*.png; do
+  echo "$picture"
+  is_drawn "$picture" || is_all_drawn=false
+done
+$is_all_drawn

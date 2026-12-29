@@ -35,6 +35,15 @@ jobs:
             ~/.cargo/registry
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      # (To compare with: GTK's own example.)
+      - run: |
+          mkdir -p window
+          GSK_DEBUG=renderer "$(brew --prefix gtk4)/bin/gtk4-widget-factory" > window/example.log 2>&1 &
+          sleep 12
+          screencapture -x window/example.png || true
+          kill $! || true
+          cat window/example.log
+          system_profiler SPDisplaysDataType
       - name: It starts and shows its window
         run: |
           # Move Homebrew away, to see that the app starts on a Mac without it.
