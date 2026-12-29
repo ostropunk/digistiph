@@ -1,7 +1,7 @@
 //! The questions the window asks: a name, how sounds are sorted, a machine, the library's folders, an export.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -283,8 +283,8 @@ pub fn machine(
 
     // Each place found, with its row if it has one.
     let places: Rc<RefCell<Vec<(MachinePlace, Option<adw::SwitchRow>)>>> = Rc::default();
-    // Those the user said no to stay so when the words change.
-    let refused: Rc<RefCell<HashSet<String>>> = Rc::default();
+    // What the user has said about a place stays so when the words change.
+    let answers: Rc<PlaceAnswers> = Rc::default();
     let search = Arc::new((sounds, roots, not));
     let nr = Rc::new(Cell::new(0u64));
     let look = {
@@ -295,7 +295,7 @@ pub fn machine(
             let (is_free, all) = (!is_taken(&typed), split_words(&typed, &words.text()));
             nr.set(nr.get() + 1);
             let (this, latest, search) = (nr.get(), nr.clone(), search.clone());
-            let (b, found, places, refused) = (b.clone(), found.clone(), places.clone(), refused.clone());
+            let (b, found, places, answers) = (b.clone(), found.clone(), places.clone(), answers.clone());
             glib::spawn_future_local(async move {
                 let find = move || {
                     let (sounds, roots, not) = &*search;
@@ -312,7 +312,7 @@ pub fn machine(
                 let more = (more > 0).then(|| tn!("machine.more_places", more));
                 found.set_description(more.as_deref());
                 for (i, place) in now.into_iter().enumerate() {
-                    let row = (i < MOST_PLACES).then(|| place_row(&place, &refused));
+                    let row = (i < MOST_PLACES).then(|| place_row(&place, &answers));
                     if let Some(row) = &row {
                         found.add(row);
                     }
@@ -366,21 +366,24 @@ pub fn machine(
     dialog.present(Some(parent));
 }
 
-/// The row of a place where a machine's sounds are. `refused`: the places that the user said no to.
-fn place_row(place: &MachinePlace, refused: &Rc<RefCell<HashSet<String>>>) -> adw::SwitchRow {
+/// The places that the user has turned on or off, by their names.
+type PlaceAnswers = RefCell<HashMap<String, bool>>;
+
+/// Whether a place counts: as the user said, or else as it was found.
+fn is_place_on(place: &MachinePlace, answers: &PlaceAnswers) -> bool {
+    answers.borrow().get(&place.name).copied().unwrap_or(place.is_on)
+}
+
+/// The row of a place where a machine's sounds are.
+fn place_row(place: &MachinePlace, answers: &Rc<PlaceAnswers>) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(glib::markup_escape_text(&place.name))
         .subtitle(tn!("count.sounds", place.sounds.len() + place.out.len()))
-        .active(place.is_on && !refused.borrow().contains(&place.name))
+        .active(is_place_on(place, answers))
         .build();
-    let (refused, name) = (refused.clone(), place.name.clone());
+    let (answers, name) = (answers.clone(), place.name.clone());
     row.connect_active_notify(move |r| {
-        let mut refused = refused.borrow_mut();
-        if r.is_active() {
-            refused.remove(&name)
-        } else {
-            refused.insert(name.clone())
-        };
+        answers.borrow_mut().insert(name.clone(), r.is_active());
     });
     row
 }
@@ -810,9 +813,22 @@ pub fn tell_all(parent: &impl IsA<gtk::Widget>, heading: &str, lines: &[String])
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_stays_as_the_user_said() {
+        let place = |is_on| MachinePlace { name: "Pack".into(), sounds: vec![], out: vec![], is_on };
+        let answers = PlaceAnswers::default();
+        assert!(is_place_on(&place(true), &answers) && !is_place_on(&place(false), &answers));
+        for said in [true, false] {
+            answers.borrow_mut().insert("Pack".into(), said);
+            assert_eq!([true, false].map(|is_on| is_place_on(&place(is_on), &answers)), [said, said]);
+        }
+    }
+
     #[test]
     fn spellings() {
-        assert_eq!(super::split_words("TR-909", "909, tr-909 ,, TR909"), ["TR-909", "909", "TR909"]);
-        assert!(super::split_words(" ", ",").is_empty());
+        assert_eq!(split_words("TR-909", "909, tr-909 ,, TR909"), ["TR-909", "909", "TR909"]);
+        assert!(split_words(" ", ",").is_empty());
     }
 }

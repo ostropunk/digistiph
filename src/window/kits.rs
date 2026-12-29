@@ -8,7 +8,7 @@ use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::panel::Act;
-use crate::{dialogs, ui};
+use crate::{dialogs, items, ui};
 use digistiph_core::library::{self, Collection, Item, Kind, SLOTS};
 use digistiph_core::{browse, fsx, settings};
 
@@ -140,7 +140,8 @@ impl Window {
             self.data.borrow().sounds.iter().filter(|s| s.path.parent() == Some(folder)).cloned().collect();
         browse::sort(&mut sounds, browse::SortBy::Name, false);
         // (Of a group the one that stands for it.)
-        let rows = self.rows(&self.data.borrow(), &browse::Filter::default(), sounds);
+        let mut rows = self.rows(&self.data.borrow(), &browse::Filter::default(), sounds);
+        rows.retain(|row| !matches!(row, items::Item::Part(_)));
         let ids: Vec<i64> =
             rows.iter().filter_map(|r| r.sound()).map(|s| s.id).take(SLOTS as usize).collect();
         let name = kit_name(folder);
@@ -238,11 +239,10 @@ impl Window {
         let (was_open, asked) = (self.panel.open_id() == Some(id), sounds.len());
         self.open.set(Some(id));
         let write = move |c: &rusqlite::Connection| library::add_items(c, id, &sounds, from);
-        self.change(t!("done.added"), write, move |w, (count, first)| {
+        self.change(t!("done.added"), write, move |w, (count, next)| {
             w.tell_added(is_kit, asked, count);
-            // The next one goes into the slot after.
-            if let Some(first) = first.filter(|_| is_kit && was_open) {
-                w.panel.choose((first + count as i64).min(SLOTS));
+            if let Some(next) = next.filter(|_| was_open) {
+                w.panel.choose(next);
             }
         });
     }

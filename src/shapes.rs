@@ -42,8 +42,8 @@ enum Job {
 }
 
 enum Read {
-    Shape(PathBuf, Vec<Outline>),
-    /// The number is the round they were looked for in.
+    /// The number is the round it was read in. So below.
+    Shape(PathBuf, Vec<Outline>, u64),
     Covers(PathBuf, Vec<gdk::Texture>, u64),
 }
 
@@ -59,6 +59,8 @@ struct Covers {
     left_out: Mutex<HashSet<PathBuf>>,
     /// Goes up when files may have changed: what was looked for before is out of date.
     round: AtomicU64,
+    /// The same for the shapes of sounds.
+    sound_round: AtomicU64,
 }
 
 /// What a folder's tile shows: its cover, or else some of those of the packs in it, from all through them.
@@ -123,9 +125,10 @@ impl Shapes {
                 while let Some(job) = next(&queue) {
                     let read = match job {
                         Job::Shape(path) => {
+                            let round = covers.sound_round.load(Ordering::SeqCst);
                             let sound = audio::read(&path, LONGEST_SECS);
                             let shape = sound.map(|s| audio::outlines(&s, COLUMNS)).unwrap_or_default();
-                            Read::Shape(path, shape)
+                            Read::Shape(path, shape, round)
                         }
                         Job::Covers(folder) => {
                             let round = covers.round.load(Ordering::SeqCst);
@@ -154,9 +157,13 @@ impl Shapes {
             while let Ok(read) = told.recv().await {
                 let Some(s) = weak.upgrade() else { return };
                 match read {
-                    Read::Shape(path, shape) => s.shape_has_come(path, Rc::new(shape)),
+                    // (If it is out of date, the tiles wait for the next: it has been asked for.)
+                    Read::Shape(path, shape, round) => {
+                        if round == s.on_disk.sound_round.load(Ordering::SeqCst) {
+                            s.shape_has_come(path, Rc::new(shape));
+                        }
+                    }
                     Read::Covers(folder, covers, round) => {
-                        // (If it is out of date, the tiles wait for the next: it has been asked for.)
                         if round == s.on_disk.round.load(Ordering::SeqCst) {
                             s.covers_have_come(folder, covers);
                         }
@@ -250,6 +257,7 @@ impl Shapes {
         self.on_disk.round.fetch_add(1, Ordering::SeqCst);
         self.covers.borrow_mut().clear();
         if sounds_changed {
+            self.on_disk.sound_round.fetch_add(1, Ordering::SeqCst);
             self.known.borrow_mut().clear();
         }
         let showing: Vec<Picture> = self.showing.borrow().iter().filter_map(|p| p.upgrade()).collect();

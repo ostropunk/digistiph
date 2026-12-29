@@ -142,8 +142,8 @@ fn kind(conn: &Connection, collection: i64) -> rusqlite::Result<Kind> {
 }
 
 /// Adds sounds: in a kit to the free slots, first the one at `from` and those after it, then from the
-/// start; in a pack at the end, but for those that are in it already. Gives how many had a place, and
-/// the first place.
+/// start; in a pack at the end, but for those that are in it already. Gives how many had a place, and in a
+/// kit the slot for the next one, if any is free.
 pub fn add_items(
     conn: &Connection,
     collection: i64,
@@ -169,7 +169,7 @@ pub fn add_items(
         st.execute([collection, *place, *sound])?;
         count += 1;
     }
-    Ok((count, places.first().copied().filter(|_| count > 0)))
+    Ok((count, places.get(count).copied().filter(|_| is_kit)))
 }
 
 /// Puts a sound in a slot, in place of what was in it.

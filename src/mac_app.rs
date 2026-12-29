@@ -24,7 +24,8 @@ pub fn prepare() {
         set("LANG", language.into());
         set("LC_NUMERIC", numbers.into());
     }
-    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    let mut path =
+        std::env::var_os("PATH").filter(|p| !p.is_empty()).unwrap_or_else(|| "/usr/bin:/bin".into());
     path.push(":");
     path.push(PROGRAMS);
     set("PATH", path);

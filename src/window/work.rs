@@ -433,7 +433,7 @@ impl Window {
         gtk::FileLauncher::new(Some(&gio::File::for_path(folder))).launch(
             Some(&self.window),
             gio::Cancellable::NONE,
-            |_| {},
+            self.tell_if_not_opened(),
         );
     }
 }

@@ -298,10 +298,11 @@ fn kits_have_16_slots_and_packs_an_order() {
     assert_eq!(free_collection_name(c, "Kit").unwrap(), "Kit 2");
     set_slot(c, kit, 3, ids[0]).unwrap();
     set_slot(c, kit, 17, ids[0]).unwrap();
-    assert_eq!(add_items(c, kit, &ids[1..4], 2).unwrap(), (3, Some(2)));
+    // (Slot 3 is taken. The next one goes into 6.)
+    assert_eq!(add_items(c, kit, &ids[1..4], 2).unwrap(), (3, Some(6)));
     assert_eq!(slots(c, kit), [(2, ids[1]), (3, ids[0]), (4, ids[2]), (5, ids[3])]);
     // More than there is room for; from slot 15 on, and then from the start.
-    assert_eq!(add_items(c, kit, &ids, 15).unwrap(), (12, Some(15)));
+    assert_eq!(add_items(c, kit, &ids, 15).unwrap(), (12, None));
     assert_eq!(slots(c, kit).len(), 16);
     assert_eq!(slots(c, kit)[0], (1, ids[2]));
     assert_eq!(add_items(c, kit, &ids, 1).unwrap(), (0, None));
@@ -321,7 +322,7 @@ fn kits_have_16_slots_and_packs_an_order() {
     assert_eq!(sampler(), Sampler::default());
     let pack = create_collection(c, "Pack", Kind::Pack, Default::default()).unwrap().unwrap();
     assert_eq!(add_items(c, pack, &ids[..3], 0).unwrap().0, 3);
-    assert_eq!(add_items(c, pack, &ids[2..5], 0).unwrap(), (2, Some(4)), "not twice");
+    assert_eq!(add_items(c, pack, &ids[2..5], 0).unwrap(), (2, None), "not twice");
     remove_item(c, pack, 1).unwrap();
     assert_eq!(slots(c, pack), [(1, ids[1]), (2, ids[2]), (3, ids[3]), (4, ids[4])]);
     swap_items(c, pack, 1, 4).unwrap();

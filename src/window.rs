@@ -857,11 +857,16 @@ impl Window {
         let Some((what, undo)) = self.undo.borrow_mut().pop() else { return };
         let (weak, writer) = (Rc::downgrade(self), self.writer.clone());
         glib::spawn_future_local(async move {
-            let done = writer.run(move |c| library::undo(c, &undo)).await;
+            let to_run = undo.clone();
+            let done = writer.run(move |c| library::undo(c, &to_run)).await;
             let Some(w) = weak.upgrade() else { return };
             match done {
                 Ok(()) => w.tell(&t!("window.undone", what = what)),
-                Err(e) => w.tell(&t!("error.library", error = e)),
+                Err(e) => {
+                    w.tell(&t!("error.library", error = e));
+                    // (So that it can be tried again.)
+                    w.undo.borrow_mut().push((what, undo));
+                }
             }
             w.reload();
         });
@@ -1029,12 +1034,21 @@ impl Window {
 
     fn show_in_files(&self, path: &Path) {
         let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+        launcher.open_containing_folder(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            self.tell_if_not_opened(),
+        );
+    }
+
+    /// Says why a folder couldn't be opened in the file manager.
+    fn tell_if_not_opened(&self) -> impl FnOnce(Result<(), glib::Error>) + 'static {
         let weak = self.toasts.downgrade();
-        launcher.open_containing_folder(Some(&self.window), gio::Cancellable::NONE, move |done| {
+        move |done| {
             if let (Err(e), Some(t)) = (done, weak.upgrade()) {
                 t.add_toast(adw::Toast::new(&glib::markup_escape_text(&e.to_string())));
             }
-        });
+        }
     }
 
     fn hear(self: &This, event: Event) {
