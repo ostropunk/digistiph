@@ -28,6 +28,29 @@ impl Drop for TempDir {
     }
 }
 
+/// A sound that nothing is known of but its file.
+pub fn sound(id: i64, path: &str) -> crate::library::Sound {
+    let path = std::path::PathBuf::from(path);
+    crate::library::Sound {
+        id,
+        name: crate::fsx::stem_of(&path),
+        path,
+        folder: "".into(),
+        seconds: None,
+        rate: None,
+        channels: None,
+        bits: None,
+        instrument: "".into(),
+        genre: "".into(),
+        kind: "".into(),
+        is_favourite: false,
+        added: 0,
+        machines: vec![],
+        tags: vec![],
+        search: String::new(),
+    }
+}
+
 /// Runs a test where no file can be larger than `bytes`, as on a disk that is nearly full: in a process
 /// of its own, as that goes for all of it. `name`: the test's, with its modules.
 pub fn with_room_for(bytes: u64, name: &str, test: impl FnOnce()) {

@@ -1,14 +1,15 @@
 //! Which sounds show, how many there are of each sort, and in what order. All in memory.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::classify;
+use crate::groups::Row;
 use crate::library::{Kind, Named, Sound};
+use crate::{classify, groups};
 
 /// The groups that sounds are filtered by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,6 +52,8 @@ pub struct Filter {
     pub text: String,
     pub favourites: bool,
     pub folder: Option<PathBuf>,
+    /// The group that is open, whose sounds show one by one.
+    pub group: Option<groups::Id>,
     pub chosen: HashMap<Facet, HashSet<Value>>,
 }
 
@@ -354,28 +357,58 @@ pub fn sort(sounds: &mut [Arc<Sound>], by: SortBy, reverse: bool) {
     }
 }
 
+/// Puts instruments where their own names belong among sounds that are in order by name: their files' names may
+/// begin with a number. (Other groups are named as their files are.)
+pub fn sort_groups(rows: Vec<Row>, reverse: bool) -> Vec<Row> {
+    let is_instrument = |r: &Row| matches!(r, Row::Group(g) if !g.notes.is_empty());
+    let (groups, others): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(is_instrument);
+    let turn = |o: Ordering| if reverse { o.reverse() } else { o };
+    let mut groups: Vec<(String, Row)> = groups.into_iter().map(|g| (name_key(g.name()), g)).collect();
+    groups.sort_by(|(a, _), (b, _)| turn(a.cmp(b)));
+    let mut out = Vec::with_capacity(others.len() + groups.len());
+    let mut others = VecDeque::from(others);
+    for (key, group) in groups {
+        let at = others.partition_point(|r| turn(name_key(r.name()).cmp(&key)).is_lt());
+        out.extend(others.drain(..at));
+        out.push(group);
+    }
+    out.extend(others);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn groups_go_by_their_own_names() {
+        let names =
+            ["1 Deep C1", "2 Deep C2", "3 Deep C3", "4 Zap C1", "5 Zap C2", "6 Zap C3", "Clap", "Kick"];
+        let mut sounds: Vec<_> =
+            names.iter().enumerate().map(|(i, n)| sound(i as i64, n, "", "", &[])).collect();
+        let groups = groups::Groups::find(&sounds);
+        let mut show = |reverse| {
+            sort(&mut sounds, SortBy::Name, reverse);
+            sort_groups(groups.rows(sounds.clone()), reverse)
+                .iter()
+                .map(|r| r.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(show(false), ["Clap", "Deep", "Kick", "Zap"]);
+        assert_eq!(show(true), ["Zap", "Kick", "Deep", "Clap"]);
+    }
+
     fn sound(id: i64, name: &str, instrument: &str, genre: &str, machines: &[i64]) -> Arc<Sound> {
         Arc::new(Sound {
-            id,
-            path: format!("/s/{genre}/{name}.wav").into(),
-            name: name.into(),
             folder: genre.into(),
             seconds: (id != 3).then_some(id as f64),
-            rate: None,
-            channels: None,
-            bits: None,
             instrument: instrument.into(),
             genre: genre.into(),
-            kind: "".into(),
             is_favourite: id == 2,
             added: id,
             machines: machines.into(),
-            tags: vec![],
             search: format!("{name}\n{genre}").to_lowercase(),
+            ..crate::testutil::sound(id, &format!("/s/{genre}/{name}.wav"))
         })
     }
 

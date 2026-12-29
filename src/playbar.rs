@@ -377,9 +377,9 @@ impl PlayBar {
         self.set_playing(false);
     }
 
-    /// The sounds of the open kit are read, so that its keys are heard at once.
-    pub fn set_kit(&self, sounds: Vec<PathBuf>) {
-        self.player.set_kit(sounds);
+    /// What the keys play is read, so that it is heard at once: the open kit's sounds, and the notes of a group.
+    pub fn set_keys(&self, kit: Vec<PathBuf>, instrument: Vec<PathBuf>) {
+        self.player.set_keys(kit, instrument);
     }
 
     /// A key goes down that plays this sound, along with those of the other keys.

@@ -20,6 +20,7 @@ use rusqlite::Connection;
 use crate::browse::{self, Filter, SortBy};
 use crate::filterbar::FilterBar;
 use crate::grid::Grid;
+use crate::groups::{Group, Groups};
 use crate::items;
 use crate::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
 use crate::list::SoundList;
@@ -37,6 +38,7 @@ const MOST_UNDO: usize = 100;
 /// Everything the window shows of the library, read at one time.
 struct Data {
     sounds: Vec<Arc<Sound>>,
+    groups: Arc<Groups>,
     machines: Vec<Named>,
     tags: Vec<Named>,
     collections: Vec<Collection>,
@@ -51,7 +53,13 @@ struct Data {
 
 /// `before`: the sounds as they were. What hasn't changed stays the same object, so that the list needn't be
 /// made anew.
-fn read(db: &Path, sort: (SortBy, bool), open: Option<i64>, before: &[Arc<Sound>]) -> rusqlite::Result<Data> {
+fn read(
+    db: &Path,
+    sort: (SortBy, bool),
+    open: Option<i64>,
+    before: &[Arc<Sound>],
+    groups: &Arc<Groups>,
+) -> rusqlite::Result<Data> {
     let conn = library::open_to_read(db)?;
     let mut sounds = library::sounds(&conn)?;
     keep_same(before, &mut sounds);
@@ -60,6 +68,7 @@ fn read(db: &Path, sort: (SortBy, bool), open: Option<i64>, before: &[Arc<Sound>
     let open = collections.iter().find(|c| Some(c.id) == open).cloned();
     Ok(Data {
         open: open.map(|c| library::items(&conn, c.id).map(|items| (c, items))).transpose()?,
+        groups: Groups::find_again(groups, &sounds),
         sounds,
         machines: library::machines(&conn)?,
         tags: library::tags(&conn)?,
@@ -79,8 +88,9 @@ pub struct Window {
     show_all: gtk::Button,
     /// The filters, the way to the folder, and how many sounds there are.
     count_line: gtk::Box,
-    /// The folder that shows and those it is in, from the library's own on; none before the first time.
-    way: RefCell<Option<Vec<PathBuf>>>,
+    /// The folder that shows and those it is in, from the library's own on, and the name of the group that is
+    /// open; none before the first time.
+    way: RefCell<Option<(Vec<PathBuf>, Option<String>)>>,
     way_box: adw::WrapBox,
     /// Tells of packs in zip files.
     zip_banner: adw::Banner,
@@ -96,6 +106,10 @@ pub struct Window {
     midi: std::cell::OnceCell<Rc<Midi>>,
     /// Whether its keys play the slots of the open kit, not the sound in the player.
     midi_plays_kit: Cell<bool>,
+    /// The group that was chosen last, if it has notes: each MIDI key plays the nearest one.
+    instrument: RefCell<Option<Rc<Group>>>,
+    /// Puts off reading its notes until the choice rests.
+    resting: ui::Rest,
     /// The computer's keys that are down and play slots, by their place on the keyboard.
     slot_keys: RefCell<HashSet<u32>>,
     work_bar: gtk::Revealer,
@@ -201,6 +215,8 @@ impl Window {
                 bar: PlayBar::new(),
                 midi: Default::default(),
                 midi_plays_kit: Cell::new(settings::midi_plays_kit()),
+                instrument: RefCell::default(),
+                resting: ui::Rest::default(),
                 slot_keys: RefCell::default(),
                 work_bar: gtk::Revealer::builder()
                     .transition_type(gtk::RevealerTransitionType::SlideUp)
@@ -216,6 +232,7 @@ impl Window {
                 conn,
                 scanner,
                 data: RefCell::new(Data {
+                    groups: Arc::default(),
                     sounds: vec![],
                     machines: vec![],
                     tags: vec![],
@@ -294,13 +311,18 @@ impl Window {
         let header = adw::HeaderBar::builder().title_widget(&self.search).build();
         header.pack_start(&ui::icon_button("sidebar-show-symbolic", &t!("window.sidebar"), "win.sidebar"));
         header.pack_end(&menu_button);
-        let grid_button = gtk::ToggleButton::builder()
-            .icon_name("view-grid-symbolic")
-            .action_name("win.grid")
-            .focus_on_click(false)
-            .build();
-        ui::set_label(&grid_button, &t!("window.grid"));
-        header.pack_end(&grid_button);
+        for (icon, action, label) in [
+            ("view-grid-symbolic", "win.grid", t!("window.grid")),
+            ("view-paged-symbolic", "win.groups", t!("window.groups")),
+        ] {
+            let button = gtk::ToggleButton::builder()
+                .icon_name(icon)
+                .action_name(action)
+                .focus_on_click(false)
+                .build();
+            ui::set_label(&button, &label);
+            header.pack_end(&button);
+        }
         header.pack_end(&ui::icon_button("edit-undo-symbolic", &t!("window.undo"), "win.undo"));
 
         let line = gtk::Box::builder()
@@ -460,6 +482,7 @@ impl Window {
         on_folder("open-folder", |w, folder| w.launch_folder(&folder));
         on_folder("show-in-files", |w, path| w.show_in_files(&path));
         on_folder("kit-from-folder", |w, folder| w.kit_from_folder(&folder));
+        self.window.add_action(&ui::action_with("open-group", self, |w, id: String| w.open_group(id.into())));
         let on_collection = |name: &str, f: fn(&This, i64)| {
             self.window.add_action(&ui::action_with(name, self, move |w, id: i64| f(w, id)))
         };
@@ -474,6 +497,12 @@ impl Window {
         self.window.add_action(&ui::switch_action("grid", settings::shows_grid(), move |on| {
             if let Some(w) = weak.upgrade() {
                 w.set_grid(on);
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        self.window.add_action(&ui::switch_action("groups", settings::groups(), move |on| {
+            if let Some(w) = weak.upgrade() {
+                w.set_groups(on);
             }
         }));
         let bar = Rc::downgrade(&self.bar);
@@ -506,7 +535,9 @@ impl Window {
         self.search.connect_search_changed(move |s| {
             let Some(w) = weak.upgrade() else { return };
             let filter = Filter { text: s.text().trim().to_owned(), ..w.filter.borrow().clone() };
-            w.set_filter(filter);
+            if filter.text != w.filter.borrow().text {
+                w.set_filter(Filter { group: None, ..filter });
+            }
         });
         // From the search on to what it found.
         let down = gtk::EventControllerKey::new();
@@ -573,6 +604,7 @@ impl Window {
             if let (1, Some(sound)) = w.items().first_chosen() {
                 w.hear_sound(&sound.path, w.is_on("play-at-once"));
             }
+            w.set_instrument(w.items().chosen_group());
         });
         let weak = Rc::downgrade(self);
         items.connect_menu(move |x, y| {
@@ -605,6 +637,7 @@ impl Window {
     fn activate(self: &This, at: u32) {
         match self.items().at(at) {
             Some(items::Item::Tile(tile)) => self.open_place(&tile.place),
+            Some(items::Item::Group(group)) => self.open_group(group.id.clone()),
             _ if self.panel.open_id().is_some() => self.add_to_open(),
             _ => self.bar.play_again(),
         }
@@ -661,9 +694,13 @@ impl Window {
         let nr = self.reading.get() + 1;
         self.reading.set(nr);
         let (db, sort, weak) = (self.db.clone(), self.list.sort(), Rc::downgrade(self));
-        let (open, before) = (self.open.get(), self.data.borrow().sounds.clone());
+        let open = self.open.get();
+        let (before, groups) = {
+            let data = self.data.borrow();
+            (data.sounds.clone(), data.groups.clone())
+        };
         glib::spawn_future_local(async move {
-            let read = gio::spawn_blocking(move || read(&db, sort, open, &before)).await;
+            let read = gio::spawn_blocking(move || read(&db, sort, open, &before, &groups)).await;
             let Some(w) = weak.upgrade().filter(|w| w.reading.get() == nr) else { return };
             match read {
                 Ok(Ok(mut data)) => {
@@ -680,6 +717,8 @@ impl Window {
                     {
                         w.filter.borrow_mut().forget_all_but(facet, there);
                     }
+                    // (Its files may have gone.)
+                    w.filter.borrow_mut().group.take_if(|id| data.groups.name(id).is_none());
                     w.data.replace(data);
                     if w.open.get() == open {
                         w.show_collection(read);
@@ -701,7 +740,17 @@ impl Window {
     fn show(self: &This) {
         let data = self.data.borrow();
         let filter = self.filter.borrow().clone();
-        let shown = browse::show(&data.sounds, &filter);
+        let of_group = filter.group.as_ref().map(|id| {
+            let mut sounds = data.groups.open(id, &data.sounds);
+            // (They come by note, which is better than by name.)
+            match self.list.sort() {
+                (SortBy::Name, false) => {}
+                (SortBy::Name, true) => sounds.reverse(),
+                (by, reverse) => browse::sort(&mut sounds, by, reverse),
+            }
+            sounds
+        });
+        let shown = browse::show(of_group.as_ref().unwrap_or(&data.sounds), &filter);
         let (all, count) = (data.sounds.len(), shown.sounds.len());
         self.title.set_text(&if count == all {
             tn!("count.sounds", all)
@@ -721,7 +770,8 @@ impl Window {
         self.enable("undo", !self.undo.borrow().is_empty());
         self.enable("add-heard", self.bar.current().is_some());
         self.show_open(&data.collections);
-        self.show_way(filter.folder.as_deref(), &data.roots);
+        let group = filter.group.as_ref().and_then(|id| data.groups.name(id));
+        self.show_way(filter.folder.as_deref(), &data.roots, group);
         let contents = Contents {
             filter: &filter,
             counts: &shown.counts,
@@ -735,11 +785,12 @@ impl Window {
         let items = if is_grid {
             self.grid_items(&data, &filter, shown.sounds)
         } else {
-            shown.sounds.into_iter().map(items::Item::Sound).collect()
+            self.rows(&data, &filter, shown.sounds)
         };
         drop(data);
         let begins = self.shown_filter.replace(filter.clone()) != filter;
         self.items().set(items, begins);
+        self.set_instrument(self.items().chosen_group());
     }
 
     fn set_filter(self: &This, filter: Filter) {
@@ -750,7 +801,7 @@ impl Window {
     }
 
     fn pick(self: &This, pick: Pick) {
-        let mut filter = self.filter.borrow().clone();
+        let mut filter = Filter { group: None, ..self.filter.borrow().clone() };
         match pick {
             Pick::All => return WidgetExt::activate_action(&self.window, "win.show-all", None).unwrap_or(()),
             Pick::Favourites => filter.favourites = !filter.favourites,
@@ -812,7 +863,7 @@ impl Window {
     }
 
     fn favourite(self: &This) {
-        let chosen = self.items().chosen();
+        let chosen = self.items().chosen_all();
         if chosen.is_empty() {
             return;
         }
@@ -822,7 +873,7 @@ impl Window {
     }
 
     fn correct(self: &This) {
-        let sounds = self.items().chosen();
+        let sounds = self.items().chosen_all();
         if sounds.is_empty() {
             return;
         }
@@ -932,6 +983,9 @@ impl Window {
         };
         let menu = gio::Menu::new();
         let section = |items: &[(String, String)]| menu.append_section(None, &ui::menu(items));
+        if let Some(group) = self.items().chosen_group() {
+            section(&[(t!("menu.open"), ui::action_on("win.open-group", &&*group.id))]);
+        }
         section(&[
             (t!("menu.correct"), "win.correct".into()),
             (t!("menu.favourite"), "win.favourite".into()),

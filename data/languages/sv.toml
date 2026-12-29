@@ -150,6 +150,7 @@ no_tag = "Inga taggar"
 unknown = "Okänt"
 
 [count]
+notes = { one = "{count} ton", other = "{count} toner" }
 sounds = { one = "{count} ljud", other = "{count} ljud" }
 shown = { one = "{count} ljud av {all}", other = "{count} ljud av {all}" }
 
@@ -173,6 +174,7 @@ added = "Tillagt"
 busy = "Något håller på att packas upp, exporteras eller skickas. Försök igen när det är klart."
 stopping = "Stoppar…"
 library = "Bibliotek"
+groups = "Toner och format av samma ljud som ett"
 grid = "Mappar och paket som rutor"
 search = "Sök bland namn och mappar"
 add = "Lägg till"
@@ -323,6 +325,7 @@ comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till 
 
 [keys]
 mute = "Ljud på eller av"
+groups = "Toner och format av ett ljud som ett, eller varje fil"
 grid = "Rutor eller lista"
 folder_up = "Upp till mappen runt den här"
 next_sound = "Nästa eller föregående ljud"

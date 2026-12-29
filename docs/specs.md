@@ -1,7 +1,7 @@
 # How Digistiph is built
 
 Rust 2024. `src/` has three parts: the core, which knows nothing of GTK (`library`, `scanner`, `classify`, `audio`,
-`browse`, `zips`, `export`, `digitakt`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
+`browse`, `groups`, `zips`, `export`, `digitakt`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
 `filterbar`, `panel`, `playbar`, `dialogs`). The list and the grid share `items` (the model, what is chosen, dragging), and
 the sidebar and the filters share `rows`. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there.
 
@@ -21,10 +21,21 @@ MIDI comes through ALSA's sequencer, on the window's thread. A device is connect
 nothing is sent: a program such as Elektroid needs the Digitakt's port alone, and gets "device busy" otherwise.
 
 What the keys play is mixed from memory: a kit's sounds are read when it is opened, up to 160 MB of them, and as much
-again is kept of other sounds that played last. Other
+again is kept of other sounds that played last. If there is a MIDI keyboard, the notes of a chosen group are read too,
+from middle C outwards, up to 200 seconds of them. Other
 pitches are made by reading along a cubic curve between the samples.
 
 Whether the computer's sound is off is heard from `pactl subscribe`. Without `pactl` it counts as on.
+
+## Groups
+
+`groups` finds files of the same sound by their names each time the library is read, if any file has changed; nothing is
+kept in the library file. For 166 000 sounds that takes under a second, off the window's thread.
+
+- **Formats:** paths that are the same without "16 bit", "24-bit stereo" and the like, sounds as long as each other
+  (within 0.05 s), and no two with the same bits and channels.
+- **Notes:** files in one folder whose names differ only in a note, such as "F#2", and in a number or a code. C3 is note
+  60. Numbers before the note have to go up with it, or be the same.
 
 ## Zip files
 

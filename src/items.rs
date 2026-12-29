@@ -12,6 +12,7 @@ use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gdk, gio, glib};
 
 use crate::browse::Tile;
+use crate::groups::{Group, Row};
 use crate::library::Sound;
 use crate::ui;
 
@@ -19,6 +20,7 @@ use crate::ui;
 #[derive(Clone, Debug)]
 pub enum Item {
     Sound(Arc<Sound>),
+    Group(Rc<Group>),
     Tile(Rc<Tile>),
 }
 
@@ -26,13 +28,45 @@ impl Item {
     fn is_same(&self, other: &Item) -> bool {
         match (self, other) {
             (Item::Sound(a), Item::Sound(b)) => Arc::ptr_eq(a, b),
+            (Item::Group(a), Item::Group(b)) => a == b,
             (Item::Tile(a), Item::Tile(b)) => a == b,
             _ => false,
         }
     }
 
+    /// The sound, or the one that stands for a group.
     pub fn sound(&self) -> Option<&Arc<Sound>> {
-        if let Item::Sound(s) = self { Some(s) } else { None }
+        match self {
+            Item::Sound(s) => Some(s),
+            Item::Group(g) => Some(&g.sound),
+            Item::Tile(_) => None,
+        }
+    }
+
+    /// The sound, or all of a group.
+    pub fn sounds(&self) -> &[Arc<Sound>] {
+        match self {
+            Item::Sound(s) => std::slice::from_ref(s),
+            Item::Group(g) => &g.sounds,
+            Item::Tile(_) => &[],
+        }
+    }
+
+    pub fn group(&self) -> Option<&Rc<Group>> {
+        if let Item::Group(g) = self { Some(g) } else { None }
+    }
+
+    pub fn is_favourite(&self) -> bool {
+        !self.sounds().is_empty() && self.sounds().iter().all(|s| s.is_favourite)
+    }
+}
+
+impl From<Row> for Item {
+    fn from(row: Row) -> Item {
+        match row {
+            Row::One(s) => Item::Sound(s),
+            Row::Group(g) => Item::Group(Rc::new(g)),
+        }
     }
 }
 
@@ -128,7 +162,7 @@ impl Items {
         self.on_menu.replace(Some(Box::new(f)));
     }
 
-    /// Shows these. The sounds that were chosen stay so, as far as they are among them. `begins`: it is another
+    /// Shows these. The sounds that were chosen stay so, as far as they are among them, also in a group. `begins`: it is another
     /// place, or another filter, so what shows is its beginning, or what is chosen.
     pub fn set(&self, items: Vec<Item>, begins: bool) {
         // Only what differs is told of: the rows before and after stay as they are.
@@ -142,10 +176,16 @@ impl Items {
         if (removed, added) == (0, 0) {
             return;
         }
-        let chosen: HashSet<i64> = self.chosen().iter().map(|s| s.id).collect();
+        let were = self.chosen_items();
+        let chosen: HashSet<i64> = were.iter().filter_map(|i| i.sound()).map(|s| s.id).collect();
+        // (Another sound may stand for the group now.)
+        let groups: HashSet<_> = were.iter().filter_map(Item::group).map(|g| &g.id).collect();
         let has_focus = ui::focus_in(&self.view).is_some();
         self.is_restoring.set(true);
-        let is_chosen = |i: &Item| i.sound().is_some_and(|s| chosen.contains(&s.id));
+        let is_chosen = |i: &Item| {
+            i.sounds().iter().any(|s| chosen.contains(&s.id))
+                || i.group().is_some_and(|g| groups.contains(&g.id))
+        };
         let places: Vec<u32> =
             items.iter().enumerate().filter(|(_, i)| is_chosen(i)).map(|(at, _)| at as u32).collect();
         let (before, after) = (self.model.n_items(), items.len() as u32);
@@ -170,13 +210,30 @@ impl Items {
         self.model.imp().items.borrow().get(position as usize).cloned()
     }
 
-    pub fn chosen(&self) -> Vec<Arc<Sound>> {
+    /// What is chosen, but for tiles.
+    fn chosen_items(&self) -> Vec<Item> {
         let items = self.model.imp().items.borrow();
         let set = self.selection.selection();
         let places =
             gtk::BitsetIter::init_first(&set).map(|(rest, first)| std::iter::once(first).chain(rest));
-        let sound = |at: u32| items.get(at as usize)?.sound().cloned();
-        places.into_iter().flatten().filter_map(sound).collect()
+        let item = |at: u32| items.get(at as usize).filter(|i| i.sound().is_some()).cloned();
+        places.into_iter().flatten().filter_map(item).collect()
+    }
+
+    /// The chosen sounds; of a group the one that stands for it.
+    pub fn chosen(&self) -> Vec<Arc<Sound>> {
+        self.chosen_items().iter().filter_map(|i| i.sound().cloned()).collect()
+    }
+
+    /// The chosen sounds, with all of each group.
+    pub fn chosen_all(&self) -> Vec<Arc<Sound>> {
+        self.chosen_items().iter().flat_map(|i| i.sounds().to_vec()).collect()
+    }
+
+    /// The group that is chosen, if it is all that is.
+    pub fn chosen_group(&self) -> Option<Rc<Group>> {
+        let set = self.selection.selection();
+        self.at(set.minimum()).filter(|_| set.size() == 1)?.group().cloned()
     }
 
     /// How many sounds are chosen, and the first of them.
@@ -196,7 +253,7 @@ impl Items {
         let set = gtk::Bitset::new_empty();
         let items = self.model.imp().items.borrow();
         for (at, _) in
-            items.iter().enumerate().filter(|(_, i)| i.sound().is_some_and(|s| ids.contains(&s.id)))
+            items.iter().enumerate().filter(|(_, i)| i.sounds().iter().any(|s| ids.contains(&s.id)))
         {
             set.add(at as u32);
         }
@@ -207,9 +264,8 @@ impl Items {
         self.is_restoring.set(false);
     }
 
-    /// Puts the focus on a tile. False: there is none like it.
-    pub fn focus_tile(&self, is_it: impl Fn(&Tile) -> bool) -> bool {
-        let is_it = |i: &Item| if let Item::Tile(t) = i { is_it(t) } else { false };
+    /// Puts the focus on the first like this. False: there is none.
+    pub fn focus_on(&self, is_it: impl Fn(&Item) -> bool) -> bool {
         let at = self.model.imp().items.borrow().iter().position(is_it);
         if let Some(at) = at {
             self.focus_at(at as u32);
@@ -306,7 +362,7 @@ pub fn add_input(
         click.set_state(gtk::EventSequenceState::Claimed);
         match of(&item) {
             Some(Item::Tile(tile)) => on_tile(&tile, x, y),
-            Some(Item::Sound(_)) => {
+            Some(_) => {
                 let position = item.position();
                 if !l.selection.is_selected(position) {
                     l.selection.select_item(position, true);

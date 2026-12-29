@@ -3,6 +3,8 @@
 
 use adw::prelude::*;
 
+use crate::groups::MIDDLE_C;
+
 pub struct Key {
     /// The shortcuts window's section (the key of its text).
     pub section: &'static str,
@@ -45,9 +47,6 @@ pub fn slot_of_key(key: gtk::gdk::Key) -> Option<i64> {
     SLOT_KEYS.find(c).map(|at| at as i64 + 1)
 }
 
-/// Middle C on a MIDI keyboard, where a sound plays as it is.
-pub const MIDDLE_C: u8 = 60;
-
 /// The slot, 1 to 16, that a MIDI key plays: from the C two octaves below middle C, where pads usually begin, and
 /// from middle C.
 pub fn slot_of_note(note: u8) -> Option<i64> {
@@ -57,9 +56,9 @@ pub fn slot_of_note(note: u8) -> Option<i64> {
         .map(|n| i64::from(n) + 1)
 }
 
-/// How fast a sound plays at a MIDI key.
-pub fn speed_of_note(note: u8) -> f64 {
-    ((f64::from(note) - f64::from(MIDDLE_C)) / 12.0).exp2()
+/// How fast a sound of the note `of` plays at a MIDI key.
+pub fn speed_of_note(note: u8, of: u8) -> f64 {
+    ((f64::from(note) - f64::from(of)) / 12.0).exp2()
 }
 
 #[rustfmt::skip]
@@ -77,6 +76,7 @@ pub const KEYS: &[Key] = &[
     key(SORTING, "keys.new_machine", "win.new-machine", &["<Ctrl>m"], "<Ctrl>m"),
     key(SORTING, "keys.undo", "win.undo", &["<Ctrl>z"], "<Ctrl>z"),
     key(SORTING, "keys.grid", "win.grid", &["<Ctrl>g"], "<Ctrl>g"),
+    key(SORTING, "keys.groups", "win.groups", &["<Ctrl><Shift>g"], "<Ctrl><Shift>g"),
     listed(SORTING, "keys.folder_up", "BackSpace"),
     listed(SORTING, "keys.choose_more", "<Shift>Down <Ctrl>a"),
 
@@ -162,7 +162,8 @@ mod tests {
     fn midi_notes() {
         let slots = [35, 36, 51, 52, 59, 60, 75, 76].map(slot_of_note);
         assert_eq!(slots, [None, Some(1), Some(16), None, None, Some(1), Some(16), None]);
-        assert_eq!([48, 60, 72].map(speed_of_note), [0.5, 1.0, 2.0]);
+        assert_eq!([48, 60, 72].map(|n| speed_of_note(n, MIDDLE_C)), [0.5, 1.0, 2.0]);
+        assert_eq!(speed_of_note(36, 48), 0.5);
         assert_eq!(slot_of_key(gtk::gdk::Key::Q), Some(5));
         assert_eq!(slot_of_key(gtk::gdk::Key::p), None);
     }

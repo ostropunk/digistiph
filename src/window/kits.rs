@@ -65,7 +65,7 @@ impl Window {
         self.open.set(None);
         self.panel.open.replace(None);
         self.panel.items.borrow_mut().clear();
-        self.prepare_kit();
+        self.prepare_keys();
         self.panel_split.set_show_sidebar(false);
         self.show_open(&self.data.borrow().collections);
         self.items().focus();
@@ -81,7 +81,7 @@ impl Window {
                 if !is_same {
                     self.panel.show(c, items);
                 }
-                self.prepare_kit();
+                self.prepare_keys();
                 if is_new {
                     self.panel_split.set_show_sidebar(true);
                 }
@@ -139,11 +139,14 @@ impl Window {
         let mut sounds: Vec<_> =
             self.data.borrow().sounds.iter().filter(|s| s.path.parent() == Some(folder)).cloned().collect();
         browse::sort(&mut sounds, browse::SortBy::Name, false);
-        let ids: Vec<i64> = sounds.iter().map(|s| s.id).take(SLOTS as usize).collect();
+        // (Of a group the one that stands for it.)
+        let rows = self.rows(&self.data.borrow(), &browse::Filter::default(), sounds);
+        let ids: Vec<i64> =
+            rows.iter().filter_map(|r| r.sound()).map(|s| s.id).take(SLOTS as usize).collect();
         let name = kit_name(folder);
         let name = library::free_collection_name(&self.conn, &name).unwrap_or(name);
-        if sounds.len() > ids.len() {
-            self.tell(&t!("kit.folder_most", count = sounds.len()));
+        if rows.len() > ids.len() {
+            self.tell(&t!("kit.folder_most", count = rows.len()));
         }
         self.make_collection(name, Kind::Kit, ids);
     }

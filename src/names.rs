@@ -1,6 +1,7 @@
 //! What the window calls things.
 
 use crate::browse::{Facet, Value};
+use crate::groups::Group;
 use crate::library::Sound;
 
 /// The name of one of `known`, whose texts are in `group`; anything else is its own name.
@@ -29,6 +30,25 @@ pub fn format(s: &Sound) -> String {
     });
     let bits = s.bits.map(|b| t!("sound.bits", bits = b));
     [rate, bits, s.channels.map(channels)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// How many notes a group has, and its formats if they are several: "72 notes · 16 + 24-bit".
+pub fn group(g: &Group) -> String {
+    let notes = Some(g.notes.len()).filter(|n| *n > 0).map(|n| tn!("count.notes", n));
+    let all = |of: fn(&Sound) -> Option<u32>| {
+        let mut all: Vec<u32> = g.sounds.iter().filter_map(|s| of(s)).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    let (bits, sides) = (all(|s| s.bits), all(|s| s.channels));
+    let join = |all: Vec<String>| all.join(" + ");
+    let formats = if bits.len() > 1 {
+        Some(t!("sound.bits", bits = join(bits.iter().map(u32::to_string).collect())))
+    } else {
+        (sides.len() > 1).then(|| join(sides.into_iter().map(channels).collect()))
+    };
+    [notes, formats].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 fn channels(count: u32) -> String {

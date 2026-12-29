@@ -149,6 +149,7 @@ no_tag = "No Tags"
 unknown = "Unknown"
 
 [count]
+notes = { one = "{count} note", other = "{count} notes" }
 sounds = { one = "{count} sound", other = "{count} sounds" }
 shown = { one = "{count} sound of {all}", other = "{count} sounds of {all}" }
 
@@ -172,6 +173,7 @@ added = "Added"
 busy = "Something is being unpacked, exported or sent. Try again when that is done."
 stopping = "Stopping…"
 library = "Library"
+groups = "Notes and formats of the same sound as one"
 grid = "Folders and packs as tiles"
 search = "Search names and folders"
 add = "Add"
@@ -322,6 +324,7 @@ comments = "Finds, sorts and plays samples, and builds kits and packs for the Di
 
 [keys]
 mute = "Sound on or off"
+groups = "Notes and formats of a sound as one, or each file"
 grid = "Tiles or list"
 folder_up = "Up to the folder around this one"
 next_sound = "Next or previous sound"

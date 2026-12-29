@@ -71,6 +71,15 @@ pub fn set_plays_at_once(on: bool) {
     set_flag("play-at-once", on)
 }
 
+/// Whether the notes and formats of a sound show as one.
+pub fn groups() -> bool {
+    flag("groups", true)
+}
+
+pub fn set_groups(on: bool) {
+    set_flag("groups", on)
+}
+
 pub fn repeats() -> bool {
     flag("repeat", false)
 }

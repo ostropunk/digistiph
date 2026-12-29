@@ -1,17 +1,25 @@
 //! Playing sounds from the computer's keyboard and from MIDI keyboards.
 
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::glib;
 
 use super::{This, Window};
+use crate::groups::{Group, MIDDLE_C};
+use crate::library::Sound;
 use crate::midi::{self, Midi};
 use crate::player::Key;
 use crate::{keys, settings};
 
 /// The numbers of the computer's keys come after those of MIDI, 0 to 127.
 const FIRST_SLOT_KEY: u32 = 1000;
+/// How long a group has to stay chosen before its notes are read.
+const INSTRUMENT_RESTS_MS: u64 = 300;
+/// How much of a group is read into memory: some 80 MB.
+const MOST_INSTRUMENT_SECS: f64 = 200.0;
 
 impl Window {
     pub(super) fn connect_keyboards(self: &This) {
@@ -96,7 +104,12 @@ impl Window {
                         self.strike_slot(slot, key);
                     }
                 } else if let Some(path) = self.bar.current() {
-                    self.bar.strike(&path, Key { speed: keys::speed_of_note(note), ..key });
+                    // (Something else may have been heard since the group was chosen.)
+                    let instrument = self.instrument.borrow().clone();
+                    let instrument = instrument.filter(|g| g.sounds.iter().any(|s| s.path == path));
+                    let nearest = instrument.as_ref().and_then(|g| g.nearest(note));
+                    let (path, of) = nearest.map_or((&path, MIDDLE_C), |(of, s)| (&s.path, *of));
+                    self.bar.strike(path, Key { speed: keys::speed_of_note(note, of), ..key });
                 }
             }
             midi::Event::Up(note) => self.bar.release(|id| id == u32::from(note)),
@@ -104,15 +117,45 @@ impl Window {
             midi::Event::Devices => {
                 let has_any = self.midi.get().is_some_and(|m| !m.devices().is_empty());
                 self.bar.midi.set_visible(has_any);
+                self.prepare_keys();
             }
         }
     }
 
-    /// The open kit's sounds are kept in memory, as their files are now; none if no kit is open.
-    pub(super) fn prepare_kit(&self) {
+    /// What the MIDI keys play instead of the sound in the player: the notes of a group, if it has any.
+    pub(super) fn set_instrument(self: &This, group: Option<Rc<Group>>) {
+        let new = group.filter(|g| !g.notes.is_empty());
+        if self.instrument.replace(new.clone()) == new {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.resting.after(INSTRUMENT_RESTS_MS, move || {
+            if let Some(w) = weak.upgrade() {
+                w.prepare_keys();
+            }
+        });
+    }
+
+    /// What the keys play is kept in memory, as the files are now: the open kit's sounds, and if a MIDI keyboard
+    /// plays them the notes of the chosen group, from middle C outwards, as many as there is room for.
+    pub(super) fn prepare_keys(&self) {
         let is_kit = self.panel.is_kit();
         let items = self.panel.items.borrow();
-        self.bar.set_kit(items.iter().filter(|_| is_kit).map(|i| i.path.clone()).collect());
+        let kit: Vec<PathBuf> = items.iter().filter(|_| is_kit).map(|i| i.path.clone()).collect();
+        let has_keyboard = self.midi.get().is_some_and(|m| m.devices().iter().any(|(_, is_on)| *is_on));
+        let plays_notes = has_keyboard && !(is_kit && self.midi_plays_kit.get());
+        let mut instrument = vec![];
+        if let Some(group) = self.instrument.borrow().as_ref().filter(|_| plays_notes) {
+            let mut notes: Vec<_> = group.notes.iter().collect();
+            notes.sort_by_key(|(note, _)| note.abs_diff(MIDDLE_C));
+            let mut secs = 0.0;
+            let has_room = |(_, s): &&&(u8, Arc<Sound>)| {
+                secs += s.seconds.unwrap_or(0.0);
+                secs < MOST_INSTRUMENT_SECS
+            };
+            instrument.extend(notes.iter().take_while(has_room).map(|(_, s)| s.path.clone()));
+        }
+        self.bar.set_keys(kit, instrument);
     }
 
     /// Which keyboards are listened to, and what they play.
@@ -134,9 +177,11 @@ impl Window {
             let check = gtk::CheckButton::builder().label(&name).active(is_on).build();
             let weak = Rc::downgrade(self);
             check.connect_toggled(move |c| {
-                if let Some(midi) = weak.upgrade().as_ref().and_then(|w| w.midi.get()) {
+                let Some(w) = weak.upgrade() else { return };
+                if let Some(midi) = w.midi.get() {
                     midi.listen_to(&name, c.is_active());
                 }
+                w.prepare_keys();
             });
             content.append(&check);
         }
@@ -150,6 +195,7 @@ impl Window {
             if let Some(w) = weak.upgrade() {
                 w.midi_plays_kit.set(k.is_active());
                 settings::set_midi_plays_kit(k.is_active());
+                w.prepare_keys();
             }
         });
         content.append(&sound);

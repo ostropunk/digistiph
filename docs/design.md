@@ -45,6 +45,24 @@ with their shapes. Open a folder to see what is in it. The line above shows the 
 folder. A folder with a cover shows that instead of the shapes: a JPEG or PNG picture in the folder itself with a word
 such as "Cover" or "Artwork" in its name. A search shows the sounds it finds, whatever folder they are in below this one.
 
+## The same sound in several files
+
+Packs often have a file for each note of an instrument, or the same sounds with 16 and with 24 bits, or in mono and in
+stereo. Digistiph shows these as one: "Solid Bass · 72 notes", or "Kick 01 · 16 + 24-bit". It finds them by the names of
+the files and their folders.
+
+- **Open it** with Return or a double click to see each file. Backspace goes back.
+- **It plays** the note nearest middle C (C3), in the best format there is. That is also the one that goes into a kit or
+  pack. Open it to choose another.
+- **On a MIDI keyboard** each key plays the nearest note there is, at the key's pitch.
+- **Sorting, tags and favourites** go for all of its files.
+
+At least three notes make an instrument. "Kick 01" and "Kick 02" stay apart, for they are often different sounds, and so
+do the pads of a drum machine, "A1", "A2" and so on. The button with two sheets (Ctrl+Shift+G) shows every file on its
+own.
+
+In a folder with only one of the formats, that is the one that shows.
+
 ## Sorting
 
 Each sound has an **instrument**, a **genre** and a **type** (one-shot, loop or texture). Digistiph guesses them from
@@ -88,7 +106,8 @@ With a kit open:
 | Alt+Up, Alt+Down, or drag | move a sound |
 | Delete | take a sound out |
 
-**Make a Kit from Its Folder** makes a kit of the first 16 sounds in the folder of the chosen sound.
+**Make a Kit from Its Folder** makes a kit of the first 16 sounds in the folder of the chosen sound. An instrument with
+several notes counts as one.
 
 Ctrl+Z takes back a change to sorting, machines, kits and packs, up to 100 steps.
 
@@ -98,7 +117,7 @@ Ctrl+Z takes back a change to sorting, machines, kits and packs, up to 100 steps
 you type in a field.
 
 **A MIDI keyboard** plays the sound in the player at different pitches: middle C (note 60) plays it as it is, the C above an
-octave up. The keyboard button in the player shows when there is a MIDI keyboard. There you choose which keyboards
+octave up. A sound with several notes is played by those. The keyboard button in the player shows when there is a MIDI keyboard. There you choose which keyboards
 Digistiph listens to, and whether the keys play the slots of the open kit instead: from note 36, where pads usually
 begin, and from middle C.
 

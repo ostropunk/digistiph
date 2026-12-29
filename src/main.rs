@@ -12,6 +12,7 @@ mod filterbar;
 mod format;
 mod fsx;
 mod grid;
+mod groups;
 mod items;
 mod keys;
 mod library;

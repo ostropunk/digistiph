@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::browse::{Place, Tile};
+use crate::groups::Group;
 use crate::items::{Item, Items, add_input, item_of};
 use crate::library::{Kind, Sound};
 use crate::shapes::{Look, Picture, Shapes};
@@ -41,9 +42,10 @@ fn parts(item: &gtk::ListItem) -> Option<Parts> {
     Some(Parts { picture, name, star, about })
 }
 
-/// What stands below a sound's name.
-fn about_sound(s: &Sound) -> String {
-    let what = [names::instrument(&s.instrument), s.seconds.map(format::length).unwrap_or_default()];
+/// What stands below a sound's name: its instrument and its length, or what the group is.
+fn about_sound(s: &Sound, group: Option<&Group>) -> String {
+    let last = group.map_or_else(|| s.seconds.map(format::length).unwrap_or_default(), names::group);
+    let what = [names::instrument(&s.instrument), last];
     what.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
@@ -169,21 +171,23 @@ impl Grid {
             };
             let (Some(p), Some(of)) = (parts(item), item.item().and_then(|o| item_of(&o))) else { return };
             let (name, about) = match &of {
-                Item::Sound(s) => (s.name.clone(), about_sound(s)),
+                Item::Sound(s) => (s.name.clone(), about_sound(s, None)),
+                Item::Group(g) => (g.name.clone(), about_sound(&g.sound, Some(g))),
                 Item::Tile(t) => (t.name.clone(), about_tile(t)),
             };
             item.set_selectable(of.sound().is_some());
             p.name.set_text(&name);
-            let place = match &of {
-                Item::Sound(s) if !s.folder.is_empty() => format!("{} / {name}", s.folder),
+            let place = match of.sound() {
+                Some(s) if !s.folder.is_empty() => format!("{} / {name}", s.folder),
                 _ => name.clone(),
             };
             p.name.set_tooltip_text(Some(&place));
             p.about.set_text(&about);
-            p.star.set_visible(of.sound().is_some_and(|s| s.is_favourite));
+            p.star.set_visible(of.is_favourite());
             item.set_accessible_label(&format!("{name}, {about}"));
             let (look, sounds) = match &of {
                 Item::Sound(s) => (Look::Sound, vec![s.path.clone()]),
+                Item::Group(g) => (Look::Group, vec![g.sound.path.clone()]),
                 Item::Tile(t) => match &t.place {
                     Place::Folder(path) => (Look::Folder(path.clone()), t.previews.clone()),
                     Place::Collection(..) => (Look::Collection, t.previews.clone()),

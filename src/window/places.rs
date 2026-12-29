@@ -8,10 +8,10 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use super::{Data, This, Window};
-use crate::browse::{self, Filter, Place, Tile};
+use crate::browse::{self, Filter, Place, SortBy, Tile};
 use crate::items::{Item, Items};
 use crate::library::{Collection, Sound};
-use crate::{fsx, settings, ui};
+use crate::{fsx, groups, settings, ui};
 
 /// The names on the way get no longer than this.
 const LONGEST_NAME: i32 = 28;
@@ -33,11 +33,32 @@ impl Window {
         now.focus();
     }
 
+    pub(super) fn set_groups(self: &This, on: bool) {
+        settings::set_groups(on);
+        let filter = self.filter.borrow().clone();
+        if filter.group.is_some() {
+            self.set_filter(Filter { group: None, ..filter });
+        } else {
+            self.show();
+        }
+    }
+
+    /// The rows for these sounds, with the notes and formats of a sound in one, unless a group is open.
+    pub(super) fn rows(&self, data: &Data, filter: &Filter, sounds: Vec<Arc<Sound>>) -> Vec<Item> {
+        if filter.group.is_some() || !self.is_on("groups") {
+            return sounds.into_iter().map(Item::Sound).collect();
+        }
+        let rows = data.groups.rows(sounds);
+        let (by, reverse) = self.list.sort();
+        let rows = if by == SortBy::Name { browse::sort_groups(rows, reverse) } else { rows };
+        rows.into_iter().map(Item::from).collect()
+    }
+
     /// The grid's items: the folders in the one that shows, the kits and packs, and its sounds. A search finds
     /// sounds, wherever they are.
     pub(super) fn grid_items(&self, data: &Data, filter: &Filter, sounds: Vec<Arc<Sound>>) -> Vec<Item> {
-        if !filter.text.is_empty() {
-            return sounds.into_iter().map(Item::Sound).collect();
+        if !filter.text.is_empty() || filter.group.is_some() {
+            return self.rows(data, filter, sounds);
         }
         let (folders, own) = browse::in_folder(&sounds, filter.folder.as_deref(), &data.roots);
         let of_collection = |c: &Collection| Tile {
@@ -48,21 +69,24 @@ impl Window {
         };
         let collections = data.collections.iter().filter(|_| filter.is_empty()).map(of_collection);
         let tiles = collections.chain(folders).map(|t| Item::Tile(Rc::new(t)));
-        tiles.chain(own.into_iter().map(Item::Sound)).collect()
+        tiles.chain(self.rows(data, filter, own)).collect()
     }
 
-    /// Shows the way to the folder: each one on it is a button, but for the last.
-    pub(super) fn show_way(self: &This, folder: Option<&Path>, roots: &[PathBuf]) {
+    /// Shows the way to the folder, and to the group that is open: each step is a button, but for the last.
+    pub(super) fn show_way(self: &This, folder: Option<&Path>, roots: &[PathBuf], group: Option<&str>) {
         let way = folder.map(|f| browse::way_to(f, roots)).unwrap_or_default();
         // (An only library folder is where the library begins.)
         let way = if roots.len() == 1 && !way.is_empty() { &way[1..] } else { &way[..] };
-        if self.way.borrow().as_deref() == Some(way) {
+        let new = Some((way.to_vec(), group.map(str::to_owned)));
+        if *self.way.borrow() == new {
             return;
         }
-        self.way.replace(Some(way.to_vec()));
+        self.way.replace(new);
         self.way_box.remove_all();
         let names = std::iter::once((t!("window.library"), None))
-            .chain(way.iter().map(|p| (fsx::name_of(p), Some(p.clone()))));
+            .chain(way.iter().map(|p| (fsx::name_of(p), Some(p.clone()))))
+            .chain(group.map(|name| (name.to_owned(), None)));
+        let last = way.len() + usize::from(group.is_some());
         for (i, (name, folder)) in names.enumerate() {
             if i > 0 {
                 let arrow = gtk::Label::builder().label("›").css_classes(["dim-label"]).build();
@@ -73,7 +97,7 @@ impl Window {
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .max_width_chars(LONGEST_NAME)
                 .build();
-            if i == way.len() {
+            if i == last {
                 label.add_css_class("heading");
                 label.set_margin_start(6);
                 self.way_box.append(&label);
@@ -95,7 +119,7 @@ impl Window {
     /// is in it.
     pub(super) fn go_to(self: &This, folder: Option<PathBuf>) {
         let from = self.filter.borrow().folder.clone();
-        let filter = Filter { folder: folder.clone(), ..self.filter.borrow().clone() };
+        let filter = Filter { folder: folder.clone(), group: None, ..self.filter.borrow().clone() };
         self.set_filter(filter);
         let below = |from: PathBuf| {
             let is_below = |p: &Path| folder.as_ref().is_none_or(|f| p != f && p.starts_with(f));
@@ -103,14 +127,27 @@ impl Window {
         };
         let places: Vec<Place> = from.map(below).unwrap_or_default();
         let items = self.items();
-        if !items.focus_tile(|t| places.contains(&t.place)) {
+        if !items.focus_on(|i| matches!(i, Item::Tile(t) if places.contains(&t.place))) {
             items.focus_first();
         }
     }
 
-    /// Goes to the folder that this one is in.
+    /// Shows the sounds of a group one by one.
+    pub(super) fn open_group(self: &This, id: groups::Id) {
+        let filter = Filter { group: Some(id), ..self.filter.borrow().clone() };
+        self.set_filter(filter);
+        self.items().focus();
+    }
+
+    /// Goes back from the group that is open, or to the folder that this one is in.
     pub(super) fn go_up(self: &This) {
-        let way = self.way.borrow().clone().unwrap_or_default();
+        let filter = self.filter.borrow().clone();
+        if let Some(id) = filter.group {
+            self.set_filter(Filter { group: None, ..filter });
+            self.items().focus_on(|i| matches!(i, Item::Group(g) if g.id == id));
+            return;
+        }
+        let way = self.way.borrow().as_ref().map(|(way, _)| way.clone()).unwrap_or_default();
         if !way.is_empty() {
             self.go_to(way.len().checked_sub(2).map(|i| way[i].clone()));
         }

@@ -20,8 +20,8 @@ const KEY_FADE_SECS: f32 = 0.06;
 const RINGS_SECS: f64 = 2.0;
 /// The most keys that sound at once.
 const MOST_KEYS: usize = 32;
-/// The most that is kept in memory of the open kit, and as much again of other sounds, in samples: some seven
-/// minutes in stereo.
+/// The most that is kept in memory of the open kit, as much again of a group's notes, and of other sounds, in
+/// samples: some seven minutes in stereo.
 const MOST_KEPT: usize = 40_000_000;
 /// The rate for sounds that are read before the sound card is open.
 const USUAL_RATE: u32 = 48000;
@@ -227,12 +227,14 @@ impl Mixer {
     }
 }
 
-/// The sounds in memory, those used latest last. The open kit's have a place of their own, so that no other
-/// takes it.
+/// The sounds in memory, those used latest last. The open kit's have a place of their own, and a group's
+/// notes too, so that no other takes it.
 #[derive(Default)]
 struct Kept {
     sounds: Vec<Arc<Sound>>,
     kit: Vec<PathBuf>,
+    /// The notes of the chosen group.
+    instrument: Vec<PathBuf>,
 }
 
 impl Kept {
@@ -249,20 +251,23 @@ impl Kept {
         self.make_room();
     }
 
-    fn set_kit(&mut self, kit: Vec<PathBuf>) {
-        self.kit = kit;
+    fn keep(&mut self, kit: Vec<PathBuf>, instrument: Vec<PathBuf>) {
+        (self.kit, self.instrument) = (kit, instrument);
         self.make_room();
     }
 
     /// Lets go of those used longest ago, but always keeps the latest.
     fn make_room(&mut self) {
-        for of_kit in [true, false] {
-            let kit = &self.kit;
+        // The kit's, the instrument's, and all others.
+        for place in 0..3 {
+            let place_of = |path: &PathBuf| {
+                [&self.kit, &self.instrument].iter().position(|of| of.contains(path)).unwrap_or(2)
+            };
             let mut room = Some(MOST_KEPT);
             let mut stays: Vec<bool> = vec![];
             for s in self.sounds.iter().rev() {
                 let is_first = room == Some(MOST_KEPT);
-                stays.push(if kit.contains(&s.path) != of_kit {
+                stays.push(if place_of(&s.path) != place {
                     true
                 } else {
                     room = room.and_then(|r| r.checked_sub(s.samples.data.len())).or(is_first.then_some(0));
@@ -306,8 +311,9 @@ struct Job {
 
 /// What there is to do for the keys.
 enum KeyJob {
-    /// Another kit is open, or it has changed: reads its sounds, so that they play at once.
-    Kit(Vec<PathBuf>),
+    /// Another kit is open, or another group is chosen, or it has changed: reads their sounds, so that they play
+    /// at once.
+    Keep(Vec<PathBuf>, Vec<PathBuf>),
     /// `stops`: how many times all had been stopped by then.
     Strike { path: PathBuf, key: Key, stops: u64 },
 }
@@ -508,9 +514,9 @@ fn play_keys(shared: &Arc<Shared>, todo: mpsc::Receiver<KeyJob>, tell: &async_ch
             job
         };
         match job {
-            KeyJob::Kit(paths) => {
-                lock(&shared.kept).set_kit(paths.clone());
-                kit = paths.into();
+            KeyJob::Keep(of_kit, instrument) => {
+                kit = of_kit.iter().chain(&instrument).cloned().collect();
+                lock(&shared.kept).keep(of_kit, instrument);
             }
             KeyJob::Strike { path, key, stops } => {
                 match open_output(shared) {
@@ -572,9 +578,9 @@ impl Player {
         self.ask(path, None);
     }
 
-    /// The sounds of the open kit are read, so that its keys are heard at once.
-    pub fn set_kit(&self, sounds: Vec<PathBuf>) {
-        let _ = self.key_jobs.send(KeyJob::Kit(sounds));
+    /// The sounds of the open kit and the notes of a group are read, so that their keys are heard at once.
+    pub fn set_keys(&self, kit: Vec<PathBuf>, instrument: Vec<PathBuf>) {
+        let _ = self.key_jobs.send(KeyJob::Keep(kit, instrument));
     }
 
     /// A key goes down: its sound plays along with those of the other keys. False: it has to be read first.
@@ -818,14 +824,19 @@ mod tests {
         kept.put(big("d", 2));
         assert_eq!(names(&kept), ["b", "d"]);
         // A kit has a place of its own, that the longest sound doesn't take.
-        kept.set_kit(vec!["k1".into(), "k2".into()]);
+        kept.keep(vec!["k1".into(), "k2".into()], vec![]);
         kept.put(big("k1", 2));
         kept.put(big("k2", 2));
         assert_eq!(names(&kept), ["b", "d", "k1", "k2"]);
         kept.put(named("long", vec![0.0; MOST_KEPT + 10], 48000));
         assert_eq!(names(&kept), ["k1", "k2", "long"]);
-        kept.set_kit(vec![]);
-        assert_eq!(names(&kept), ["long"]);
+        // So do the notes of a group.
+        kept.keep(vec!["k1".into(), "k2".into()], vec!["n1".into(), "n2".into()]);
+        kept.put(big("n1", 2));
+        kept.put(big("n2", 2));
+        assert_eq!(names(&kept), ["k1", "k2", "long", "n1", "n2"]);
+        kept.keep(vec![], vec![]);
+        assert_eq!(names(&kept), ["n1", "n2"]);
     }
 
     /// A key let go before its sound was read, and what comes after something newer.

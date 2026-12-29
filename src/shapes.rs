@@ -271,6 +271,8 @@ pub enum Look {
     /// One shape.
     #[default]
     Sound,
+    /// One sound on others.
+    Group,
     /// A folder with its cover, or four shapes on it.
     Folder(PathBuf),
     /// Four beside each other: a kit or pack.
@@ -396,8 +398,18 @@ mod picture {
             let sounds = self.sounds.borrow();
             let shape = |i: usize| sounds.get(i).and_then(|(_, s)| s.as_deref()).map_or(&[][..], |s| &s[..]);
             let look = self.look.borrow();
-            if *look == Look::Sound {
-                let card = graphene::Rect::new(left, 0.0, w, h);
+            if matches!(*look, Look::Sound | Look::Group) {
+                // The edges of the cards behind it.
+                let behind = if *look == Look::Group { 2 } else { 0 };
+                let (edge, front) = (6.0, 6.0 * behind as f32);
+                for i in 0..behind {
+                    let (top, side) = (i as f32 * edge, (behind - i) as f32 * 9.0);
+                    snapshot.push_clip(&graphene::Rect::new(left, top, w, edge - 1.5));
+                    let card = graphene::Rect::new(left + side, top, w - 2.0 * side, 30.0);
+                    block(snapshot, &card, 8.0, &faint(0.25));
+                    snapshot.pop();
+                }
+                let card = graphene::Rect::new(left, front, w, h - front);
                 block(snapshot, &card, 10.0, &faint(0.07));
                 draw_shape(snapshot, &card.inset_r(10.0, 12.0), shape(0), &faint(0.85));
                 return;

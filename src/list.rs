@@ -2,13 +2,11 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use adw::prelude::*;
-use gtk::glib;
 
 use crate::browse::SortBy;
-use crate::items::{Items, add_input, item_of};
+use crate::items::{Item, Items, add_input, item_of};
 use crate::library::Sound;
 use crate::{format, names};
 
@@ -119,12 +117,16 @@ impl SoundList {
         });
         factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-            let Some(sound) = item.item().and_then(|o| sound_of(&o)) else { return };
-            let text = shows(&sound);
+            let Some(of) = item.item().and_then(|o| item_of(&o)) else { return };
+            let text = match (&of, of.sound()) {
+                (Item::Group(g), _) if is_name => format!("{} · {}", g.name, names::group(g)),
+                (_, Some(sound)) => shows(sound),
+                _ => return,
+            };
             let label = match item.child() {
                 Some(row) if is_name => {
                     if let Some(star) = row.last_child() {
-                        star.set_visible(sound.is_favourite);
+                        star.set_visible(of.is_favourite());
                     }
                     item.set_accessible_label(&text);
                     row.first_child()
@@ -167,8 +169,4 @@ impl SoundList {
             self.sorts.borrow().iter().find(|(c, _)| *c == column).map(|(_, by)| *by).unwrap_or_default();
         (by, order == gtk::SortType::Descending)
     }
-}
-
-fn sound_of(object: &glib::Object) -> Option<Arc<Sound>> {
-    item_of(object)?.sound().cloned()
 }
