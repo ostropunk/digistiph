@@ -21,7 +21,7 @@ description = "Finds, sorts and plays samples, and builds kits and packs for the
 async-channel = "2"
 # (tiph takes and gives types of rusqlite and toml: use the same versions as it does.)
 rusqlite = { version = "0.43", features = ["bundled"] }
-tiph = { git = "https://github.com/ostropunk/tiph", rev = "8df0b0857296ed9bbc31284cd698ac5fdb7ec2ec" }
+tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.3.0" }
 
 [dependencies]
 digistiph-core = { path = "core" }
