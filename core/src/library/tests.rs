@@ -130,6 +130,8 @@ fn corrections_stay() {
 fn a_moved_sound_keeps_its_marks_when_its_old_name_is_taken() {
     let library = TestLibrary::new("lib-old-name");
     let old_path = library.write_sound("Zap.wav", 50.0);
+    // (A folder without any files counts as a disk that is unplugged.)
+    library.write_sound("Other.wav", 60.0);
     library.scan();
     set_favourite(&library.conn, &[library.sound_named("Zap").id], true).unwrap();
     std::fs::remove_file(&old_path).unwrap();
@@ -138,7 +140,7 @@ fn a_moved_sound_keeps_its_marks_when_its_old_name_is_taken() {
     std::fs::write(&old_path, to_wav_16(&tone(48000, 1, 0.3, 70.0))).unwrap();
     let report = library.scan();
     assert_eq!((report.moved, report.added, report.changed), (1, 1, 0));
-    assert_eq!(library.sound_names(), ["Alarm", "Zap"]);
+    assert_eq!(library.sound_names(), ["Alarm", "Other", "Zap"]);
     assert!(library.sound_named("Alarm").is_favourite && !library.sound_named("Zap").is_favourite);
 }
 
