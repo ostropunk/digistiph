@@ -60,9 +60,6 @@ library=$(find "$HOME" -name library.db)
 sqlite3 "$library" "INSERT INTO roots VALUES('$HOME/Samples')"
 take_picture tiles true
 take_picture list false
-for renderer in cairo gl vulkan; do
-  GSK_RENDERER=$renderer GSK_DEBUG=renderer take_picture "list-$renderer" false || true
-done
 count=$(sqlite3 "$library" "SELECT count(*) FROM sounds")
 echo "$count sounds"
 [ "$count" = 6 ]

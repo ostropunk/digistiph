@@ -26,6 +26,11 @@ pub fn prepare_environment() {
         set_variable("LANG", language_locale.into());
         set_variable("LC_NUMERIC", number_locale.into());
     }
+    // GTK's usual way of drawing uses the graphics chip, and leaves the window black on some Macs, such as GitHub's. This
+    // one is slower, but always works.
+    if !is_set("GSK_RENDERER") {
+        set_variable("GSK_RENDERER", "cairo".into());
+    }
     let mut path =
         std::env::var_os("PATH").filter(|path| !path.is_empty()).unwrap_or_else(|| "/usr/bin:/bin".into());
     path.push(":");
@@ -81,6 +86,21 @@ fn pick_locales(chosen: &str, known: &[String]) -> Option<(String, String)> {
     let number_locale =
         first_match("", &format!("_{region}.UTF-8")).filter(|_| !language_locale.contains(region));
     Some((language_locale.clone(), number_locale.unwrap_or(language_locale)))
+}
+
+/// Makes text grey with a paler colour, where the theme does it by fading. On a Mac, GTK cuts off the top of faded text
+/// when it draws without the graphics chip.
+pub fn avoid_faded_text(_: &adw::Application) {
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(
+        ".dim-label, .dimmed, placeholder, .subtitle { opacity: 1; color: alpha(currentColor, 0.55); }",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
 }
 
 /// Adds the action that "Quit" in the Mac's menu runs: it closes the window, and that ends the program.

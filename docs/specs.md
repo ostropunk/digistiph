@@ -41,6 +41,9 @@ Two other places ask which system it is: `src/keys.rs`, for the main key of the 
 Ctrl, or Cmd on a Mac), and `src/main.rs`, which uses `src/mac_app.rs` only on a Mac. A program that is started from
 the Finder isn't told the language or where other programs are; `mac_app.rs` finds that out.
 
+On a Mac, GTK draws without the graphics chip (`GSK_RENDERER=cairo`). With the chip, the window is black on GitHub's
+Macs, for GTK's own example programs too. To try the chip on another Mac, set `GSK_RENDERER=gl`.
+
 `packaging/mac/app.sh` makes the Mac app, with GTK and everything else that it needs inside.
 `.github/workflows/mac.yml` runs the tests on a Mac at GitHub, makes the app and starts it. That happens at each push,
 unless only documents or the Arch package changed.

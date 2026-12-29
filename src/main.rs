@@ -46,7 +46,10 @@ fn main() -> ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(keys::bind_window_keys);
     #[cfg(target_os = "macos")]
-    app.connect_startup(mac_app::add_quit_action);
+    app.connect_startup(|app| {
+        mac_app::add_quit_action(app);
+        mac_app::avoid_faded_text(app);
+    });
     app.connect_activate(|app| match app.active_window() {
         Some(window) => window.present(),
         None => window::Window::new(app).window.present(),
