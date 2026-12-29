@@ -45,7 +45,7 @@ fn parts(item: &gtk::ListItem) -> Option<Parts> {
 
 /// What stands below a sound's name: its instrument and its length, or what the group is.
 fn about_sound(s: &Sound, group: Option<&Group>) -> String {
-    let last = group.map_or_else(|| s.seconds.map(format::length).unwrap_or_default(), names::group);
+    let last = group.map_or_else(|| s.seconds.map(format::duration).unwrap_or_default(), names::group);
     let what = [names::instrument(&s.instrument), last];
     what.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
 }

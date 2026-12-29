@@ -12,7 +12,7 @@ use crate::keys;
 use crate::midi::{self, Midi};
 use digistiph_core::groups::{Group, MIDDLE_C};
 use digistiph_core::library::Sound;
-use digistiph_core::player::Key;
+use digistiph_core::player::KeyPress;
 use digistiph_core::settings;
 
 /// The numbers of the computer's keys come after those of MIDI, 0 to 127.
@@ -74,7 +74,7 @@ impl Window {
             let Some(slot) = keys::slot_of_key(key) else { return Proceed };
             // (A key held down is told again and again.)
             if w.slot_keys.borrow_mut().insert(code) {
-                w.strike_slot(slot, Key { id: FIRST_SLOT_KEY + code, speed: 1.0, level: 1.0 });
+                w.strike_slot(slot, KeyPress { id: FIRST_SLOT_KEY + code, speed: 1.0, level: 1.0 });
             }
             Stop
         });
@@ -87,7 +87,7 @@ impl Window {
         self.window.add_controller(hears);
     }
 
-    fn strike_slot(&self, slot: i64, key: Key) {
+    fn strike_slot(&self, slot: i64, key: KeyPress) {
         if let Some(path) = self.panel.slot(slot) {
             self.bar.strike(&path, key);
             self.enable("add-heard", true);
@@ -99,7 +99,7 @@ impl Window {
             midi::Event::Down(note, force) => {
                 // (A light touch is to be heard too.)
                 let level = 0.1 + 0.9 * (f32::from(force) / 127.0).powi(2);
-                let key = Key { id: note.into(), speed: 1.0, level };
+                let key = KeyPress { id: note.into(), speed: 1.0, level };
                 if self.midi_plays_kit.get() && self.panel.is_kit() {
                     if let Some(slot) = keys::slot_of_note(note) {
                         self.strike_slot(slot, key);
@@ -110,7 +110,7 @@ impl Window {
                     let instrument = instrument.filter(|g| g.sounds.iter().any(|s| s.path == path));
                     let nearest = instrument.as_ref().and_then(|g| g.nearest(note));
                     let (path, of) = nearest.map_or((&path, MIDDLE_C), |(of, s)| (&s.path, *of));
-                    self.bar.strike(path, Key { speed: keys::speed_of_note(note, of), ..key });
+                    self.bar.strike(path, KeyPress { speed: keys::speed_of_note(note, of), ..key });
                 }
             }
             midi::Event::Up(note) => self.bar.release(|id| id == u32::from(note)),

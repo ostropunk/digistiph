@@ -116,7 +116,7 @@ pub(super) fn walk(dir: &Path, left_out: &HashSet<PathBuf>, out: &mut Files) {
                 continue;
             }
             let of_its_sort = match path.as_path() {
-                p if audio::is_sound(p) => &mut out.sounds,
+                p if audio::is_sound_file(p) => &mut out.sounds,
                 p if zips::is_zip(p) => &mut out.zips,
                 _ => continue,
             };
@@ -275,7 +275,7 @@ struct Read {
     key: String,
     found: Found,
     fingerprint: String,
-    info: audio::Info,
+    info: audio::SoundInfo,
 }
 
 /// Reads the headers of the files, on several threads.
@@ -285,13 +285,13 @@ fn read_all(files: Vec<(String, Found)>, done: &(dyn Fn() + Sync)) -> Vec<Read> 
         // Gone again, or not ours to read: another time.
         let fingerprint = fingerprint(path, found.size);
         let read = fingerprint.map(|fingerprint| {
-            let info = audio::info(path).unwrap_or_default();
+            let info = audio::read_info(path).unwrap_or_default();
             Read { key: key.clone(), found: *found, fingerprint, info }
         });
         done();
         read
     };
-    threads::for_all(&files, 8, || false, read).into_iter().flatten().flatten().collect()
+    threads::process_in_parallel(&files, 8, || false, read).into_iter().flatten().flatten().collect()
 }
 
 /// Brings the library in line with its folders. `progress` is told how many of how many new files have
@@ -404,12 +404,12 @@ pub(super) fn look_at_zips(
         .filter(|(p, k)| k.is_missing || !found.contains_key(*p))
         .map(|(_, k)| (k.as_it_was, k.state.as_str()))
         .collect();
-    let look = |_, (path, _): &(&String, &Found)| match zips::look(Path::new(path)) {
-        Err(zips::Error::NoSounds) => Some(zips::Contents::default()),
+    let look = |_, (path, _): &(&String, &Found)| match zips::read_contents(Path::new(path)) {
+        Err(zips::Error::NoSounds) => Some(zips::PackContents::default()),
         // It may still be on its way here, or be readable another time: looked at again by the next scan.
         other => other.ok(),
     };
-    let contents = threads::for_all(&new, 8, || false, look);
+    let contents = threads::process_in_parallel(&new, 8, || false, look);
     let tx = begin(conn)?;
     for path in &gone {
         tx.execute("UPDATE zips SET missing_since = ?2 WHERE path = ?1", params![path, super::now()])?;
@@ -432,11 +432,11 @@ pub(super) fn look_at_zips(
                 path,
                 f.size,
                 f.mtime,
-                c.folder,
-                text(&c.first),
-                text(&c.original),
+                c.pack_name,
+                text(&c.first_sound),
+                text(&c.first_in_zip),
                 c.first_size as i64,
-                c.sounds as i64,
+                c.sound_count as i64,
                 c.bytes as i64,
                 state
             ],
@@ -467,19 +467,19 @@ impl Zip {
 
 /// The zip files with sounds that are there, and neither unpacked nor unwanted.
 pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
-    let all: Vec<(PathBuf, zips::Contents, bool)> = conn
+    let all: Vec<(PathBuf, zips::PackContents, bool)> = conn
         .prepare(
             "SELECT path, folder, first, original, first_size, sounds, bytes, state = 'new' FROM zips
              WHERE state IN ('new', 'later') AND sounds > 0 AND missing_since IS NULL",
         )?
         .query_map([], |r| {
             let path = |nr: usize| r.get::<_, String>(nr).map(PathBuf::from);
-            let contents = zips::Contents {
-                folder: r.get(1)?,
-                first: path(2)?,
-                original: path(3)?,
+            let contents = zips::PackContents {
+                pack_name: r.get(1)?,
+                first_sound: path(2)?,
+                first_in_zip: path(3)?,
                 first_size: r.get::<_, i64>(4)? as u64,
-                sounds: r.get::<_, i64>(5)? as usize,
+                sound_count: r.get::<_, i64>(5)? as usize,
                 bytes: r.get::<_, i64>(6)? as u64,
             };
             Ok((path(0)?, contents, r.get(7)?))
@@ -490,8 +490,8 @@ pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<Zip>> {
         // (Its disk may be away.)
         .filter(|(path, ..)| path.is_file())
         .filter_map(|(path, c, is_new)| {
-            let name = c.free_name(&path, path.parent()?).ok()?;
-            Some(Zip { path, name, sounds: c.sounds, bytes: c.bytes, is_new })
+            let name = c.free_folder_name(&path, path.parent()?).ok()?;
+            Some(Zip { path, name, sounds: c.sound_count, bytes: c.bytes, is_new })
         })
         .collect();
     waiting.sort_by_cached_key(|z| (z.name.to_lowercase(), z.path.clone()));

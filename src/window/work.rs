@@ -13,7 +13,7 @@ use super::{This, Window};
 use crate::dialogs::{self, FolderAct};
 use crate::ui;
 use digistiph_core::library::ZipState;
-use digistiph_core::samplers::{Fault, Sampler, Sent};
+use digistiph_core::samplers::{Fault, Sampler, SendResult};
 use digistiph_core::scanner::Command;
 use digistiph_core::{export, fsx, library, settings, zips};
 
@@ -45,7 +45,7 @@ impl Disks {
     }
 
     fn room(&self, zips: &[&library::Zip]) -> Option<zips::Room> {
-        zips::tightest(zips.iter().filter_map(|z| Some((*self.of.get(&z.path)?, z.bytes))), &self.free)
+        zips::tightest_room(zips.iter().filter_map(|z| Some((*self.of.get(&z.path)?, z.bytes))), &self.free)
     }
 }
 
@@ -255,12 +255,12 @@ impl Window {
         let work = move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| {
             let progress =
                 |zip: &Path, part: f64| tell((t!("zip.unpacking", name = fsx::name_of(zip)), part));
-            zips::unpack_many(&all, stop, &progress)
+            zips::unpack_all(&all, stop, &progress)
         };
         let Some(out) = self.work(work).await else { return 0 };
-        let count = out.done.len();
+        let count = out.unpacked.len();
         if count > 0 {
-            self.settle_zips(out.done.into_iter().map(|zip| (zip, ZipState::Done)).collect()).await;
+            self.settle_zips(out.unpacked.into_iter().map(|zip| (zip, ZipState::Done)).collect()).await;
             self.scanner.send(Command::Scan);
             self.tell(&tn!("zip.done", count));
         }
@@ -293,7 +293,7 @@ impl Window {
                 sampler,
                 folder: folder.clone(),
                 channels: settings::export_channels(),
-                pattern: sampler.pattern(open.kind),
+                pattern: sampler.project_template(open.kind),
                 library: &w.db,
             };
             let Some((into, channels)) = dialogs::export(&w.window, ask).await else { return };
@@ -303,7 +303,7 @@ impl Window {
             }
             settings::set_export_channels(channels);
             let (name, library) = (open.name.clone(), w.db.clone());
-            let make = move || export::Place::new(&into, &name, open.kind, sampler, &library);
+            let make = move || export::Destination::create(&into, &name, open.kind, sampler, &library);
             let place = match gio::spawn_blocking(make).await {
                 Ok(Ok(place)) => place,
                 Ok(Err(e)) => return w.tell(&t!("error.file", name = open.name, error = e)),
@@ -312,7 +312,7 @@ impl Window {
             let folder = place.folder.clone();
             // Before anything is in it: its sounds are in the library already.
             let roots = library::roots(&w.conn).unwrap_or_default();
-            let left_out = export::in_library(&folder, &roots);
+            let left_out = export::path_in_library(&folder, &roots);
             if let Some(folder) = &left_out {
                 w.scanner.send(Command::LeaveOut(folder.clone()));
             }
@@ -320,10 +320,10 @@ impl Window {
                 let text = t!("export.working", name = open.name);
                 let mut progress =
                     |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
-                export::export(&sounds, place, channels, stop, &mut progress)
+                export::export_sounds(&sounds, place, channels, stop, &mut progress)
             };
             let done = w.work(work).await;
-            if done.as_ref().is_none_or(|d| d.sounds == 0) {
+            if done.as_ref().is_none_or(|d| d.sound_count == 0) {
                 // (Only if it is empty: it can have sounds, if the window was closed meanwhile.)
                 let _ = std::fs::remove_dir(&folder);
                 if let Some(folder) = left_out.filter(|_| !folder.exists()) {
@@ -343,7 +343,7 @@ impl Window {
     /// Sends the open kit or pack to the sampler it is for, if there is one and the user says yes.
     pub(super) fn send(self: &This) {
         let Some(open) = self.panel.open.borrow().clone() else { return };
-        let Some(link) = open.sampler.link() else { return };
+        let Some(link) = open.sampler.connection() else { return };
         let sounds = self.open_sounds();
         if self.tells_busy() || sounds.is_empty() {
             return;
@@ -353,7 +353,7 @@ impl Window {
             let sampler = open.sampler;
             // (What sends may need the sampler alone.)
             let _pause = w.midi.get().map(|m| m.pause());
-            let check = move || sampler.link().map_or(Ok(()), |link| link.check());
+            let check = move || sampler.connection().map_or(Ok(()), |link| link.check_connected());
             if let Ok(Err(e)) = gio::spawn_blocking(check).await {
                 return w.tell(&e.to_string());
             }
@@ -366,7 +366,7 @@ impl Window {
                 &w.window,
                 &open.name,
                 sampler,
-                link.about(sounds.len()),
+                link.confirmation_text(sounds.len()),
                 sounds.len(),
                 channels,
             )
@@ -376,15 +376,16 @@ impl Window {
             };
             settings::set_export_channels(channels);
             let name = open.name.clone();
-            let work =
-                move |stop: &AtomicBool, tell: &(dyn Fn(Progress) + Sync)| -> Option<Result<Sent, Fault>> {
-                    let text = t!("send.working", name = name, sampler = sampler.name());
-                    let mut progress =
-                        |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
-                    let place = glib::user_cache_dir().join("digistiph");
-                    let link = sampler.link()?;
-                    Some(link.send(&sounds, &name, channels, &place, stop, &mut progress))
-                };
+            let work = move |stop: &AtomicBool,
+                             tell: &(dyn Fn(Progress) + Sync)|
+                  -> Option<Result<SendResult, Fault>> {
+                let text = t!("send.working", name = name, sampler = sampler.name());
+                let mut progress =
+                    |now: usize, of: usize| tell((text.clone(), now as f64 / of.max(1) as f64));
+                let place = glib::user_cache_dir().join("digistiph");
+                let link = sampler.connection()?;
+                Some(link.send_sounds(&sounds, &name, channels, &place, stop, &mut progress))
+            };
             match w.work(work).await.flatten() {
                 Some(Ok(sent)) => w.tell_sent(&sent, sampler),
                 Some(Err(e)) => w.tell(&t!("error.file", name = open.name, error = e)),
@@ -393,11 +394,11 @@ impl Window {
         });
     }
 
-    fn tell_sent(self: &This, sent: &Sent, sampler: Sampler) {
+    fn tell_sent(self: &This, sent: &SendResult, sampler: Sampler) {
         if sent.was_stopped {
-            self.tell(&tn!("send.stopped", sent.sounds, folder = sent.folder, sampler = sampler.name()));
-        } else if sent.sounds > 0 {
-            self.tell(&tn!("send.done", sent.sounds, folder = sent.folder, sampler = sampler.name()));
+            self.tell(&tn!("send.stopped", sent.sound_count, folder = sent.folder, sampler = sampler.name()));
+        } else if sent.sound_count > 0 {
+            self.tell(&tn!("send.done", sent.sound_count, folder = sent.folder, sampler = sampler.name()));
         }
         self.tell_failed(&t!("send.failed_heading"), &sent.failed);
     }
@@ -410,12 +411,12 @@ impl Window {
         }
     }
 
-    fn tell_exported(self: &This, done: &export::Exported) {
-        if done.sounds > 0 {
+    fn tell_exported(self: &This, done: &export::ExportResult) {
+        if done.sound_count > 0 {
             let text = if done.was_stopped {
-                tn!("export.stopped", done.sounds)
+                tn!("export.stopped", done.sound_count)
             } else {
-                tn!("export.done", done.sounds)
+                tn!("export.done", done.sound_count)
             };
             let toast = adw::Toast::builder().title(text).button_label(t!("export.open")).timeout(12).build();
             let (weak, folder) = (Rc::downgrade(self), done.folder.clone());

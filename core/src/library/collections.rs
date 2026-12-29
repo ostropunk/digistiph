@@ -46,7 +46,7 @@ pub fn collections(conn: &Connection) -> rusqlite::Result<Vec<Collection>> {
     )?
     .query_map([], |r| {
         let kind = if r.get::<_, String>(2)? == "kit" { Kind::Kit } else { Kind::Pack };
-        let sampler = Sampler::from_key(&r.get::<_, String>(4)?).unwrap_or_default();
+        let sampler = Sampler::from_saved_name(&r.get::<_, String>(4)?).unwrap_or_default();
         let count = r.get::<_, i64>(3)? as usize;
         Ok(Collection { id: r.get(0)?, name: r.get(1)?, kind, sampler, count })
     })?
@@ -73,7 +73,7 @@ pub fn create_collection(
     let kind = if kind == Kind::Kit { "kit" } else { "pack" };
     conn.execute(
         "INSERT INTO collections (name, kind, created, sampler) VALUES (?1, ?2, ?3, ?4)",
-        params![name, kind, now(), sampler.key()],
+        params![name, kind, now(), sampler.saved_name()],
     )?;
     Ok(Some(conn.last_insert_rowid()))
 }
@@ -100,7 +100,7 @@ pub fn rename_collection(conn: &Connection, id: i64, name: &str) -> rusqlite::Re
 }
 
 pub fn set_sampler(conn: &Connection, id: i64, sampler: Sampler) -> rusqlite::Result<()> {
-    conn.execute("UPDATE collections SET sampler = ?2 WHERE id = ?1", params![id, sampler.key()])?;
+    conn.execute("UPDATE collections SET sampler = ?2 WHERE id = ?1", params![id, sampler.saved_name()])?;
     Ok(())
 }
 

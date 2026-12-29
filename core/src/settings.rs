@@ -152,11 +152,11 @@ pub fn set_packs_folder(dir: &Path) {
 
 /// The one that a kit or pack was made for last.
 pub fn sampler() -> Sampler {
-    word("sampler").and_then(|s| Sampler::from_key(&s)).unwrap_or_default()
+    word("sampler").and_then(|s| Sampler::from_saved_name(&s)).unwrap_or_default()
 }
 
 pub fn set_sampler(sampler: Sampler) {
-    set_word("sampler", sampler.key())
+    set_word("sampler", sampler.saved_name())
 }
 
 fn export_folder_key(sampler: Sampler) -> String {
@@ -164,7 +164,7 @@ fn export_folder_key(sampler: Sampler) -> String {
     if sampler == Sampler::default() {
         "export-folder".into()
     } else {
-        format!("export-folder-{}", sampler.key())
+        format!("export-folder-{}", sampler.saved_name())
     }
 }
 
@@ -177,12 +177,12 @@ pub fn set_export_folder(sampler: Sampler, dir: &Path) {
     set_word(&export_folder_key(sampler), &dir.to_string_lossy())
 }
 
-pub fn export_channels() -> crate::audio::Channels {
-    word("export-channels").and_then(|c| crate::audio::Channels::from_key(&c)).unwrap_or_default()
+pub fn export_channels() -> crate::audio::ChannelMode {
+    word("export-channels").and_then(|c| crate::audio::ChannelMode::from_saved_name(&c)).unwrap_or_default()
 }
 
-pub fn set_export_channels(channels: crate::audio::Channels) {
-    set_word("export-channels", channels.key())
+pub fn set_export_channels(channels: crate::audio::ChannelMode) {
+    set_word("export-channels", channels.saved_name())
 }
 
 #[cfg(test)]

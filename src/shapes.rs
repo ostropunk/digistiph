@@ -126,8 +126,9 @@ impl Shapes {
                     let read = match job {
                         Job::Shape(path) => {
                             let round = covers.sound_round.load(Ordering::SeqCst);
-                            let sound = audio::read(&path, LONGEST_SECS);
-                            let shape = sound.map(|s| audio::outlines(&s, COLUMNS)).unwrap_or_default();
+                            let sound = audio::read_sound(&path, LONGEST_SECS);
+                            let shape =
+                                sound.map(|s| audio::channel_outlines(&s, COLUMNS)).unwrap_or_default();
                             Read::Shape(path, shape, round)
                         }
                         Job::Covers(folder) => {
@@ -393,7 +394,7 @@ mod picture {
     fn draw_channel(snapshot: &gtk::Snapshot, at: &graphene::Rect, outline: &Outline, colour: &gdk::RGBA) {
         let bars = ((at.width() / 2.0) as usize).clamp(1, COLUMNS).min(outline.len());
         let (step, half) = (at.width() / bars as f32, at.height() / 2.0);
-        for (i, (lo, hi)) in audio::narrowed(outline, bars).enumerate() {
+        for (i, (lo, hi)) in audio::narrow_outline(outline, bars).enumerate() {
             let (x, y) = (at.x() + i as f32 * step, at.y() + half - hi * half);
             let bar = graphene::Rect::new(x, y, (step - 0.6).max(0.8), ((hi - lo) * half).max(1.0));
             snapshot.append_color(colour, &bar);

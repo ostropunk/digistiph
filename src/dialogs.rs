@@ -10,9 +10,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::ui;
-use digistiph_core::audio::Channels;
+use digistiph_core::audio::ChannelMode;
 use digistiph_core::library::{self, Group, MachinePlace, Named, Sound, Zip};
-use digistiph_core::samplers::{Pattern, Sampler};
+use digistiph_core::samplers::{ProjectTemplate, Sampler};
 use digistiph_core::zips::Room;
 use digistiph_core::{classify, format, names};
 
@@ -470,29 +470,29 @@ pub fn folders(
 }
 
 /// A list with a row to choose the channels in, and that row.
-fn channels_row(channels: Channels) -> (gtk::ListBox, adw::ComboRow) {
+fn channels_row(channels: ChannelMode) -> (gtk::ListBox, adw::ComboRow) {
     let rows =
         gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    let named = Channels::ALL.map(|c| match c {
-        Channels::AsTheyAre => t!("export.as_they_are"),
-        Channels::Mono => t!("export.mono"),
-        Channels::Stereo => t!("export.stereo"),
+    let named = ChannelMode::ALL.map(|c| match c {
+        ChannelMode::AsTheyAre => t!("export.as_they_are"),
+        ChannelMode::Mono => t!("export.mono"),
+        ChannelMode::Stereo => t!("export.stereo"),
     });
     let named = named.each_ref().map(String::as_str);
     let which =
         adw::ComboRow::builder().title(t!("export.channels")).model(&gtk::StringList::new(&named)).build();
-    which.set_selected(Channels::ALL.iter().position(|c| *c == channels).unwrap_or(0) as u32);
+    which.set_selected(ChannelMode::ALL.iter().position(|c| *c == channels).unwrap_or(0) as u32);
     rows.append(&which);
     (rows, which)
 }
 
-fn chosen_channels(row: &adw::ComboRow) -> Channels {
-    Channels::ALL.get(row.selected() as usize).copied().unwrap_or_default()
+fn chosen_channels(row: &adw::ComboRow) -> ChannelMode {
+    ChannelMode::ALL.get(row.selected() as usize).copied().unwrap_or_default()
 }
 
 /// Says too if a project on the sampler has no room for so many sounds.
 fn with_most(body: String, count: usize, sampler: Sampler) -> String {
-    match sampler.most().filter(|most| count > *most) {
+    match sampler.max_sounds().filter(|most| count > *most) {
         Some(most) => {
             format!("{body}\n\n{}", t!("export.too_many", sampler = sampler.name(), most = most))
         }
@@ -507,9 +507,9 @@ pub struct Export<'a> {
     pub sampler: Sampler,
     /// The one to begin with.
     pub folder: PathBuf,
-    pub channels: Channels,
+    pub channels: ChannelMode,
     /// What the user can give, so that it becomes a project; kept beside the library.
-    pub pattern: Option<Pattern>,
+    pub pattern: Option<ProjectTemplate>,
     pub library: &'a Path,
 }
 
@@ -526,14 +526,14 @@ pub fn file_chooser(title: &str, what: &str, ending: &str) -> gtk::FileDialog {
 fn pattern_row(
     window: &adw::ApplicationWindow,
     dialog: &adw::AlertDialog,
-    pattern: Pattern,
+    pattern: ProjectTemplate,
     library: &Path,
 ) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(&pattern.title).build();
     let say = |row: &adw::ActionRow, text: &str| row.set_subtitle(&glib::markup_escape_text(text));
-    let is_there = pattern.kept_at(library).is_file();
-    say(&row, if is_there { &pattern.there } else { &pattern.missing });
-    let button = ui::row_button("document-open-symbolic", &pattern.choose);
+    let is_there = pattern.copy_path(library).is_file();
+    say(&row, if is_there { &pattern.chosen_text } else { &pattern.missing_text });
+    let button = ui::row_button("document-open-symbolic", &pattern.choose_text);
     ui::row_presses(&row, &button);
     let (window, dialog, weak) = (window.clone(), dialog.downgrade(), row.downgrade());
     let (pattern, library) = (Arc::new(pattern), library.to_path_buf());
@@ -541,7 +541,7 @@ fn pattern_row(
         let (window, dialog, weak) = (window.clone(), dialog.clone(), weak.clone());
         let (pattern, library) = (pattern.clone(), library.clone());
         glib::spawn_future_local(async move {
-            let chooser = file_chooser(&pattern.choose, &pattern.title, pattern.ending);
+            let chooser = file_chooser(&pattern.choose_text, &pattern.title, pattern.file_ending);
             let Some(from) = chooser.open_future(Some(&window)).await.ok().and_then(|f| f.path()) else {
                 return;
             };
@@ -549,12 +549,12 @@ fn pattern_row(
             let can_export = |on: bool| dialog.upgrade().inspect(|d| d.set_response_enabled("yes", on));
             can_export(false);
             let (p, l) = (pattern.clone(), library.clone());
-            let done = gio::spawn_blocking(move || p.keep(&from, &l)).await;
+            let done = gio::spawn_blocking(move || p.save_copy(&from, &l)).await;
             can_export(true);
             let (Ok(done), Some(row)) = (done, weak.upgrade()) else { return };
             match done {
-                Ok(()) => say(&row, &pattern.there),
-                Err(e) if pattern.kept_at(&library).is_file() => {
+                Ok(()) => say(&row, &pattern.chosen_text),
+                Err(e) if pattern.copy_path(&library).is_file() => {
                     say(&row, &t!("export.pattern_stays", error = e));
                 }
                 Err(e) => say(&row, &e.to_string()),
@@ -565,7 +565,7 @@ fn pattern_row(
 }
 
 /// Asks how to export; gives the folder to make the new one in, and the channels.
-pub async fn export(window: &adw::ApplicationWindow, ask: Export<'_>) -> Option<(PathBuf, Channels)> {
+pub async fn export(window: &adw::ApplicationWindow, ask: Export<'_>) -> Option<(PathBuf, ChannelMode)> {
     let Export { name, count, sampler, folder, channels, pattern, library } = ask;
     let folder = Rc::new(RefCell::new(folder));
     let (rows, which) = channels_row(channels);
@@ -590,7 +590,7 @@ pub async fn export(window: &adw::ApplicationWindow, ask: Export<'_>) -> Option<
             }
         });
     });
-    let wanted = sampler.format();
+    let wanted = sampler.wav_format();
     let body = tn!(
         "export.body",
         count,
@@ -620,8 +620,8 @@ pub async fn send(
     sampler: Sampler,
     about: String,
     count: usize,
-    channels: Channels,
-) -> Option<Channels> {
+    channels: ChannelMode,
+) -> Option<ChannelMode> {
     let (rows, which) = channels_row(channels);
     let dialog = adw::AlertDialog::builder()
         .heading(t!("send.title", name = name, sampler = sampler.name()))

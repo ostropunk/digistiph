@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn a_sound_is_chosen_in_its_own_row_or_in_its_group() {
-        let sound = |id: i64| Arc::new(digistiph_core::testutil::sound(id, "/a.wav"));
+        let sound = |id: i64| Arc::new(digistiph_core::testutil::sound_at_path(id, "/a.wav"));
         let (a, b, c) = (sound(1), sound(2), sound(3));
         let group = Rc::new(Group {
             id: "g".into(),

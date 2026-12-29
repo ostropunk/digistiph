@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use rusqlite::Connection;
 
-use crate::audio::Channels;
+use crate::audio::ChannelMode;
 use crate::library::{self, Collection, Kind, backup};
 use crate::samplers::{Fault, Sampler};
 use crate::{export, lang, settings};
@@ -23,7 +23,7 @@ pub fn run(words: &[&str]) -> ExitCode {
             export(&library, name, Path::new(into), None)
         }
         ["export", name, into, "--for", key] | ["export", "--for", key, name, into] => {
-            let Some(sampler) = Sampler::from_key(key) else { return wrong() };
+            let Some(sampler) = Sampler::from_saved_name(key) else { return wrong() };
             export(&library, name, Path::new(into), Some(sampler))
         }
         ["backups"] => said(backup::list_text(&library)),
@@ -62,7 +62,7 @@ fn said(text: String) -> Done {
 }
 
 fn usage() -> String {
-    let keys: Vec<_> = Sampler::all().map(|s| s.key()).collect();
+    let keys: Vec<_> = Sampler::all().map(|s| s.saved_name()).collect();
     t!("command.usage", samplers = keys.join(", "))
 }
 
@@ -105,7 +105,13 @@ fn export(library: &Path, name: &str, into: &Path, sampler: Option<Sampler>) -> 
     export_as(library, name, into, sampler, settings::export_channels())
 }
 
-fn export_as(library: &Path, name: &str, into: &Path, sampler: Option<Sampler>, channels: Channels) -> Done {
+fn export_as(
+    library: &Path,
+    name: &str,
+    into: &Path,
+    sampler: Option<Sampler>,
+    channels: ChannelMode,
+) -> Done {
     let no_such = || -> Fault { t!("command.no_such", name = name).into() };
     let conn = open(library)?.ok_or_else(no_such)?;
     let all = library::collections(&conn).map_err(of_library)?;
@@ -117,29 +123,29 @@ fn export_as(library: &Path, name: &str, into: &Path, sampler: Option<Sampler>, 
     }
     let sampler = sampler.unwrap_or(kit.sampler);
     let into = std::path::absolute(into)?;
-    let place = export::Place::new(&into, &kit.name, kit.kind, sampler, library)
+    let place = export::Destination::create(&into, &kit.name, kit.kind, sampler, library)
         .map_err(|e| t!("error.file", name = into.display(), error = e))?;
     let is_project = place.is_project();
     // Before anything is in it: its sounds are in the library already.
     let leave_out = || {
-        let left_out = export::in_library(&place.folder, &library::roots(&conn)?);
+        let left_out = export::path_in_library(&place.folder, &library::roots(&conn)?);
         left_out.iter().try_for_each(|f| library::leave_out(&conn, f)).map(|()| left_out)
     };
     let left_out = leave_out().map_err(|e| {
         let _ = std::fs::remove_dir(&place.folder);
         of_library(e)
     })?;
-    let done = export::export(&sounds, place, channels, &AtomicBool::new(false), &mut |_, _| ());
-    if let Some(folder) = left_out.filter(|f| done.sounds == 0 && !f.exists()) {
+    let done = export::export_sounds(&sounds, place, channels, &AtomicBool::new(false), &mut |_, _| ());
+    if let Some(folder) = left_out.filter(|f| done.sound_count == 0 && !f.exists()) {
         library::take_back_in(&conn, &folder).map_err(of_library)?;
     }
-    let mut lines = vec![tn!("export.done", done.sounds)];
-    if let Some(most) = sampler.most().filter(|m| sounds.len() > *m) {
+    let mut lines = vec![tn!("export.done", done.sound_count)];
+    if let Some(most) = sampler.max_sounds().filter(|m| sounds.len() > *m) {
         lines.push(t!("export.too_many", sampler = sampler.name(), most = most));
     }
-    if done.sounds > 0 {
+    if done.sound_count > 0 {
         lines.push(t!("command.exported", folder = done.folder.display()));
-        if sampler.pattern(kit.kind).is_some() && !is_project {
+        if sampler.project_template(kit.kind).is_some() && !is_project {
             lines.push(t!("command.only_sounds", sampler = sampler.name()));
         }
     }
@@ -161,7 +167,7 @@ mod tests {
         assert_eq!(kits(&library).unwrap().text, t!("command.no_kits"));
         assert!(!library.exists());
         std::fs::create_dir(&sounds).unwrap();
-        std::fs::write(sounds.join("Kick.wav"), audio::wav_16(&tone(48000, 1, 0.1, 60.0))).unwrap();
+        std::fs::write(sounds.join("Kick.wav"), audio::to_wav_16(&tone(48000, 1, 0.1, 60.0))).unwrap();
         let conn = library::open(&library).unwrap();
         library::add_root(&conn, &sounds).unwrap();
         library::scan(&conn, &|_, _| (), &mut library::ScanReport::default()).unwrap();
@@ -170,8 +176,8 @@ mod tests {
         assert_eq!(kits(&library).unwrap().text, "My Kit  (Kit, 1 sound, Digitakt II)");
 
         let export = |name: &str, into: &Path, sampler: Option<&str>| {
-            let sampler = sampler.and_then(Sampler::from_key);
-            export_as(&library, name, into, sampler, Channels::AsTheyAre)
+            let sampler = sampler.and_then(Sampler::from_saved_name);
+            export_as(&library, name, into, sampler, ChannelMode::AsTheyAre)
         };
         let out = d.path().join("Out");
         assert_eq!(export("My Kit", &out, None).unwrap().failed.len(), 0);

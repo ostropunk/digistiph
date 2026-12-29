@@ -435,7 +435,7 @@ mod tests {
             seconds: Some(1.0),
             channels: Some(channels),
             bits: Some(bits),
-            ..crate::testutil::sound(id, path)
+            ..crate::testutil::sound_at_path(id, path)
         })
     }
 

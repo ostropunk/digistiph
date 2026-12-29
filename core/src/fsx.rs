@@ -422,24 +422,28 @@ mod tests {
     /// Nor over a link, and nothing is left if the disk fills up.
     #[test]
     fn a_copy_that_fails_leaves_the_name_free() {
-        crate::testutil::with_room_for(20_000, "fsx::tests::a_copy_that_fails_leaves_the_name_free", || {
-            let d = TempDir::new("fsx-fails");
-            let (from, to, link) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
-            let sparse = File::create(&from).unwrap();
-            sparse.set_len(20_000).unwrap();
-            std::os::unix::fs::symlink(&to, &link).unwrap();
-            for way in NEW_NAME {
-                assert_eq!(way(&from, &link).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-            }
-            assert!(!to.exists());
-            // From now on no file may be as long as that one.
-            let limit = libc::rlimit { rlim_cur: 10_000, rlim_max: 20_000 };
-            // SAFETY: a plain call.
-            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
-            assert!(copy_then_remove(&from, &to).is_err());
-            assert!(name_taken(&from));
-            assert!(!name_taken(&to));
-        });
+        crate::testutil::run_with_file_size_limit(
+            20_000,
+            "fsx::tests::a_copy_that_fails_leaves_the_name_free",
+            || {
+                let d = TempDir::new("fsx-fails");
+                let (from, to, link) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+                let sparse = File::create(&from).unwrap();
+                sparse.set_len(20_000).unwrap();
+                std::os::unix::fs::symlink(&to, &link).unwrap();
+                for way in NEW_NAME {
+                    assert_eq!(way(&from, &link).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                }
+                assert!(!to.exists());
+                // From now on no file may be as long as that one.
+                let limit = libc::rlimit { rlim_cur: 10_000, rlim_max: 20_000 };
+                // SAFETY: a plain call.
+                assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) }, 0);
+                assert!(copy_then_remove(&from, &to).is_err());
+                assert!(name_taken(&from));
+                assert!(!name_taken(&to));
+            },
+        );
     }
 
     /// Without a rename that refuses a taken name, a file is moved by a second name for it.

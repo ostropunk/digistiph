@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use super::*;
 use crate::audio::tests::tone;
-use crate::audio::wav_16;
+use crate::audio::to_wav_16;
 use crate::samplers::Sampler;
 use crate::testutil::TempDir;
 
@@ -31,7 +31,7 @@ impl Setup {
     fn put(&self, name: &str, hz: f64) -> PathBuf {
         let path = self.root().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, wav_16(&tone(48000, 1, 0.1, hz))).unwrap();
+        std::fs::write(&path, to_wav_16(&tone(48000, 1, 0.1, hz))).unwrap();
         path
     }
 
@@ -105,7 +105,7 @@ fn corrections_stay() {
     assert_eq!(s.scan().changed, 2);
     is_kept("One");
     // Written anew.
-    std::fs::write(&path, wav_16(&tone(48000, 1, 0.3, 70.0))).unwrap();
+    std::fs::write(&path, to_wav_16(&tone(48000, 1, 0.3, 70.0))).unwrap();
     assert_eq!(s.scan().changed, 1);
     is_kept("One");
     // Moved and renamed.
@@ -313,7 +313,7 @@ fn kits_have_16_slots_and_packs_an_order() {
     assert_eq!(slots(c, kit)[1], (2, ids[0]));
 
     // What it is for, and back.
-    let mpc = Sampler::from_key("mpc-sample").unwrap();
+    let mpc = Sampler::from_saved_name("mpc-sample").unwrap();
     let sampler = || collections(c).unwrap().iter().find(|k| k.id == kit).unwrap().sampler;
     assert_eq!(sampler(), Sampler::default());
     let ((), back) = change(c, |c| set_sampler(c, kit, mpc)).unwrap();
@@ -336,7 +336,7 @@ fn put_zip(path: &Path, files: &[&str]) {
     let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for name in files {
         z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-        z.write_all(&wav_16(&tone(48000, 1, 0.1, 50.0))).unwrap();
+        z.write_all(&to_wav_16(&tone(48000, 1, 0.1, 50.0))).unwrap();
     }
     z.finish().unwrap();
 }
@@ -365,7 +365,7 @@ fn zips_in_the_folders() {
     crate::zips::unpack(&one.path, one.place(), &Default::default(), &Default::default(), &mut |_, _| {})
         .unwrap();
     std::fs::create_dir(at("two")).unwrap();
-    std::fs::write(at("two/Kick.wav"), wav_16(&tone(48000, 1, 0.1, 50.0))).unwrap();
+    std::fs::write(at("two/Kick.wav"), to_wav_16(&tone(48000, 1, 0.1, 50.0))).unwrap();
     assert_eq!(names(), ["half"]);
     // Asked about, and put off: it still waits, but isn't new.
     let settle = |all: &[(PathBuf, ZipState)]| settle_zips(&s.conn, all).unwrap();
@@ -484,7 +484,7 @@ fn speed() {
     // (Some hundred packs.)
     const COUNT: usize = 180_000;
     let s = Setup::new("lib-speed");
-    let bytes = wav_16(&tone(48000, 1, 0.3, 50.0));
+    let bytes = to_wav_16(&tone(48000, 1, 0.3, 50.0));
     let names = ["BD 909", "CH 909", "SD 808", "Synth Bass", "Pad", "Loop 120bpm"];
     for i in 0..COUNT {
         let dir = s.root().join(format!("Pack {}/{}", i / 1000, i / 100));
@@ -568,7 +568,9 @@ fn real_packs() {
     let t = Instant::now();
     for zip in &all {
         match crate::zips::unpack(zip, &packs, &Default::default(), &Default::default(), &mut |_, _| {}) {
-            Ok(p) => println!("{} sounds, {} left out: {}", p.sounds, p.left_out, p.folder.display()),
+            Ok(p) => {
+                println!("{} sounds, {} left out: {}", p.sound_count, p.left_out_count, p.folder.display())
+            }
             Err(e) => println!("{}: {e}", zip.display()),
         }
     }

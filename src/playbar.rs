@@ -9,8 +9,8 @@ use gtk::glib;
 
 use crate::system_sound::SystemSound;
 use crate::ui;
-use digistiph_core::audio::{Outline, narrowed};
-use digistiph_core::player::{Event, Key, Player};
+use digistiph_core::audio::{Outline, narrow_outline};
+use digistiph_core::player::{Event, KeyPress, Player};
 use digistiph_core::{format, fsx, settings};
 
 pub struct PlayBar {
@@ -200,7 +200,7 @@ impl PlayBar {
         click.connect_pressed(move |_, _, x, _| {
             let Some(b) = weak.upgrade() else { return };
             let position = x / f64::from(b.wave.width().max(1));
-            if !b.current().is_some_and(|c| b.player.go_to(&c, position)) {
+            if !b.current().is_some_and(|c| b.player.seek(&c, position)) {
                 b.play_current(position);
             }
         });
@@ -218,9 +218,9 @@ impl PlayBar {
     fn hear(self: &Rc<Self>, event: Event) {
         let is_current = |p: &Path| self.current.borrow().as_deref() == Some(p);
         match event {
-            Event::Ready { path, outlines, seconds, is_cut } if is_current(&path) => {
+            Event::SoundRead { path, outlines, seconds, is_cut } if is_current(&path) => {
                 self.outlines.replace(outlines);
-                let mut time = format::length(seconds);
+                let mut time = format::duration(seconds);
                 if is_cut {
                     time = format!("{time} ({})", t!("player.cut"));
                 }
@@ -229,7 +229,7 @@ impl PlayBar {
                 self.wave.queue_draw();
                 self.follow();
             }
-            Event::Failed { path, error } if is_current(&path) => {
+            Event::ReadFailed { path, error } if is_current(&path) => {
                 self.is_waiting.set(false);
                 self.set_playing(false);
                 let name = fsx::name_of(&path);
@@ -338,7 +338,8 @@ impl PlayBar {
         self.wave.add_tick_callback(move |wave, _| {
             let Some(b) = weak.upgrade() else { return glib::ControlFlow::Break };
             wave.queue_draw();
-            if b.is_playing.get() && (b.is_waiting.get() || b.player.is_starting() || b.position().is_some())
+            if b.is_playing.get()
+                && (b.is_waiting.get() || b.player.is_key_waiting() || b.position().is_some())
             {
                 return glib::ControlFlow::Continue;
             }
@@ -374,30 +375,30 @@ impl PlayBar {
     pub fn show(&self, path: &Path) {
         self.set_current(path);
         self.player.stop();
-        self.player.look_at(path);
+        self.player.read_outline(path);
         self.set_playing(false);
     }
 
     /// What the keys play is read, so that it is heard at once: the open kit's sounds, and the notes of a group.
     pub fn set_keys(&self, kit: Vec<PathBuf>, instrument: Vec<PathBuf>) {
-        self.player.set_keys(kit, instrument);
+        self.player.preload(kit, instrument);
     }
 
     /// A key goes down that plays this sound, along with those of the other keys.
-    pub fn strike(self: &Rc<Self>, path: &Path, key: Key) {
+    pub fn strike(self: &Rc<Self>, path: &Path, key: KeyPress) {
         let is_same = self.current.borrow().as_deref() == Some(path);
-        let is_read = self.player.strike(path, key);
+        let is_read = self.player.press_key(path, key);
         // (It may have been stopped before it was read.)
         if !is_same || !is_read || self.outlines.borrow().is_empty() && !self.is_waiting.get() {
             self.set_current(path);
-            self.player.look_at(path);
+            self.player.read_outline(path);
         }
         self.set_playing(true);
         self.follow();
     }
 
     pub fn release(&self, is_let_go: impl Fn(u32) -> bool) {
-        self.player.release(is_let_go);
+        self.player.release_keys(is_let_go);
     }
 
     pub fn play_again(self: &Rc<Self>) {
@@ -443,7 +444,7 @@ impl PlayBar {
             cr.rectangle(0.0, middle - 0.5, w, 1.0);
             let _ = cr.fill();
             let outline = outlines.get(nr).map_or(&[][..], |o| &o[..]);
-            let bars: Vec<(f64, f64, f64)> = narrowed(outline, w as usize)
+            let bars: Vec<(f64, f64, f64)> = narrow_outline(outline, w as usize)
                 .enumerate()
                 .map(|(x, (lo, hi))| (x as f64, f64::from(hi) * lane / 2.0, f64::from(-lo) * lane / 2.0))
                 .collect();

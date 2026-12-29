@@ -5,29 +5,30 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `f` for each of `all`, on up to `most` threads; what it gives, in the same order, and none where it panicked.
 /// Once `is_over` says so, no more are begun: then the last ones are missing.
-pub fn for_all<T: Sync, R: Send>(
-    all: &[T],
-    most: usize,
-    is_over: impl Fn() -> bool + Sync,
-    f: impl Fn(usize, &T) -> R + Sync,
+pub fn process_in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    max_threads: usize,
+    should_stop: impl Fn() -> bool + Sync,
+    process_item: impl Fn(usize, &T) -> R + Sync,
 ) -> Vec<Option<R>> {
-    let count = std::thread::available_parallelism().map_or(2, |n| n.get()).min(most).min(all.len());
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut out = vec![];
-        while !is_over() {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some(one) = all.get(at) else { break };
-            out.push((at, catch_unwind(AssertUnwindSafe(|| f(at, one))).ok()));
+    let thread_count =
+        std::thread::available_parallelism().map_or(2, |cores| cores.get()).min(max_threads).min(items.len());
+    let next_index = AtomicUsize::new(0);
+    let run_worker = || {
+        let mut results = vec![];
+        while !should_stop() {
+            let index = next_index.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else { break };
+            results.push((index, catch_unwind(AssertUnwindSafe(|| process_item(index, item))).ok()));
         }
-        out
+        results
     };
-    let mut done: Vec<(usize, Option<R>)> = std::thread::scope(|s| {
-        let threads: Vec<_> = (0..count).map(|_| s.spawn(&work)).collect();
-        threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+    let mut indexed_results: Vec<(usize, Option<R>)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..thread_count).map(|_| scope.spawn(&run_worker)).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
     });
-    done.sort_unstable_by_key(|(at, _)| *at);
-    done.into_iter().map(|(_, r)| r).collect()
+    indexed_results.sort_unstable_by_key(|(at, _)| *at);
+    indexed_results.into_iter().map(|(_, result)| result).collect()
 }
 
 #[cfg(test)]
@@ -35,26 +36,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_of_them_in_order() {
-        let all: Vec<usize> = (0..500).collect();
+    fn results_come_in_order() {
+        let numbers: Vec<usize> = (0..500).collect();
         assert_eq!(
-            for_all(&all, 8, || false, |at, n| at + n),
-            (0..500).map(|n| Some(2 * n)).collect::<Vec<_>>()
+            process_in_parallel(&numbers, 8, || false, |index, number| index + number),
+            (0..500).map(|number| Some(2 * number)).collect::<Vec<_>>()
         );
-        assert!(for_all(&all, 8, || true, |_, n| *n).is_empty());
-        let count = AtomicUsize::new(0);
-        let few = for_all(
-            &all,
+        assert!(process_in_parallel(&numbers, 8, || true, |_, number| *number).is_empty());
+        let done_count = AtomicUsize::new(0);
+        let first_results = process_in_parallel(
+            &numbers,
             1,
-            || count.load(Ordering::Relaxed) > 9,
-            |_, n| {
-                count.fetch_add(1, Ordering::Relaxed);
-                *n
+            || done_count.load(Ordering::Relaxed) > 9,
+            |_, number| {
+                done_count.fetch_add(1, Ordering::Relaxed);
+                *number
             },
         );
-        assert_eq!(few, (0..10).map(Some).collect::<Vec<_>>());
+        assert_eq!(first_results, (0..10).map(Some).collect::<Vec<_>>());
         // One that fails takes nothing with it, and the others keep their places.
-        let some = for_all(&all[..5], 2, || false, |_, n| if *n == 2 { panic!("on purpose") } else { *n });
+        let some = process_in_parallel(
+            &numbers[..5],
+            2,
+            || false,
+            |_, n| if *n == 2 { panic!("on purpose") } else { *n },
+        );
         assert_eq!(some, [Some(0), Some(1), None, Some(3), Some(4)]);
     }
 }

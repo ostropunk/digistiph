@@ -405,7 +405,7 @@ mod tests {
             added: id,
             machines: machines.into(),
             search: format!("{name}\n{genre}").to_lowercase(),
-            ..crate::testutil::sound(id, &format!("/s/{genre}/{name}.wav"))
+            ..crate::testutil::sound_at_path(id, &format!("/s/{genre}/{name}.wav"))
         })
     }
 

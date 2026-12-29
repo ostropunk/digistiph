@@ -145,7 +145,7 @@ impl Panel {
 
     /// Whether what is open can go straight to the sampler it is for.
     pub fn can_send(&self) -> bool {
-        self.open.borrow().as_ref().is_some_and(|c| c.sampler.link().is_some())
+        self.open.borrow().as_ref().is_some_and(|c| c.sampler.connection().is_some())
     }
 
     /// Shows which sampler it is for, and what can be done for that.

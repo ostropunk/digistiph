@@ -133,7 +133,7 @@ impl SoundList {
             of.sort();
             of.join(", ")
         };
-        let length = |s: &Sound| s.seconds.map(format::length).unwrap_or_default();
+        let length = |s: &Sound| s.seconds.map(format::duration).unwrap_or_default();
         self.add(&t!("column.name"), Some(SortBy::Name), 270, true, |s| s.name.clone());
         self.add(&t!("group.instrument"), Some(SortBy::Instrument), 100, false, |s| {
             names::instrument(&s.instrument)

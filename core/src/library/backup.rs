@@ -1010,7 +1010,7 @@ mod tests {
     /// A full disk: an error, and nothing left that could be taken for a backup.
     #[test]
     fn a_backup_that_doesnt_fit_leaves_nothing() {
-        crate::testutil::with_room_for(
+        crate::testutil::run_with_file_size_limit(
             300_000,
             "library::backup::tests::a_backup_that_doesnt_fit_leaves_nothing",
             || {

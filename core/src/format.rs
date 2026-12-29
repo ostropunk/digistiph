@@ -14,22 +14,22 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 /// "0.45 s", "12.3 s", "3:05".
-pub fn length(seconds: f64) -> String {
-    let point = |s: String| format!("{} s", crate::lang::decimal(s));
+pub fn duration(seconds: f64) -> String {
+    let with_unit = |number: String| format!("{} s", crate::lang::decimal(number));
     match seconds {
-        s if s < 9.995 => point(format!("{s:.2}")),
-        s if s < 59.95 => point(format!("{s:.1}")),
-        s => {
-            let s = s.round() as u64;
-            format!("{}:{:02}", s / 60, s % 60)
+        unix_secs if unix_secs < 9.995 => with_unit(format!("{unix_secs:.2}")),
+        secs if secs < 59.95 => with_unit(format!("{secs:.1}")),
+        secs => {
+            let whole_secs = secs.round() as u64;
+            format!("{}:{:02}", whole_secs / 60, whole_secs % 60)
         }
     }
 }
 
 /// The day of a time in seconds, here: "2026-12-25".
 pub fn day(secs: i64) -> String {
-    let time = glib::DateTime::from_unix_local(secs).and_then(|t| t.format("%Y-%m-%d"));
-    time.map(Into::into).unwrap_or_default()
+    let date = glib::DateTime::from_unix_local(secs).and_then(|time| time.format("%Y-%m-%d"));
+    date.map(Into::into).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -39,9 +39,9 @@ mod tests {
         assert_eq!(super::file_size(12), "12 B");
         assert_eq!(super::file_size(1_500_000), "1.5 MB");
         assert_eq!(super::file_size(27_000_000_000), "27 GB");
-        assert_eq!(super::length(0.449), "0.45 s");
-        assert_eq!(super::length(12.34), "12.3 s");
-        assert_eq!(super::length(59.96), "1:00");
-        assert_eq!(super::length(185.2), "3:05");
+        assert_eq!(super::duration(0.449), "0.45 s");
+        assert_eq!(super::duration(12.34), "12.3 s");
+        assert_eq!(super::duration(59.96), "1:00");
+        assert_eq!(super::duration(185.2), "3:05");
     }
 }
