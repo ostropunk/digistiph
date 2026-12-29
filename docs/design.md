@@ -254,6 +254,17 @@ You can also go back to a backup yourself, from the terminal:
 2. `digistiph restore NAME` goes back to that one, and `digistiph restore latest` to the newest. The library that you
    had is kept as a backup too.
 
+## New versions
+
+The Mac app can tell you when there is a newer Digistiph. It asks for your permission once, when you have added sounds.
+If you agree, it asks GitHub once a day. A line above the sounds then says which version is out, and **Download Page**
+opens the page where you can get it. Digistiph doesn't download or install anything by itself.
+
+Nothing about you or your sounds is sent. Like every website, GitHub sees which internet address the question comes
+from. To turn this on or off, choose **Look for New Versions** in the menu.
+
+On Linux, Digistiph doesn't do this: there, your package manager keeps it up to date.
+
 ## From the terminal
 
 You can list and export kits and packs without opening the window:

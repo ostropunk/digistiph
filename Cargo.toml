@@ -21,7 +21,7 @@ description = "Finds, sorts and plays samples, and builds kits and packs for the
 async-channel = "2"
 # (tiph takes and gives types of rusqlite and toml: use the same versions as it does.)
 rusqlite = { version = "0.43", features = ["bundled"] }
-tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.1" }
+tiph = { git = "https://github.com/ostropunk/tiph", rev = "ca068299b8206e9f2cf51c376d3ba3da5b5fd028" }
 
 [dependencies]
 digistiph-core = { path = "core" }
@@ -29,6 +29,7 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
 rusqlite.workspace = true
 async-channel.workspace = true
+tiph.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.11"

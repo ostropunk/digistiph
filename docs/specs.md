@@ -57,6 +57,15 @@ slower, since it looks through all fonts once.
 `.github/workflows/mac.yml` runs the tests on a Mac at GitHub, makes the app and starts it. That happens at each push,
 unless only documents or the Arch package changed.
 
+### New versions
+
+`src/window/updates.rs` shows the question, the switch and the banner, and `tiph::updates` asks GitHub, with `curl`. A
+version at GitHub counts if its tag is like `v0.2.0` and it has a file whose name ends with `-mac-arm64.zip`. Only those
+who run a test version, such as `0.2.0-test.1`, are told about test versions. So the version in `Cargo.toml` has to be
+raised for each version that is published.
+
+To try this on Linux, start a development build with `DIGISTIPH_TRY_UPDATES=1`.
+
 ## Threads
 
 - The **window** holds every sound in memory, and filters and sorts there. It never writes to the library itself.
@@ -149,6 +158,7 @@ scan removes the hidden folder after a day.
 | The user's own language files | the folder `languages` beside it |
 | Settings | `~/.config/digistiph/settings.toml` |
 | Sounds on their way to the Digitakt II | `~/.cache/digistiph` |
+| When GitHub was last asked for new versions, and its answer | `~/.cache/digistiph/updates.toml` |
 
 Kept backups: the latest seven of the daily ones, and before those the last one of each of six months. Of the backups
 made before an upgrade at least three are kept, and as many of those made before going back to another backup.

@@ -46,6 +46,15 @@ pub fn language() -> Option<String> {
     read_text("language")
 }
 
+/// Whether Digistiph may ask GitHub for new versions. None: the user hasn't been asked yet.
+pub fn looks_for_updates() -> Option<bool> {
+    read_settings().get("look-for-updates").and_then(|value| value.as_bool())
+}
+
+pub fn set_looks_for_updates(is_on: bool) {
+    set_flag("look-for-updates", is_on)
+}
+
 /// Whether a sound plays as soon as it is chosen.
 pub fn plays_when_chosen() -> bool {
     read_flag("play-at-once", true)

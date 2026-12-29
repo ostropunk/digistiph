@@ -52,6 +52,11 @@ pub fn prepare_environment() {
     }
 }
 
+/// Whether this is the Mac app, and not the program by itself.
+pub fn is_run_from_app() -> bool {
+    app_share_folder(std::env::current_exe().ok().as_deref()).is_some()
+}
+
 /// The folder inside the app with the files that GTK needs. None: the program isn't run from an app.
 fn app_share_folder(program: Option<&Path>) -> Option<std::path::PathBuf> {
     let share = program?.parent()?.parent()?.join("Resources/share");

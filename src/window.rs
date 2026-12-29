@@ -5,6 +5,7 @@
 mod keyboard;
 mod kits;
 mod places;
+mod updates;
 mod work;
 
 use std::cell::{Cell, RefCell};
@@ -104,6 +105,10 @@ pub struct Window {
     breadcrumb_box: adw::WrapBox,
     /// Says that there are packs in zip files to unpack.
     zip_banner: adw::Banner,
+    /// Says that there is a newer version of Digistiph.
+    update_banner: adw::Banner,
+    /// The address of the page where that version is.
+    update_page: RefCell<Option<String>>,
     sidebar: Sidebar,
     list: Rc<SoundList>,
     grid: Rc<Grid>,
@@ -208,6 +213,11 @@ impl Window {
                     .button_label(t!("zip.look"))
                     .action_name("win.unpack-zips")
                     .build(),
+                update_banner: adw::Banner::builder()
+                    .button_label(t!("update.page"))
+                    .action_name("win.open-update-page")
+                    .build(),
+                update_page: RefCell::default(),
                 view_header: gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
                     .visible(false)
@@ -269,6 +279,7 @@ impl Window {
         });
         w.build_widgets();
         w.add_actions();
+        w.set_up_updates();
         w.connect_signals();
         let weak = Rc::downgrade(&w);
         glib::spawn_future_local(async move {
@@ -316,6 +327,10 @@ impl Window {
                 (t!("menu.about"), "win.about"),
             ]),
         );
+        if updates::is_supported() {
+            let look_for_updates = (t!("menu.look_for_updates"), "win.look-for-updates");
+            main_menu.append_section(None, &ui::make_menu(&[look_for_updates]));
+        }
         let menu_button = ui::menu_button("open-menu-symbolic", &t!("common.menu"), &main_menu);
         // F10 opens this menu.
         menu_button.set_primary(true);
@@ -391,6 +406,7 @@ impl Window {
         self.pages.set_visible_child_name("list");
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&self.update_banner);
         content.append(&self.zip_banner);
         content.append(&self.view_header);
         content.append(&self.pages);
