@@ -330,11 +330,12 @@ comments = "Finds, sorts and plays samples, and builds kits and packs for sample
 ask_title = "Look for New Versions?"
 ask_body = "Digistiph can ask GitHub once a day whether there is a newer version. Nothing about you or your sounds is sent. You can change this later in the menu."
 yes = "Look for Them"
+later = "Ask Later"
 no = "Don't Look"
 is_out = "Digistiph {version} is out"
 page = "Download Page"
 newest = "You have the newest version: {version}"
-failed = "Couldn't look for new versions: GitHub didn't answer"
+failed = "Couldn't look for new versions. Try again later"
 
 [keys]
 open_group = "Open or close a sound with several files"

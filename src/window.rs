@@ -154,6 +154,7 @@ pub struct Window {
     /// The number of the latest reading of the library. The result of an earlier one that ends later isn't shown.
     latest_reading_number: Cell<u64>,
     has_asked_about_damage: Cell<bool>,
+    has_asked_about_updates: Cell<bool>,
     /// The scanner has seen no changes in the folders for a moment, so no large copying seems to be going on.
     are_folders_settled: Cell<bool>,
     /// The user is choosing zip files or being asked about them, or those are being unpacked.
@@ -273,6 +274,7 @@ impl Window {
                 undoable_changes: RefCell::default(),
                 latest_reading_number: Cell::new(0),
                 has_asked_about_damage: Cell::new(false),
+                has_asked_about_updates: Cell::new(false),
                 are_folders_settled: Cell::new(false),
                 is_handling_zips: Cell::new(false),
             }

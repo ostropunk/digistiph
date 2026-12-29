@@ -1762,7 +1762,7 @@ dependencies = [
 [[package]]
 name = "tiph"
 version = "0.3.0"
-source = "git+https://github.com/ostropunk/tiph?rev=ca068299b8206e9f2cf51c376d3ba3da5b5fd028#ca068299b8206e9f2cf51c376d3ba3da5b5fd028"
+source = "git+https://github.com/ostropunk/tiph?rev=8df0b0857296ed9bbc31284cd698ac5fdb7ec2ec#8df0b0857296ed9bbc31284cd698ac5fdb7ec2ec"
 dependencies = [
  "async-channel",
  "glib",

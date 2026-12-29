@@ -42,8 +42,8 @@ each system. The common file says at its top what a system's file has to have.
 | `src/midi.rs` | `midi/linux.rs`: ALSA's sequencer | `midi/mac.rs`: CoreMIDI |
 | `src/system_sound.rs` | `system_sound/linux.rs`: `pactl` | `system_sound/mac.rs`: CoreAudio |
 
-`tiph` does the same for files. Two other places ask which system it is: `src/keys.rs`, for the main key of the shortcuts (`keys::MAIN_MODIFIER`:
-Ctrl, or Cmd on a Mac), and `src/main.rs`, which uses `src/mac_app.rs` only on a Mac. A program that is started from
+`tiph` does the same for files. Three other places ask which system it is: `src/keys.rs`, for the main key of the shortcuts (`keys::MAIN_MODIFIER`:
+Ctrl, or Cmd on a Mac), `src/window/updates.rs`, and `src/main.rs`, which uses `src/mac_app.rs` only on a Mac. A program that is started from
 the Finder isn't told the language or where other programs are; `mac_app.rs` finds that out.
 
 On a Mac, GTK draws without the graphics chip (`GSK_RENDERER=cairo`). With the chip, the window is black on GitHub's
@@ -61,7 +61,8 @@ unless only documents or the Arch package changed.
 
 `src/window/updates.rs` shows the question, the switch and the banner, and `tiph::updates` asks GitHub, with `curl`. A
 version at GitHub counts if its tag is like `v0.2.0` and it has a file whose name ends with `-mac-arm64.zip`. Only those
-who run a test version, such as `0.2.0-test.1`, are told about test versions. So the version in `Cargo.toml` has to be
+who run a test version, such as `0.2.0-test.1`, are told about test versions: those with such a number, and those marked
+as a pre-release at GitHub. So the version in `Cargo.toml` has to be
 raised for each version that is published.
 
 To try this on Linux, start a development build with `DIGISTIPH_TRY_UPDATES=1`.

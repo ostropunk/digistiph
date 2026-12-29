@@ -225,7 +225,7 @@ impl Window {
         // (While files keep coming, or the user is in the middle of something, it can wait.)
         if has_new && !is_busy && self.are_folders_settled.get() && self.window.visible_dialog().is_none() {
             self.ask_about_zips();
-        } else if self.are_folders_settled.get() {
+        } else if !is_busy && self.are_folders_settled.get() {
             self.ask_about_updates();
         }
     }

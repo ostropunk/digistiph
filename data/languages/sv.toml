@@ -331,11 +331,12 @@ comments = "Hittar, sorterar och spelar upp ljud, och bygger kit och paket till 
 ask_title = "Leta efter nya versioner?"
 ask_body = "Digistiph kan fråga GitHub en gång om dagen om det finns en nyare version. Inget om dig eller dina ljud skickas. Du kan ändra det senare i menyn."
 yes = "Leta"
+later = "Fråga senare"
 no = "Leta inte"
 is_out = "Digistiph {version} har kommit ut"
 page = "Sida för nedladdning"
 newest = "Du har den nyaste versionen: {version}"
-failed = "Kunde inte leta efter nya versioner: GitHub svarade inte"
+failed = "Kunde inte leta efter nya versioner. Försök igen senare"
 
 [keys]
 open_group = "Öppna eller stäng ett ljud med flera filer"

@@ -17,11 +17,11 @@ const RELEASES: Releases = Releases { repository: "ostropunk/digistiph", file_en
 /// How often a window that stays open checks whether a day has gone since GitHub was asked.
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// Whether this copy of Digistiph tells about new versions: the Mac app does. In a build for development,
+/// Whether this copy of Digistiph tells about new versions: the Mac app does, on Macs with Apple's own chip. In a build for development,
 /// DIGISTIPH_TRY_UPDATES turns it on, to try it on any system.
 pub fn is_supported() -> bool {
     #[cfg(target_os = "macos")]
-    if crate::mac_app::is_run_from_app() {
+    if cfg!(target_arch = "aarch64") && crate::mac_app::is_run_from_app() {
         return true;
     }
     cfg!(debug_assertions) && std::env::var_os("DIGISTIPH_TRY_UPDATES").is_some()
@@ -105,7 +105,7 @@ impl Window {
     }
 
     /// Asks the user, once, whether Digistiph may look for new versions. It waits until there are sounds, so that it
-    /// isn't the first thing that a new user meets.
+    /// isn't the first thing that a new user meets. At most once in each window.
     pub(super) fn ask_about_updates(self: &This) {
         let has_sounds = !self.data.borrow().sounds.is_empty();
         if !is_supported()
@@ -113,19 +113,27 @@ impl Window {
             || settings::looks_for_updates().is_some()
             || self.window.visible_dialog().is_some()
             || self.is_working.get()
+            || self.has_asked_about_updates.replace(true)
         {
             return;
         }
         let question = adw::AlertDialog::new(Some(&t!("update.ask_title")), Some(&t!("update.ask_body")));
-        question.add_responses(&[("no", &t!("update.no")), ("yes", &t!("update.yes"))]);
+        question.add_responses(&[
+            ("later", &t!("update.later")),
+            ("no", &t!("update.no")),
+            ("yes", &t!("update.yes")),
+        ]);
         question.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
-        question.set_default_response(Some("yes"));
-        // (Escape gives no answer, so the question comes again at the next start.)
+        // The question comes by itself, so a key that was meant for something else must not answer it. "Later", like
+        // Escape, saves nothing: the question comes again at the next start.
+        question.set_default_response(Some("later"));
         question.set_close_response("later");
         ui::wrap_button_labels(&question);
-        let w = self.clone();
+        let (window, weak) = (self.window.clone(), Rc::downgrade(self));
         glib::spawn_future_local(async move {
-            match question.choose_future(Some(&w.window)).await.as_str() {
+            let answer = question.choose_future(Some(&window)).await;
+            let Some(w) = weak.upgrade() else { return };
+            match answer.as_str() {
                 "yes" => w.window.change_action_state("look-for-updates", &true.to_variant()),
                 "no" => settings::set_looks_for_updates(false),
                 _ => {}
