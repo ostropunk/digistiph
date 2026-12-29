@@ -119,7 +119,7 @@ pub fn open_in_memory() -> rusqlite::Result<Connection> {
 
 /// Where the library lives: `~/.local/share/digistiph/library.db`.
 pub fn default_path() -> PathBuf {
-    gtk::glib::user_data_dir().join("digistiph").join("library.db")
+    glib::user_data_dir().join("digistiph").join("library.db")
 }
 
 pub(crate) fn text(p: &Path) -> Option<&str> {

@@ -16,7 +16,13 @@ decimal_mark = "."
 not_a_file = "“{name}” isn't a file"
 file = "“{name}”: {error}"
 library = "The library: {error}"
-usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                 open the window\n  digistiph backups         list the backups of the library\n  digistiph restore NAME    go back to one of them (or: latest)"
+
+[command]
+usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                      open the window\n  digistiph kits                 list the kits and packs\n  digistiph export NAME FOLDER   export one of them into a new folder in FOLDER\n      --for SAMPLER              for another sampler than its own: {samplers}\n  digistiph backups              list the backups of the library\n  digistiph restore NAME         go back to one of them (or: latest)"
+no_kits = "There are no kits or packs"
+no_such = "No kit or pack is called “{name}”: `digistiph kits` lists them"
+exported = "In {folder}"
+only_sounds = "Only the sounds, not a project: that needs an empty project from your {sampler}, chosen once in the window of Digistiph under Export."
 
 [files]
 there_already = "“{name}” is there already"

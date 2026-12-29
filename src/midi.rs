@@ -11,7 +11,7 @@ use alsa::seq::{
 use alsa::{Direction, PollDescriptors};
 use gtk::glib;
 
-use crate::settings;
+use digistiph_core::settings;
 
 /// What a keyboard does.
 #[derive(Clone, Copy, Debug, PartialEq)]

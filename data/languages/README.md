@@ -29,7 +29,7 @@ punctuation your language uses. Then either:
 
 - **for yourself:** put it in `~/.local/share/digistiph/languages/<code>.toml`. Digistiph reads it at
   start, over a built-in one if there is one (a file of a few keys there changes just those);
-- **for everyone:** put it here and add it to `BUILT_IN` in `src/lang.rs`. `cargo test` then checks
+- **for everyone:** put it here and add it to `BUILT_IN` in `core/src/lang.rs`. `cargo test` then checks
   it: it reads, has only keys English has, fills the same `{name}`s, and has the number forms its
   language needs.
 
@@ -39,7 +39,7 @@ A text with a number is a table of forms, chosen by `{count}`: `one` and `other`
 Swedish; other languages use more (`zero`, `two`, `few`, `many`), by
 [CLDR's rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html):
 Polish has `one`, `few` and `many`, Japanese only `other`. Which form a number takes is `form` in
-`src/lang.rs`; a language not there uses English's rule. A missing form falls back to `other`.
+`core/src/lang.rs`; a language not there uses English's rule. A missing form falls back to `other`.
 
 ## Decimal mark
 
@@ -50,6 +50,6 @@ It comes from the system's `LC_NUMERIC`. `[format] decimal_mark` here is only fo
 Every text goes through `t!("section.key")`, `t!("section.key", name = value)`, or, with a number,
 `tn!("section.key", n)` (fills `{count}`). Never a sentence put together from pieces: give the
 whole sentence a key, so each language orders it its own way. A key made in the code
-(`lang::text(&format!("kind.{k}"), …)`) is fine; add its start to `made` in the tests in `src/lang.rs`.
+(`lang::text(&format!("kind.{k}"), …)`) is fine; add its start to `made` in `src/lang_tests.rs`.
 `cargo test` fails on a key the code asks for that English lacks, and on English text no code
 asks for.

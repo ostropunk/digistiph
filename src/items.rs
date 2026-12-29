@@ -11,10 +11,10 @@ use adw::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gdk, gio, glib};
 
-use crate::browse::Tile;
-use crate::groups::{Group, Row};
-use crate::library::Sound;
 use crate::ui;
+use digistiph_core::browse::Tile;
+use digistiph_core::groups::{Group, Row};
+use digistiph_core::library::Sound;
 
 /// What is in one place of the list or the grid.
 #[derive(Clone, Debug)]

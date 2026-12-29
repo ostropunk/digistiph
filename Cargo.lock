@@ -279,11 +279,22 @@ version = "0.1.0"
 dependencies = [
  "alsa",
  "async-channel",
- "cpal",
- "flate2",
+ "digistiph-core",
  "glib-unix",
  "gtk4",
  "libadwaita",
+ "rusqlite",
+]
+
+[[package]]
+name = "digistiph-core"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "cpal",
+ "flate2",
+ "gio",
+ "glib",
  "libc",
  "md-5",
  "notify",

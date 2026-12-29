@@ -3,7 +3,7 @@
 
 use adw::prelude::*;
 
-use crate::groups::MIDDLE_C;
+use digistiph_core::groups::MIDDLE_C;
 
 pub struct Key {
     /// The shortcuts window's section (the key of its text).
@@ -155,7 +155,7 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), count);
-        assert_eq!(SLOT_KEYS.len() as i64, crate::library::SLOTS);
+        assert_eq!(SLOT_KEYS.len() as i64, digistiph_core::library::SLOTS);
     }
 
     #[test]

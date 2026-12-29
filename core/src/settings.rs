@@ -5,7 +5,7 @@ use crate::samplers::Sampler;
 use std::path::{Path, PathBuf};
 
 pub fn path() -> PathBuf {
-    gtk::glib::user_config_dir().join("digistiph").join("settings.toml")
+    glib::user_config_dir().join("digistiph").join("settings.toml")
 }
 
 fn read() -> toml::Table {
@@ -25,7 +25,7 @@ fn read_from(file: &Path) -> Result<toml::Table, String> {
 /// say) is left as it is: writing it anew would lose all that's in it.
 fn change(edit: impl FnOnce(&mut toml::Table)) {
     if let Err(e) = change_in(&path(), edit) {
-        gtk::glib::g_warning!("digistiph", "couldn't save {}: {e}", path().display());
+        glib::g_warning!("digistiph", "couldn't save {}: {e}", path().display());
     }
 }
 

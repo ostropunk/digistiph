@@ -9,11 +9,12 @@ use std::sync::Arc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::audio::Channels;
-use crate::library::{self, Group, MachinePlace, Named, Sound, Zip};
-use crate::samplers::{Pattern, Sampler};
-use crate::zips::Room;
-use crate::{classify, format, names, ui};
+use crate::ui;
+use digistiph_core::audio::Channels;
+use digistiph_core::library::{self, Group, MachinePlace, Named, Sound, Zip};
+use digistiph_core::samplers::{Pattern, Sampler};
+use digistiph_core::zips::Room;
+use digistiph_core::{classify, format, names};
 
 /// A dialog's page of rows under a header with Cancel and `button`.
 fn page(title: &str, button: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
@@ -427,7 +428,7 @@ pub fn folders(
                 of: fn(PathBuf) -> FolderAct| {
         let group = adw::PreferencesGroup::builder().title(title).build();
         for path in paths {
-            let name = crate::fsx::name_of(path);
+            let name = digistiph_core::fsx::name_of(path);
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&name))
                 .subtitle(glib::markup_escape_text(&path.to_string_lossy()))

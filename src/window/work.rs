@@ -11,10 +11,11 @@ use gtk::{gio, glib};
 
 use super::{This, Window};
 use crate::dialogs::{self, FolderAct};
-use crate::library::ZipState;
-use crate::samplers::{Fault, Sampler, Sent};
-use crate::scanner::Command;
-use crate::{export, fsx, library, settings, ui, zips};
+use crate::ui;
+use digistiph_core::library::ZipState;
+use digistiph_core::samplers::{Fault, Sampler, Sent};
+use digistiph_core::scanner::Command;
+use digistiph_core::{export, fsx, library, settings, zips};
 
 /// How far something has come: what it is about, and how much is done, 0 to 1.
 type Progress = (String, f64);

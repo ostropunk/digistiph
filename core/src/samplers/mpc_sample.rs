@@ -8,7 +8,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use gtk::glib;
 use serde_json::{Map, Value, json};
 
 use super::{Device, Fault, Format, LARGEST, Pattern, Project};

@@ -8,10 +8,11 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use super::{Data, This, Window};
-use crate::browse::{self, Filter, Place, SortBy, Tile};
 use crate::items::{Item, Items};
-use crate::library::{Collection, Sound};
-use crate::{fsx, groups, settings, ui};
+use crate::ui;
+use digistiph_core::browse::{self, Filter, Place, SortBy, Tile};
+use digistiph_core::library::{Collection, Sound};
+use digistiph_core::{fsx, groups, settings};
 
 /// The names on the way get no longer than this.
 const LONGEST_NAME: i32 = 28;

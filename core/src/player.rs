@@ -369,7 +369,7 @@ fn open_output(shared: &Arc<Shared>) -> Result<u32, String> {
                 }
             },
             move |e| {
-                gtk::glib::g_debug!("digistiph", "sound: {e}");
+                glib::g_debug!("digistiph", "sound: {e}");
                 use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
                 if !matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun)
                     && let Some(shared) = broken.upgrade()

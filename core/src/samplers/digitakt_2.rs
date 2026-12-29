@@ -8,8 +8,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gtk::glib;
-
 use crate::audio::Channels;
 use crate::{export, fsx};
 

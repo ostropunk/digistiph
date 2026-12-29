@@ -1,14 +1,27 @@
 # How Digistiph is built
 
-Rust 2024. `src/` has three parts: the core, which knows nothing of GTK (`library`, `scanner`, `classify`, `audio`,
-`browse`, `groups`, `zips`, `samplers`, `export`), the player (`player`), and the window (`window`, `list`, `grid`, `sidebar`,
-`filterbar`, `panel`, `playbar`, `dialogs`). The list and the grid share `items` (the model, what is chosen, dragging), and
-the sidebar and the filters share `rows`. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there.
+Rust 2024. It started from Apertiph's code: the scanner, backups, language files and safe file writing come from there,
+and it is laid out in the same way.
+
+## The code
+
+There are two packages. GTK isn't among the core's dependencies, so nothing in it can come to need a window or a screen.
+
+- **`digistiph-core`**, in `core/`: the library (`library`, `scanner`, `classify`), sound (`audio`, `player`), what is shown and
+  in what order (`browse`, `groups`, `covers`, `names`), packs in zip files (`zips`), exports (`samplers`, `export`), the
+  settings and texts (`settings`, `lang`), and the terminal's commands (`commands`). It uses GLib and GIO for the
+  system's folders, dates and the room on a disk.
+- **`digistiph`**, in `src/`: the window (`window`, `list`, `grid`, `sidebar`, `filterbar`, `panel`, `playbar`, `dialogs`),
+  MIDI keyboards (`midi`), and whether the computer is muted (`system_sound`). The list and the grid share `items` (the
+  model, what is chosen, dragging), and the sidebar and the filters share `rows`.
+
+`cargo test` tests both. Test helpers that both use are in the core's `testutil.rs`, behind its feature `testing`, which only
+the window's tests turn on.
 
 ## Threads
 
 - The **window** holds every sound in memory and filters and sorts there. It never writes to the library.
-- The **writer** makes all changes, one at a time. After each, the window reads the library anew on another thread.
+- The **writer** makes all changes that the window asks for, one at a time. After each, the window reads the library anew on another thread.
 - The **scanner** watches the folders and has its own connection. It reads new files on several threads.
 - The **player** reads a file on one thread and plays on the sound card's.
 - The **shapes** on the tiles are read on two threads, those asked for last first, and only for tiles on the screen.
@@ -20,14 +33,14 @@ Digistiph), one at a time. Each is converted into a hidden folder in `~/.cache/d
 
 ### Samplers
 
-Each sampler is a file of its own in `src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of Digistiph has no
+Each sampler is a file of its own in `core/src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of Digistiph has no
 device by name; it asks a `Sampler` for what it needs. To add one:
 
 1. Write a file with its `Device`. It must have a key (kept in the library, so never changed), a name, and the format of
    its WAV files. That is enough for exports.
 2. Say more if it is so: how many sounds it has room for, which names it can show, what its card looks like, how a kit
    becomes a project (`Pattern` and `Project`), or how sounds are sent to it (`Link`).
-3. Put it in `ALL` in `src/samplers.rs`, and its texts under a heading of its own in each language file.
+3. Put it in `ALL` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
 
 They are built into the program: a new one comes with a new version of Digistiph, not as a file to install. The library
 keeps the key in the column `sampler` of `collections` (version 3). A key that this version doesn't know counts as the
@@ -81,7 +94,7 @@ Undo: while a change is made, triggers write down the SQL that takes it back.
 | Backups | `backups` beside it |
 | Settings | `~/.config/digistiph/settings.toml` |
 
-The tables are described in `src/library/schema.rs`. A guess (`instrument`) and what the user said (`my_instrument`) are
+The tables are described in `core/src/library/schema.rs`. A guess (`instrument`) and what the user said (`my_instrument`) are
 kept apart, so a scan can't touch a correction. A moved file is known by its fingerprint and keeps everything. One that
 is gone is forgotten after 30 days, unless it is marked or in a kit or pack.
 

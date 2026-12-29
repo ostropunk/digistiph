@@ -108,6 +108,11 @@ impl Place {
         }
         unreachable!("there is always another number")
     }
+
+    /// Whether it becomes a project, not only a folder of sounds.
+    pub fn is_project(&self) -> bool {
+        self.project.is_some()
+    }
 }
 
 /// Writes `sounds` (each with its number) into a new place. That is removed again if none could be, and a project

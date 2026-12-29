@@ -7,10 +7,11 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::audio::{Outline, narrowed};
-use crate::player::{Event, Key, Player};
 use crate::system_sound::SystemSound;
-use crate::{format, fsx, settings, ui};
+use crate::ui;
+use digistiph_core::audio::{Outline, narrowed};
+use digistiph_core::player::{Event, Key, Player};
+use digistiph_core::{format, fsx, settings};
 
 pub struct PlayBar {
     pub widget: gtk::Box,

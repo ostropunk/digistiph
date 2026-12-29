@@ -2,7 +2,7 @@
 //! threads of their own, those asked for last first, and kept while the program runs.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,10 +13,10 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gdk_pixbuf, glib};
 
-use crate::audio::{self, Outline};
-use crate::browse::{name_key, spread};
-use crate::classify;
-use crate::fsx::{self, lock};
+use digistiph_core::audio::{self, Outline};
+use digistiph_core::browse::spread;
+use digistiph_core::covers::covers_of;
+use digistiph_core::fsx::lock;
 
 /// The parts that a shape is drawn in.
 const COLUMNS: usize = 80;
@@ -30,12 +30,6 @@ const MOST_COVERS: usize = 500;
 const COVER_SIZE: i32 = 2 * picture::HEIGHT;
 /// The most covers on one tile.
 const MOST_ON_TILE: usize = 6;
-/// How far down in a folder packs are looked for, and in how many folders at most.
-const DEEPEST: usize = 4;
-const MOST_FOLDERS: usize = 2_000;
-/// The words by which a picture in a folder is known as its cover.
-const COVER_WORDS: &[&str] = &["cover", "artwork", "art", "front", "folder", "album"];
-
 /// The outline of each channel; none for a file that can't be read.
 type Shape = Rc<Vec<Outline>>;
 
@@ -67,50 +61,10 @@ struct Covers {
     round: AtomicU64,
 }
 
-/// The cover in a folder, a picture with a name that says so, and the folders in it by name.
-fn look_in(folder: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
-    let place = |path: &Path| {
-        let words = classify::words(path.file_stem()?.to_str()?);
-        COVER_WORDS.iter().position(|c| words.iter().any(|w| w.eq_ignore_ascii_case(c)))
-    };
-    let (mut pictures, mut folders) = (vec![], vec![]);
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            if !audio::is_skipped_folder(&entry.file_name().to_string_lossy()) {
-                folders.push(path);
-            }
-        } else if fsx::has_ending(&path, &["jpg", "jpeg", "png"]) {
-            pictures.extend(place(&path).map(|place| (place, path)));
-        }
-    }
-    folders.sort_by_cached_key(|p| name_key(&fsx::name_of(p)));
-    pictures.sort();
-    (pictures.into_iter().map(|(_, p)| p).find(|p| p.is_file()), folders)
-}
-
-/// The cover of a folder, or else those of the packs in it, the nearest first and by name. `most`: how many
-/// folders may be looked in.
-fn covers_of(folder: &Path, left_out: &HashSet<PathBuf>, most: usize) -> Vec<PathBuf> {
-    let mut found = vec![];
-    let mut todo = VecDeque::from([(folder.to_path_buf(), 0)]);
-    for _ in 0..most {
-        let Some((folder, depth)) = todo.pop_front() else { break };
-        let (cover, folders) = look_in(&folder);
-        if cover.is_some() {
-            found.extend(cover);
-        } else if depth < DEEPEST {
-            let folders = folders.into_iter().filter(|f| !left_out.contains(f));
-            todo.extend(folders.map(|f| (f, depth + 1)));
-        }
-    }
-    found
-}
-
 /// What a folder's tile shows: its cover, or else some of those of the packs in it, from all through them.
 fn read_covers(folder: &Path, known: &Covers) -> Vec<gdk::Texture> {
     let left_out = lock(&known.left_out).clone();
-    let files = covers_of(folder, &left_out, MOST_FOLDERS);
+    let files = covers_of(folder, &left_out);
     spread(&files, MOST_ON_TILE).filter_map(|file| read_cover(file.clone(), known)).collect()
 }
 
@@ -567,6 +521,7 @@ mod picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use digistiph_core::covers::look_in;
 
     #[test]
     fn the_last_asked_for_comes_first_and_it_ends() {
@@ -593,31 +548,17 @@ mod tests {
     }
 
     #[test]
-    fn a_collage_of_the_packs() {
-        let d = crate::testutil::TempDir::new("collage");
-        let make = |name: &str, width: i32| make_picture(&d.path().join(name), width, 10);
-        make("Pack 10/Cover.png", 10);
-        make("Pack 2/Cover.png", 2);
-        make("Pack 2/Extra/Cover.png", 99);
-        make("Shop/Pack 3/Cover.png", 3);
-        make(".Hidden/Cover.png", 99);
-        make("a/b/c/d/e/Cover.png", 99);
-        std::fs::create_dir(d.path().join("Pack 1")).unwrap();
-        let below = |left_out: &[&str], most: usize| -> Vec<String> {
-            let left_out = left_out.iter().map(|n| d.path().join(n)).collect();
-            covers_of(d.path(), &left_out, most).iter().map(|p| fsx::name_of(p.parent().unwrap())).collect()
-        };
-        assert_eq!(below(&[], 100), ["Pack 2", "Pack 10", "Pack 3"]);
-        assert_eq!(below(&["Pack 2", "Shop"], 100), ["Pack 10"]);
-        // A large folder doesn't keep the others from being looked in.
-        (0..20).for_each(|i| std::fs::create_dir_all(d.path().join(format!("Aaa/{i}"))).unwrap());
-        assert_eq!(below(&[], 10), ["Pack 2", "Pack 10"]);
-        assert_eq!(read_covers(d.path(), &Covers::default()).len(), 3);
-        // Six at most, and its own cover alone.
-        (20..30).for_each(|i| make(&format!("Pack {i}/Cover.png"), 10));
-        assert_eq!(read_covers(d.path(), &Covers::default()).len(), MOST_ON_TILE);
-        make("Cover.png", 10);
-        assert_eq!(read_covers(d.path(), &Covers::default()).len(), 1);
+    fn a_tile_has_six_covers_at_most() {
+        let d = digistiph_core::testutil::TempDir::new("collage-tile");
+        let make = |name: &str| make_picture(&d.path().join(name), 10, 10);
+        let count = || read_covers(d.path(), &Covers::default()).len();
+        (1..=3).for_each(|i| make(&format!("Pack {i}/Cover.png")));
+        assert_eq!(count(), 3);
+        (4..=13).for_each(|i| make(&format!("Pack {i}/Cover.png")));
+        assert_eq!(count(), MOST_ON_TILE);
+        // Its own cover alone.
+        make("Cover.png");
+        assert_eq!(count(), 1);
     }
 
     #[test]
@@ -635,9 +576,9 @@ mod tests {
 
     #[test]
     fn covers() {
-        let d = crate::testutil::TempDir::new("covers");
+        let d = digistiph_core::testutil::TempDir::new("covers");
         let make = |name: &str, width: i32, height: i32| make_picture(&d.path().join(name), width, height);
-        let found = || look_in(d.path()).0.map(|p| crate::fsx::name_of(&p));
+        let found = || look_in(d.path()).0.map(|p| digistiph_core::fsx::name_of(&p));
         assert_eq!(found(), None);
         make("Studio.png", 10, 10);
         make("Particles.png", 10, 10);

@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::browse::Facet;
 use crate::rows::{Contents, OnPick, Pick, Row, Rows};
-use crate::{names, ui};
+use crate::ui;
+use digistiph_core::browse::Facet;
+use digistiph_core::names;
 
 struct Group {
     facet: Facet,

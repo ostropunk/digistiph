@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::browse::SortBy;
 use crate::items::{Item, Items, add_input, item_of};
-use crate::library::Sound;
-use crate::{format, names};
+use digistiph_core::browse::SortBy;
+use digistiph_core::library::Sound;
+use digistiph_core::{format, names};
 
 type Heard = RefCell<Option<Box<dyn Fn()>>>;
 

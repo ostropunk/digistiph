@@ -6,12 +6,13 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::browse::{Place, Tile};
-use crate::groups::Group;
 use crate::items::{Item, Items, add_input, item_of};
-use crate::library::{Kind, Sound};
 use crate::shapes::{Look, Picture, Shapes};
-use crate::{format, names, ui};
+use crate::ui;
+use digistiph_core::browse::{Place, Tile};
+use digistiph_core::groups::Group;
+use digistiph_core::library::{Kind, Sound};
+use digistiph_core::{format, names};
 
 type TileMenu = Rc<dyn Fn(&Tile, &gtk::Widget, f64, f64)>;
 

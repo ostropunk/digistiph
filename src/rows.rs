@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::browse::{self, Facet, Filter, Value};
-use crate::library::Named;
-use crate::{names, ui};
+use crate::ui;
+use digistiph_core::browse::{self, Facet, Filter, Value};
+use digistiph_core::library::Named;
+use digistiph_core::names;
 
 /// What a row does.
 #[derive(Clone, Debug, PartialEq)]

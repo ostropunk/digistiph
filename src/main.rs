@@ -1,76 +1,40 @@
-//! Digistiph: finds, sorts and plays samples, and builds kits and packs for samplers.
+//! Digistiph: finds, sorts and plays samples, and builds kits and packs for samplers. Here: the command line, then the
+//! window. How the code is laid out: docs/specs.md, "The code".
 
 #[macro_use]
-mod lang;
-mod audio;
-mod browse;
-mod classify;
+extern crate digistiph_core;
+
 mod dialogs;
-mod export;
 mod filterbar;
-mod format;
-mod fsx;
 mod grid;
-mod groups;
 mod items;
 mod keys;
-mod library;
+#[cfg(test)]
+mod lang_tests;
 mod list;
 mod midi;
-mod names;
 mod panel;
 mod playbar;
-mod player;
 mod rows;
-mod samplers;
-mod scanner;
-mod settings;
 mod shapes;
 mod sidebar;
 mod system_sound;
-#[cfg(test)]
-mod testutil;
-mod threads;
 mod ui;
 mod window;
-mod zips;
 
 use std::process::ExitCode;
 
 use adw::prelude::*;
 use gtk::glib;
 
+use digistiph_core::commands;
+
 pub const APP_ID: &str = "io.github.ostropunk.Digistiph";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words[..] {
-        [] => {}
-        ["backups"] => {
-            println!("{}", library::backup::list_text(&library::default_path()));
-            return ExitCode::SUCCESS;
-        }
-        ["restore", name] => {
-            return match library::backup::restore(&library::default_path(), name) {
-                Ok(done) => {
-                    println!("{}", done.text());
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        _ => {
-            println!("{}", t!("error.usage"));
-            return if matches!(words[..], ["--help" | "-h"]) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(2)
-            };
-        }
+    if !args.is_empty() {
+        return commands::run(&args.iter().map(String::as_str).collect::<Vec<_>>());
     }
     // A second start only brings up the window there is.
     let app = adw::Application::builder().application_id(APP_ID).build();

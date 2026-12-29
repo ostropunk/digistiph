@@ -12,8 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use gtk::prelude::FileExt;
-use gtk::{gio, glib};
+use gio::prelude::FileExt;
 use zip::ZipArchive;
 
 use crate::fsx::lock;

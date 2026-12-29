@@ -8,11 +8,12 @@ use adw::prelude::*;
 use gtk::glib;
 
 use super::{This, Window};
-use crate::groups::{Group, MIDDLE_C};
-use crate::library::Sound;
+use crate::keys;
 use crate::midi::{self, Midi};
-use crate::player::Key;
-use crate::{keys, settings};
+use digistiph_core::groups::{Group, MIDDLE_C};
+use digistiph_core::library::Sound;
+use digistiph_core::player::Key;
+use digistiph_core::settings;
 
 /// The numbers of the computer's keys come after those of MIDI, 0 to 127.
 const FIRST_SLOT_KEY: u32 = 1000;

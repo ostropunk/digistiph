@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use gtk::glib;
 use rusqlite::backup::StepResult;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
@@ -369,7 +368,7 @@ fn name_it(library: &Path, part: &Path, made: &str, why: Why) -> Result<Backup, 
     Ok(Backup { path: to, why, made })
 }
 
-/// Those of an Digistiph that was stopped in the middle, a while ago (another may be writing one now).
+/// Those of a Digistiph that was stopped in the middle, a while ago (another may be writing one now).
 fn remove_old_parts(dir: &Path) {
     const LONG_AGO: Duration = Duration::from_secs(3600);
     // (`PART`, and what SQLite had beside it.)
@@ -470,7 +469,6 @@ pub struct Replaced {
     /// Where the library there was is kept. None: there was none.
     pub kept: Option<PathBuf>,
     /// The file is another one: who has the library open doesn't see it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the tests ask which way it went"))]
     pub is_new_file: bool,
 }
 
@@ -985,7 +983,7 @@ mod tests {
         assert_eq!(list(&db).len(), 1);
     }
 
-    /// Those of an Digistiph that was stopped, with what SQLite had beside them; not what another writes now.
+    /// Those of a Digistiph that was stopped, with what SQLite had beside them; not what another writes now.
     #[test]
     fn parts_left_over_go() {
         let (s, _) = setup("backup-parts");

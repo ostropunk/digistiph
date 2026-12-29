@@ -17,20 +17,21 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use rusqlite::Connection;
 
-use crate::browse::{self, Filter, SortBy};
 use crate::filterbar::FilterBar;
 use crate::grid::Grid;
-use crate::groups::{Group, Groups};
 use crate::items;
-use crate::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
 use crate::list::SoundList;
 use crate::midi::Midi;
 use crate::panel::Panel;
 use crate::playbar::PlayBar;
 use crate::rows::{Contents, OnPick, Pick};
-use crate::scanner::{Command, Event, Scanner};
 use crate::sidebar::Sidebar;
-use crate::{dialogs, fsx, keys, settings, ui};
+use crate::{dialogs, keys, ui};
+use digistiph_core::browse::{self, Filter, SortBy};
+use digistiph_core::groups::{Group, Groups};
+use digistiph_core::library::{self, Collection, Item, Named, Sound, Undo, Writer, backup};
+use digistiph_core::scanner::{Command, Event, Scanner};
+use digistiph_core::{fsx, settings};
 
 /// The most changes that can be taken back.
 const MOST_UNDO: usize = 100;

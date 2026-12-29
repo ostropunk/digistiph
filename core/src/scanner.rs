@@ -189,7 +189,7 @@ impl Scanner {
                         match if is_empty { Ok(None) } else { library::backup::make_daily(&conn, &db) } {
                             Ok(made) => {
                                 if let Some(b) = made {
-                                    gtk::glib::g_debug!("digistiph", "backup {}", b.path.display());
+                                    glib::g_debug!("digistiph", "backup {}", b.path.display());
                                 }
                                 has_told_no_backup = false;
                             }
@@ -280,7 +280,7 @@ impl Scanner {
                                 let _ = etx.send_blocking(Event::Progress(done, total));
                             };
                             let result = library::scan(&conn, &progress, &mut r);
-                            gtk::glib::g_debug!("digistiph", "scan in {} ms: {r:?}", t.elapsed().as_millis());
+                            glib::g_debug!("digistiph", "scan in {} ms: {r:?}", t.elapsed().as_millis());
                             // Also after a scan that failed: some of it may be in the library. And what is on
                             // a disk that came or went can be used now, or no longer.
                             let has_changes = r.has_changes() || away != away_before;

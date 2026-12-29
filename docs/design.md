@@ -155,6 +155,12 @@ Choose the card itself as the folder: kits go into `MPC-Sample/Projects`, and pa
 such as "å" become "a" in the names, and other unusual characters `-`. Without the
 empty project only a kit's sounds are exported. If you stop, no half project is left.
 
+### From the terminal
+
+`digistiph kits` lists the kits and packs, and `digistiph export NAME FOLDER` exports one of them without a window. It is
+exported for its own sampler, or for another with `--for mpc-sample` or `--for digitakt-2`. The channels are those you chose
+last in the window. If you stop it with Ctrl+C, the new folder stays with what is in it.
+
 ### Exports in the library
 
 An export into a folder of the library is left out of the library, so that its sounds don't show twice. **Folders**

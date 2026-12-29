@@ -1,0 +1,31 @@
+[package]
+name = "digistiph-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "What Digistiph does without its window: the library, sound, groups, zip files and exports for samplers"
+publish = false
+
+[features]
+# What the tests of the window need too: folders of their own, made-up sounds, texts in English.
+# Never in the program itself.
+testing = []
+
+# No GTK here, so that the commands work without a screen.
+[dependencies]
+glib = "0.22"
+gio = "0.22"
+rusqlite.workspace = true
+notify = "9"
+md-5 = "0.11"
+async-channel.workspace = true
+toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
+libc = "0.2"
+symphonia = { version = "0.6", features = ["mp3", "aiff"] }
+cpal = "0.18"
+rubato = "4"
+flate2 = { version = "1.2", default-features = false, features = ["zlib-rs"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+thiserror = "2"

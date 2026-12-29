@@ -13,8 +13,10 @@ use std::fmt::Display;
 use std::sync::OnceLock;
 
 /// The languages Digistiph comes with: (code, file).
-pub const BUILT_IN: &[(&str, &str)] =
-    &[("en", include_str!("../data/languages/en.toml")), ("sv", include_str!("../data/languages/sv.toml"))];
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("en", include_str!("../../data/languages/en.toml")),
+    ("sv", include_str!("../../data/languages/sv.toml")),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Text {
@@ -31,6 +33,8 @@ struct Lang {
     english: Texts,
 }
 
+const IS_TEST: bool = cfg!(any(test, feature = "testing"));
+
 static LANG: OnceLock<Lang> = OnceLock::new();
 
 fn lang() -> &'static Lang {
@@ -44,8 +48,8 @@ fn lang() -> &'static Lang {
 
 /// The language chosen: the setting, else the system's (its first part: sv_SE.UTF-8 is sv).
 fn chosen() -> String {
-    // The unit tests check English texts, whatever the machine's language.
-    if cfg!(test) {
+    // The tests check English texts, whatever the machine's language.
+    if IS_TEST {
         return "en".into();
     }
     let from_env = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
@@ -69,7 +73,7 @@ fn short(v: &str) -> String {
 /// A language's texts: built in, the user's own file over them.
 fn load(code: &str) -> Texts {
     let mut texts = BUILT_IN.iter().find(|(c, _)| *c == code).map(|(_, f)| parse(f)).unwrap_or_default();
-    let own = gtk::glib::user_data_dir().join("digistiph").join("languages").join(format!("{code}.toml"));
+    let own = glib::user_data_dir().join("digistiph").join("languages").join(format!("{code}.toml"));
     if let Ok(s) = std::fs::read_to_string(&own) {
         texts.extend(parse(&s));
     }
@@ -84,7 +88,7 @@ pub fn parse(s: &str) -> Texts {
     let mut out = Texts::new();
     match s.parse::<toml::Table>() {
         Ok(t) => walk(&t, "", &mut out),
-        Err(e) => gtk::glib::g_warning!("digistiph", "a language file doesn't read: {e}"),
+        Err(e) => glib::g_warning!("digistiph", "a language file doesn't read: {e}"),
     }
     out
 }
@@ -188,11 +192,18 @@ unsafe extern "C" {
     fn nl_langinfo(item: i32) -> *const std::ffi::c_char;
 }
 
+/// Takes the system's locale, for the system's own words on errors. GTK does it too when it starts; for the commands
+/// that run without it.
+pub fn use_system_locale() {
+    // SAFETY: called when the program starts, before there are other threads.
+    unsafe { setlocale(libc::LC_ALL, c"".as_ptr()) };
+}
+
 /// The system locale's decimal mark (None: no locale set up, or it gives none).
 fn system_decimal_mark() -> Option<String> {
     static MARK: OnceLock<Option<String>> = OnceLock::new();
     MARK.get_or_init(|| {
-        if cfg!(test) {
+        if IS_TEST {
             return None;
         }
         const LC_NUMERIC: i32 = 1;
@@ -221,7 +232,7 @@ pub fn text(key: &str, n: Option<u64>, args: &[(&str, &dyn Display)]) -> String 
         (Some(t), _) => pick(t, &l.code, n),
         (None, Some(t)) => pick(t, "en", n),
         (None, None) => {
-            gtk::glib::g_warning!("digistiph", "no text for the key {key}");
+            glib::g_warning!("digistiph", "no text for the key {key}");
             key.to_string()
         }
     };
@@ -275,172 +286,6 @@ mod tests {
         out.sort();
         out.dedup();
         out
-    }
-
-    /// The source files but this one: their paths and text.
-    fn source() -> Vec<(String, String)> {
-        let mut out = vec![];
-        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    dirs.push(p);
-                    continue;
-                }
-                if p.extension().is_none_or(|x| x != "rs") || p.ends_with("lang.rs") {
-                    continue;
-                }
-                out.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
-            }
-        }
-        out
-    }
-
-    /// Every key the code asks for (`t!("…"`, `tn!("…"`, `key = "…"` in keys.rs' table…), from
-    /// the source: each is in English.
-    fn keys_in_code() -> Vec<(String, String)> {
-        let mut out = vec![];
-        for (file, s) in source() {
-            for open in ["t!(", "tn!("] {
-                for (i, _) in s.match_indices(open) {
-                    // Not format!( or print!(: the macro's own name.
-                    if s[..i].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                        continue;
-                    }
-                    let part = &s[i + open.len()..];
-                    let Some(part) = part.trim_start().strip_prefix('"') else { continue };
-                    if let Some((k, _)) = part.split_once('"') {
-                        out.push((k.to_string(), file.clone()));
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// No menu item, title, label or tooltip is written in the code (only the program's name is).
-    #[test]
-    fn no_words_in_the_code() {
-        let mut found = vec![];
-        for (file, s) in source() {
-            found.extend(words_in(&s).into_iter().map(|text| format!("{file}: {text}")));
-        }
-        assert!(found.is_empty(), "words in the code: {found:#?}");
-    }
-
-    /// The texts that a piece of code gives a widget, a dialog or a screen reader as they are, not
-    /// from the language files; also on the line after the call.
-    fn words_in(code: &str) -> Vec<String> {
-        // Each also as `set_…`; `append` and `new` only with a label (`Some("…")`).
-        let takes_text = [
-            "title",
-            "subtitle",
-            "label",
-            "with_label",
-            "new_with_label",
-            "tooltip_text",
-            "tooltip_markup",
-            "heading",
-            "description",
-            "body",
-            "text",
-            "markup",
-            "placeholder_text",
-            "button_label",
-            "accept_label",
-            "alternative_text",
-            "accessible_label",
-            "announce",
-            "tell",
-            "toast",
-            "Label",
-            "Description",
-            "ValueText",
-            "append",
-            "append_submenu",
-            "append_section",
-            "new",
-        ];
-        let is_name = |c: char| c.is_alphanumeric() || c == '_';
-        let mut found = vec![];
-        for (i, _) in code.match_indices('(') {
-            let before = &code[..i];
-            let name = &before[before.trim_end_matches(is_name).len()..];
-            let name = name.strip_prefix("set_").unwrap_or(name);
-            if !takes_text.contains(&name) {
-                continue;
-            }
-            let mut given = code[i + 1..].trim_start();
-            let is_optional = given.starts_with("Some(");
-            given = given.strip_prefix("Some(").unwrap_or(given).trim_start();
-            given = given.trim_start_matches('&').trim_start();
-            given = given.strip_prefix("format!(").unwrap_or(given).trim_start();
-            if (name.starts_with("append") || name == "new") && !is_optional {
-                continue;
-            }
-            let Some(text) = given.strip_prefix('"').and_then(|g| g.split('"').next()) else { continue };
-            // An action's ("next") or a setting's own name ("export-folder") isn't read by anybody.
-            let is_id = !text.contains(' ')
-                && !text.starts_with(char::is_uppercase)
-                && (name == "new" || text.contains('-'));
-            if text.starts_with(char::is_alphabetic) && text != "Digistiph" && !is_id {
-                found.push(text.to_string());
-            }
-        }
-        found
-    }
-
-    #[test]
-    fn words_are_found_wherever_they_are_given() {
-        let code = r#"
-            menu.append(Some("Open"), Some("win.open"));
-            page.set_title("No pictures");
-            dialog.set_heading(Some("Rename"));
-            page.set_description(
-                Some("Add a folder"),
-            );
-            gtk::Button::with_label(
-                "Close",
-            );
-            let row = gtk::Label::builder().label("Size").css_classes(["heading"]).build();
-            w.update_property(&[gtk::accessible::Property::Label("Tags")]);
-            organiser.tell(&format!("Saved {n}"));
-            title.set_title(&t!("menu.open"));
-            zoom.set_label("100%");
-            window.set_title(Some("Digistiph"));
-            gio::SimpleAction::new("next", None);
-        "#;
-        let expected =
-            ["Open", "No pictures", "Rename", "Add a folder", "Close", "Size", "Tags", "Saved {n}"];
-        assert_eq!(words_in(code), expected);
-    }
-
-    #[test]
-    fn every_key_in_the_code_is_in_english() {
-        let en = english();
-        let missing: Vec<_> = keys_in_code().into_iter().filter(|(k, _)| !en.contains_key(k)).collect();
-        assert!(missing.is_empty(), "not in en.toml: {missing:#?}");
-        let missing: Vec<_> = crate::keys::KEYS
-            .iter()
-            .flat_map(|k| [k.section, k.what])
-            .filter(|k| !k.is_empty() && !en.contains_key(*k))
-            .collect();
-        assert!(missing.is_empty(), "not in en.toml: {missing:#?}");
-    }
-
-    #[test]
-    fn every_english_text_is_used() {
-        let mut used: std::collections::HashSet<String> =
-            keys_in_code().into_iter().map(|(k, _)| k).collect();
-        used.extend(crate::keys::KEYS.iter().flat_map(|k| [k.section.to_string(), k.what.to_string()]));
-        // Keys put together in the code: every key starting so counts as used.
-        let made = ["instrument.", "kind.", "format."];
-        let unused: Vec<_> = english()
-            .into_keys()
-            .filter(|k| !used.contains(k) && !made.iter().any(|m| k.starts_with(m)))
-            .collect();
-        assert!(unused.is_empty(), "in en.toml but not asked for: {unused:#?}");
     }
 
     /// Each language file reads as TOML (a broken one would leave only the English).

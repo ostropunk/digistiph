@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::browse::Facet;
-use crate::library::{Collection, Kind};
-use crate::names;
 use crate::rows::{Contents, OnPick, Pick, Row, Rows};
+use digistiph_core::browse::Facet;
+use digistiph_core::library::{Collection, Kind};
+use digistiph_core::names;
 
 /// The groups here. (The rest are only among the filters.)
 const GROUPS: [Facet; 5] = [Facet::Instrument, Facet::Machine, Facet::Genre, Facet::Kind, Facet::Tag];

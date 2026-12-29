@@ -7,9 +7,10 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::{This, Window};
-use crate::library::{self, Collection, Item, Kind, SLOTS};
 use crate::panel::Act;
-use crate::{browse, dialogs, fsx, settings, ui};
+use crate::{dialogs, ui};
+use digistiph_core::library::{self, Collection, Item, Kind, SLOTS};
+use digistiph_core::{browse, fsx, settings};
 
 /// A folder's name as a kit's: "01. Clean Kit" is "Clean Kit".
 fn kit_name(folder: &Path) -> String {

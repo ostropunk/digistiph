@@ -8,9 +8,10 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::items::Dragged;
-use crate::library::{Collection, Item, Kind, SLOTS};
-use crate::samplers::Sampler;
-use crate::{fsx, keys, ui};
+use crate::{keys, ui};
+use digistiph_core::fsx;
+use digistiph_core::library::{Collection, Item, Kind, SLOTS};
+use digistiph_core::samplers::Sampler;
 
 /// What the user does in the panel, for the window to carry out.
 #[derive(Clone, Debug)]
