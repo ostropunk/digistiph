@@ -331,7 +331,9 @@ not_shown = "it was sent, but the Digitakt doesn't show it"
 not_checked = "the Digitakt stopped answering, so it isn't known whether all sounds are there"
 
 [polyend_tracker]
-too_long = "the kit is too long for one instrument: a Tracker has memory for {most} MB. The sounds were exported."
+about = { one = "{count} sound goes into a new folder on the Tracker's memory card, in the folder Samples. A kit also gets an instrument with all its sounds (.pti). Nothing there is replaced. When it is done, eject the card on the computer before you use the Tracker again.", other = "{count} sounds go into a new folder on the Tracker's memory card, in the folder Samples. A kit also gets an instrument with all its sounds (.pti). Nothing there is replaced. When it is done, eject the card on the computer before you use the Tracker again." }
+not_there = "No Tracker card found. Turn on USB storage on the Tracker, or put its card in the computer, and try again."
+too_long = "the kit is too long for one instrument: a Tracker has memory for {most} MB. The sounds are there."
 
 [mpc]
 name = "MPC One, Live, X, Key"

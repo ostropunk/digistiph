@@ -102,6 +102,26 @@ impl Destination {
     ) -> Result<Destination, AnyError> {
         let project =
             sampler.project_template(kind).map(|template| template.load(library_path)).transpose()?.flatten();
+        Destination::create_for(parent, name, kind, sampler, project)
+    }
+
+    /// As `create`, but only for sounds: it never becomes a project.
+    pub fn create_for_sounds(
+        parent: &Path,
+        name: &str,
+        kind: CollectionKind,
+        sampler: Sampler,
+    ) -> Result<Destination, AnyError> {
+        Destination::create_for(parent, name, kind, sampler, None)
+    }
+
+    fn create_for(
+        parent: &Path,
+        name: &str,
+        kind: CollectionKind,
+        sampler: Sampler,
+        project: Option<Box<dyn ProjectBuilder>>,
+    ) -> Result<Destination, AnyError> {
         let parent = sampler.export_folder(parent, project.is_some());
         fsx::make_folder(&parent)?;
         let name = Some(sampler.safe_name(name)).filter(|name| !name.is_empty());

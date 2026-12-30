@@ -281,6 +281,22 @@ Nothing on the Digitakt is replaced, moved or deleted. If there is a folder with
 number, and Digistiph checks that the new folder is empty before it sends. Names are cut to 32 characters, and
 characters that the Digitakt lacks become `-`.
 
+## Sending to a Polyend Tracker
+
+Digistiph can put a kit or pack straight on a Tracker's memory card. No other program is needed.
+
+1. Save your project on the Tracker, and turn on its USB storage while it is connected to the computer. Or put its card in
+   the computer's card reader. The first Tracker has USB storage only with the Community Edition 1.1 or later.
+2. Wait until the computer shows the card as a disk. (Some systems do that only when you open it in the file manager.)
+3. Open a kit or pack that is for the Polyend Tracker, and press **Send to Polyend Tracker…** (Ctrl+Shift+S).
+4. Choose whether the sounds stay as they are or become mono or stereo, and press **Send**.
+5. Eject the card on the computer, and turn off the USB storage.
+6. On the Tracker, load the sounds from the folder `Samples/Name of the kit`. A kit also has an instrument there, with all
+   its sounds: `Name.pti` (see "Kits as one file to load").
+
+Nothing on the card is replaced, moved or deleted. If there is a folder with the name already, the new one gets a number.
+This has been tried with a card made for tests, but not with a real Tracker yet.
+
 ## Backups
 
 Digistiph makes a backup of its library once a day, if something has changed. It doesn't back up your sound files. If

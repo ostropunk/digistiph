@@ -14,7 +14,7 @@ use super::{This, Window};
 use crate::dialogs::{self, FolderAction};
 use crate::ui;
 use digistiph_core::library::{CollectionKind, ZipState};
-use digistiph_core::samplers::{AnyError, Sampler, SendResult};
+use digistiph_core::samplers::{AnyError, Sampler, SendResult, SoundsToSend};
 use digistiph_core::scanner::ScannerCommand;
 use digistiph_core::{export, fsx, library, settings, zips};
 
@@ -56,11 +56,9 @@ impl Disks {
 /// The folder to suggest for an export for this sampler: the one that was chosen last, or else the sampler's memory
 /// card if it is in the computer, or else the user's music folder.
 async fn suggested_export_folder(sampler: Sampler) -> PathBuf {
-    let all_mounts = gio::VolumeMonitor::get().mounts();
-    let mount_folders: Vec<PathBuf> = all_mounts.iter().filter_map(|mount| mount.root().path()).collect();
     let find_folder = move || {
         let last_folder = settings::export_folder(sampler).filter(|folder| folder.is_dir());
-        last_folder.or_else(|| mount_folders.into_iter().find(|folder| sampler.is_card(folder)))
+        last_folder.or_else(|| sampler.find_card())
     };
     // (A disk on the network can take its time.)
     let found = gio::spawn_blocking(find_folder).await.ok().flatten();
@@ -414,17 +412,22 @@ impl Window {
                 return;
             };
             settings::set_export_channel_mode(channels);
-            let name = collection.name.clone();
+            let to_send = SoundsToSend {
+                name: collection.name.clone(),
+                kind: collection.kind,
+                sounds,
+                channel_mode: channels,
+            };
             let work = move |should_stop: &AtomicBool,
                              report_progress: &(dyn Fn(Progress) + Sync)|
                   -> Option<Result<SendResult, AnyError>> {
-                let text = t!("send.working", name = name, sampler = sampler.name());
+                let text = t!("send.working", name = to_send.name, sampler = sampler.name());
                 let mut progress = |done_count: usize, total_count: usize| {
                     report_progress((text.clone(), done_count as f64 / total_count.max(1) as f64))
                 };
                 let cache_folder = glib::user_cache_dir().join("digistiph");
                 let link = sampler.connection()?;
-                Some(link.send_sounds(&sounds, &name, channels, &cache_folder, should_stop, &mut progress))
+                Some(link.send_sounds(&to_send, &cache_folder, should_stop, &mut progress))
             };
             match w.run_in_background(work).await.flatten() {
                 Some(Ok(sent)) => w.report_sent(&sent, sampler),

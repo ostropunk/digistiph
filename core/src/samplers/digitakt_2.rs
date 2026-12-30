@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::audio::ChannelMode;
 use crate::{export, fsx};
 
-use super::{AnyError, SamplerConnection, SamplerModel, SendResult, WavFormat};
+use super::{AnyError, SamplerConnection, SamplerModel, SendResult, SoundsToSend, WavFormat};
 
 pub struct Digitakt2;
 
@@ -219,13 +219,12 @@ impl SamplerConnection for Elektroid {
 
     fn send_sounds(
         &self,
-        sounds: &[(i64, PathBuf)],
-        name: &str,
-        channel_mode: ChannelMode,
+        collection: &SoundsToSend,
         work_folder: &Path,
         should_stop: &AtomicBool,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<SendResult, AnyError> {
+        let SoundsToSend { name, sounds, channel_mode, .. } = collection;
         let work_folder = fsx::Unfinished::in_folder(work_folder)?;
         let folder = self.make_new_folder(name)?;
         let mut send_result =
@@ -238,7 +237,7 @@ impl SamplerConnection for Elektroid {
             let result = if should_stop.load(Ordering::Relaxed) {
                 Err(Error::Stopped)
             } else {
-                self.send_sound(path, channel_mode, &file, &folder, should_stop)
+                self.send_sound(path, *channel_mode, &file, &folder, should_stop)
             };
             let _ = std::fs::remove_file(&file);
             match result {
@@ -392,6 +391,11 @@ esac
         names.iter().enumerate().map(write_sound).collect()
     }
 
+    fn kit_of(name: &str, sounds: &[(i64, PathBuf)]) -> SoundsToSend {
+        let (name, kind) = (name.to_owned(), crate::library::CollectionKind::Kit);
+        SoundsToSend { name, kind, sounds: sounds.to_vec(), channel_mode: ChannelMode::AsTheyAre }
+    }
+
     fn send_to_fake(
         elektroid: &Elektroid,
         temp_dir: &TempDir,
@@ -400,9 +404,7 @@ esac
     ) -> Result<SendResult, AnyError> {
         let work_folder = temp_dir.path().join("work");
         let sent = elektroid.send_sounds(
-            sounds,
-            name,
-            ChannelMode::AsTheyAre,
+            &kit_of(name, sounds),
             &work_folder,
             &AtomicBool::new(false),
             &mut ignore_progress,
@@ -533,9 +535,7 @@ esac
             });
             elektroid
                 .send_sounds(
-                    &sounds,
-                    "Kit",
-                    ChannelMode::AsTheyAre,
+                    &kit_of("Kit", &sounds),
                     &temp_dir.path().join("work"),
                     &should_stop,
                     &mut ignore_progress,

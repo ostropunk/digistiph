@@ -332,7 +332,9 @@ not_shown = "det skickades, men Digitakt visar det inte"
 not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud är där"
 
 [polyend_tracker]
-too_long = "kitet är för långt för ett instrument: en Tracker har minne för {most} MB. Ljuden exporterades."
+about = { one = "{count} ljud läggs i en ny mapp på minneskortet till din Tracker, i mappen Samples. Ett kit får också ett instrument med alla sina ljud (.pti). Inget där ersätts. När det är klart, mata ut kortet på datorn innan du använder din Tracker igen.", other = "{count} ljud läggs i en ny mapp på minneskortet till din Tracker, i mappen Samples. Ett kit får också ett instrument med alla sina ljud (.pti). Inget där ersätts. När det är klart, mata ut kortet på datorn innan du använder din Tracker igen." }
+not_there = "Inget kort från en Tracker hittades. Slå på USB-lagring på din Tracker, eller sätt dess kort i datorn, och försök igen."
+too_long = "kitet är för långt för ett instrument: en Tracker har minne för {most} MB. Ljuden finns där."
 
 [mpc]
 name = "MPC One, Live, X, Key"

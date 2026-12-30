@@ -2,6 +2,7 @@
 //! in `samplers/`, with all that Digistiph knows about it; the rest of the program only uses `Sampler`. To add one, write
 //! its `SamplerModel` and put it in `SAMPLER_MODELS`. Nothing here depends on the window.
 
+mod cards;
 mod digitakt_2;
 mod mpc;
 pub mod mpc_sample;
@@ -169,18 +170,25 @@ pub trait SamplerConnection {
     /// The text that asks the user before sending: what happens when this many sounds are sent.
     fn confirmation_text(&self, sound_count: usize) -> String;
 
-    /// Sends `sounds`, each with its number, into a new folder on the sampler. The folder is called `name`, with a
-    /// number if that is taken. Each sound is first converted into a file in `work_folder`, on the computer.
+    /// Sends a kit or pack into a new folder on the sampler. The folder gets the name of the kit or pack, with a number
+    /// if that is taken. If the sounds have to be converted on the computer first, that is done in `work_folder`.
     /// `progress` is called with how many are done, and how many there are.
     fn send_sounds(
         &self,
-        sounds: &[(i64, PathBuf)],
-        name: &str,
-        channel_mode: ChannelMode,
+        collection: &SoundsToSend,
         work_folder: &Path,
         should_stop: &AtomicBool,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<SendResult, AnyError>;
+}
+
+/// A kit or pack that is sent to a sampler.
+pub struct SoundsToSend {
+    pub name: String,
+    pub kind: CollectionKind,
+    /// The file of each sound, with the number of its slot or its place in the pack.
+    pub sounds: Vec<(i64, PathBuf)>,
+    pub channel_mode: ChannelMode,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -198,6 +206,12 @@ pub struct SendResult {
 pub struct Sampler(&'static dyn SamplerModel);
 
 impl Sampler {
+    /// The folder of the sampler's memory card, if it is in the computer now. (This reads from the disk, so not on the
+    /// window's thread.)
+    pub fn find_card(self) -> Option<PathBuf> {
+        cards::mounted_cards().into_iter().find(|folder| self.is_card(folder))
+    }
+
     pub fn all() -> impl Iterator<Item = Sampler> {
         SAMPLER_MODELS.iter().map(|device| Sampler(*device))
     }

@@ -6,16 +6,22 @@
 //! first, and then all of the right. What the header has is known from the Community Edition's source code, and has been
 //! compared with instruments from a Tracker Mini.
 
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use super::{AnyError, KitFile, SamplerModel, WavFormat, ascii_name};
+use super::{
+    AnyError, KitFile, Sampler, SamplerConnection, SamplerModel, SendResult, SoundsToSend, WavFormat,
+    ascii_name,
+};
 use crate::audio;
-use crate::export::WrittenSound;
+use crate::export::{self, Destination, WrittenSound};
 
 pub struct PolyendTracker;
 
-/// The folders on every Tracker's memory card.
-const CARD_FOLDERS: [&str; 3] = ["Instruments", "Projects", "Samples"];
+/// The folders on every Tracker's memory card. (`Workspace` is where the Tracker keeps the open project. Without that, it
+/// could be any disk with music.)
+const CARD_FOLDERS: [&str; 4] = ["Instruments", "Projects", "Samples", "Workspace"];
 
 const HEADER_BYTES: usize = 392;
 /// The check sum is last in the header, and is for all that comes before it.
@@ -52,13 +58,80 @@ impl SamplerModel for PolyendTracker {
     }
 
     /// On the memory card, the folder for sounds. Polyend's own packs have instruments there too.
-    fn export_folder(&self, chosen_folder: &Path, _is_project: bool) -> std::path::PathBuf {
+    fn export_folder(&self, chosen_folder: &Path, _is_project: bool) -> PathBuf {
         if self.is_card(chosen_folder) { chosen_folder.join("Samples") } else { chosen_folder.to_path_buf() }
     }
 
     fn kit_file(&self) -> Option<KitFile> {
         Some(KitFile { ending: "pti", build: sliced_instrument })
     }
+
+    fn connection(&self) -> Option<Box<dyn SamplerConnection>> {
+        Some(Box::new(CardConnection))
+    }
+}
+
+/// Writes to the Tracker's memory card: over USB, when the Tracker shows it as a disk, or in the computer's card reader.
+struct CardConnection;
+
+fn find_card() -> Result<PathBuf, AnyError> {
+    Sampler(&PolyendTracker).find_card().ok_or_else(|| t!("polyend_tracker.not_there").into())
+}
+
+impl SamplerConnection for CardConnection {
+    fn check_connected(&self) -> Result<(), AnyError> {
+        find_card().map(drop)
+    }
+
+    fn confirmation_text(&self, sound_count: usize) -> String {
+        tn!("polyend_tracker.about", sound_count)
+    }
+
+    /// (The work folder isn't needed: the card is a disk, and what is half done there never gets its real name.)
+    fn send_sounds(
+        &self,
+        collection: &SoundsToSend,
+        _work_folder: &Path,
+        should_stop: &AtomicBool,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<SendResult, AnyError> {
+        write_to_card(&find_card()?, collection, should_stop, progress)
+    }
+}
+
+fn write_to_card(
+    card: &Path,
+    collection: &SoundsToSend,
+    should_stop: &AtomicBool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<SendResult, AnyError> {
+    let SoundsToSend { name, kind, sounds, channel_mode } = collection;
+    let destination = Destination::create_for_sounds(card, name, *kind, Sampler(&PolyendTracker))?;
+    let folder = destination.folder.clone();
+    let exported = export::export_sounds(sounds, destination, *channel_mode, should_stop, progress);
+    let mut failed = exported.failed;
+    let folder_on_card = folder.strip_prefix(card).unwrap_or(&folder).to_string_lossy().into_owned();
+    // The computer writes to a card with a delay. Only when all is really there may the user be told that it is done.
+    if exported.sound_count > 0
+        && let Err(e) = finish_writing(&folder)
+    {
+        failed.push((folder_on_card.clone(), e.to_string()));
+    }
+    Ok(SendResult {
+        folder: folder_on_card,
+        sound_count: exported.sound_count,
+        failed,
+        was_stopped: exported.was_stopped,
+    })
+}
+
+/// Waits until the files in a folder, and the folder itself, are really on the disk.
+fn finish_writing(folder: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        File::open(entry?.path())?.sync_all()?;
+    }
+    File::open(folder)?.sync_all()?;
+    folder.parent().map_or(Ok(()), |parent| File::open(parent)?.sync_all())
 }
 
 /// Where the sound of each slot begins in the instrument, and how long all of it is, in frames.
@@ -187,6 +260,9 @@ fn header(name: &str, frame_count: u32, slices: &[u16]) -> [u8; HEADER_BYTES] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::ChannelMode;
+    use crate::fsx;
+    use crate::library::CollectionKind;
     use crate::testutil::TempDir;
 
     /// The part of the sound that the Tracker plays for a slice, on one side.
@@ -279,9 +355,50 @@ mod tests {
         assert!(!PolyendTracker.is_card(temp_dir.path()));
         assert_eq!(PolyendTracker.export_folder(temp_dir.path(), false), temp_dir.path());
         for name in CARD_FOLDERS {
+            assert!(!PolyendTracker.is_card(temp_dir.path()));
             std::fs::create_dir(temp_dir.path().join(name)).unwrap();
         }
         assert!(PolyendTracker.is_card(temp_dir.path()));
         assert_eq!(PolyendTracker.export_folder(temp_dir.path(), false), temp_dir.path().join("Samples"));
+    }
+
+    #[test]
+    fn a_kit_is_written_to_the_card_and_replaces_nothing() {
+        let temp_dir = TempDir::new("polyend-send");
+        let card = temp_dir.path().join("card");
+        for name in CARD_FOLDERS {
+            std::fs::create_dir_all(card.join(name)).unwrap();
+        }
+        // The user has a folder with the kit's name already.
+        let users_file = card.join("Samples/My Kit/01 Kick.wav");
+        std::fs::create_dir(users_file.parent().unwrap()).unwrap();
+        std::fs::write(&users_file, "mine").unwrap();
+        let kick = temp_dir.path().join("Kick.wav");
+        std::fs::write(&kick, audio::to_wav_16(&sound_with(1, vec![0.5; 100]))).unwrap();
+        let send = |kind: CollectionKind, sounds: Vec<(i64, PathBuf)>, should_stop: bool| {
+            let collection =
+                SoundsToSend { name: "My Kit".into(), kind, sounds, channel_mode: ChannelMode::AsTheyAre };
+            write_to_card(&card, &collection, &AtomicBool::new(should_stop), &mut |_, _| {}).unwrap()
+        };
+        let names_in = |folder: &str| {
+            let entries = std::fs::read_dir(card.join(folder)).unwrap();
+            let mut names: Vec<String> = entries.map(|entry| fsx::name_of(&entry.unwrap().path())).collect();
+            names.sort();
+            names
+        };
+        let missing_file = temp_dir.path().join("Gone.wav");
+        let sent = send(CollectionKind::Kit, vec![(1, kick.clone()), (2, missing_file)], false);
+        assert_eq!(
+            (sent.folder.as_str(), sent.sound_count, sent.was_stopped),
+            ("Samples/My Kit 2", 1, false)
+        );
+        assert_eq!(sent.failed.len(), 1);
+        assert_eq!(names_in("Samples/My Kit 2"), ["01 Kick.wav", "My Kit 2.pti"]);
+        // A pack has no instrument. If it is stopped before the first sound, no folder is left.
+        assert_eq!(send(CollectionKind::Pack, vec![(1, kick.clone())], false).folder, "Samples/My Kit 3");
+        assert_eq!(names_in("Samples/My Kit 3"), ["01 Kick.wav"]);
+        assert!(send(CollectionKind::Kit, vec![(1, kick)], true).was_stopped);
+        assert_eq!(names_in("Samples"), ["My Kit", "My Kit 2", "My Kit 3"]);
+        assert_eq!(std::fs::read_to_string(&users_file).unwrap(), "mine");
     }
 }
