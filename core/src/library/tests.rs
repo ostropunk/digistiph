@@ -642,6 +642,7 @@ fn real_zips() {
 #[test]
 #[ignore = "needs packs"]
 fn real_packs() {
+    crate::start();
     let zips_folder = PathBuf::from(std::env::var_os("DIGISTIPH_ZIPS").expect("DIGISTIPH_ZIPS"));
     let packs_folder = zips_folder.join("Packs");
     std::fs::create_dir_all(&packs_folder).unwrap();
