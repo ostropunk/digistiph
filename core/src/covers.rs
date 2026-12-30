@@ -14,15 +14,23 @@ const MAX_FOLDERS_READ: usize = 2_000;
 /// A picture with one of these words in its name is a folder's cover. If there are several, the earlier word wins.
 const COVER_WORDS: &[&str] = &["cover", "artwork", "art", "front", "folder", "album"];
 
+/// The endings of the pictures that can be covers. The window can read all of these formats.
+pub const PICTURE_ENDINGS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff"];
+
+/// Whether a file is a picture that can be a cover, by its name.
+pub fn is_picture(path: &Path) -> bool {
+    fsx::has_ending(path, PICTURE_ENDINGS)
+}
+
+/// Where in `COVER_WORDS` the first word is that a picture's name has. None if it has none of them.
+pub fn cover_word_rank(picture: &Path) -> Option<usize> {
+    let words = classify::split_words(picture.file_stem()?.to_str()?);
+    COVER_WORDS.iter().position(|cover_word| words.iter().any(|word| word.eq_ignore_ascii_case(cover_word)))
+}
+
 /// Reads a folder. Gives its cover, if there is a picture whose name says that it is one, and the folders in it, sorted
 /// by name.
 pub fn find_cover_and_folders(folder: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
-    let cover_word_rank = |path: &Path| {
-        let words = classify::split_words(path.file_stem()?.to_str()?);
-        COVER_WORDS
-            .iter()
-            .position(|cover_word| words.iter().any(|word| word.eq_ignore_ascii_case(cover_word)))
-    };
     let (mut pictures, mut folders) = (vec![], vec![]);
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -30,7 +38,7 @@ pub fn find_cover_and_folders(folder: &Path) -> (Option<PathBuf>, Vec<PathBuf>) 
             if !audio::is_skipped_folder(&entry.file_name().to_string_lossy()) {
                 folders.push(path);
             }
-        } else if fsx::has_ending(&path, &["jpg", "jpeg", "png"]) {
+        } else if is_picture(&path) {
             pictures.extend(cover_word_rank(&path).map(|rank| (rank, path)));
         }
     }

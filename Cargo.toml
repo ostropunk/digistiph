@@ -30,6 +30,7 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_8"] }
 rusqlite.workspace = true
 async-channel.workspace = true
 tiph.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.11"

@@ -71,6 +71,26 @@ fn read_covers(folder: &Path, shared: &SharedCovers) -> Vec<gdk::Texture> {
     evenly_spaced(&files, MAX_COVERS_ON_TILE).filter_map(|file| read_cover(file.clone(), shared)).collect()
 }
 
+/// Reads a picture with GDK's own library. It is quick with large JPEG pictures, but which formats it knows depends on the
+/// system: in the Mac app only JPEG and PNG are certain.
+fn load_with_gdk_pixbuf(file: &Path) -> Option<gdk::Texture> {
+    let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(file, COVER_SIZE, COVER_SIZE, true).ok()?;
+    let format = if pixbuf.has_alpha() { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
+    let (bytes, row_bytes) = (pixbuf.read_pixel_bytes(), pixbuf.rowstride() as usize);
+    Some(gdk::MemoryTexture::new(pixbuf.width(), pixbuf.height(), format, &bytes, row_bytes).upcast())
+}
+
+/// Reads a picture with the crate `image`, which knows the same formats on all systems. It goes by the file's contents,
+/// not by its name.
+fn load_with_image_crate(file: &Path) -> Option<gdk::Texture> {
+    let reader = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?;
+    let picture = reader.decode().ok()?.thumbnail(COVER_SIZE as u32, COVER_SIZE as u32).into_rgba8();
+    let (width, height) = picture.dimensions();
+    let bytes = glib::Bytes::from_owned(picture.into_raw());
+    let format = gdk::MemoryFormat::R8g8b8a8;
+    Some(gdk::MemoryTexture::new(width as i32, height as i32, format, &bytes, 4 * width as usize).upcast())
+}
+
 /// A cover. It is only read if it isn't in `shared` already, or if the file has changed since.
 fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
     let modified = file.metadata().ok()?.modified().ok()?;
@@ -79,11 +99,7 @@ fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
     {
         return Some(cover.clone());
     }
-    let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&file, COVER_SIZE, COVER_SIZE, true).ok()?;
-    let format = if pixbuf.has_alpha() { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
-    let (bytes, row_bytes) = (pixbuf.read_pixel_bytes(), pixbuf.rowstride() as usize);
-    let cover: gdk::Texture =
-        gdk::MemoryTexture::new(pixbuf.width(), pixbuf.height(), format, &bytes, row_bytes).upcast();
+    let cover = load_with_gdk_pixbuf(&file).or_else(|| load_with_image_crate(&file))?;
     let mut kept_covers = lock_mutex(&shared.by_file);
     if kept_covers.len() >= MAX_KEPT_COVERS {
         kept_covers.clear();
@@ -578,6 +594,37 @@ mod tests {
         let pixbuf = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, width, height).unwrap();
         pixbuf.fill(0xffb000ff);
         pixbuf.savev(file, "png", &[]).unwrap();
+    }
+
+    /// Each format that counts as a cover is read, also where GDK's library doesn't know it, and by its contents: the
+    /// ending of the name may be wrong.
+    #[test]
+    fn covers_in_all_formats() {
+        let temp_dir = digistiph_core::testutil::TempDir::new("cover-formats");
+        // (Twice as wide as high, and larger than a kept cover.)
+        let picture = image::RgbImage::from_pixel(
+            4 * COVER_SIZE as u32,
+            2 * COVER_SIZE as u32,
+            image::Rgb([255, 176, 0]),
+        );
+        let right_size = (COVER_SIZE, COVER_SIZE / 2);
+        for ending in digistiph_core::covers::PICTURE_ENDINGS {
+            let folder = temp_dir.path().join(ending);
+            std::fs::create_dir(&folder).unwrap();
+            let file = folder.join(format!("Cover.{ending}"));
+            picture.save(&file).unwrap();
+            assert_eq!(find_cover_and_folders(&folder).0.as_ref(), Some(&file));
+            let misnamed_file = folder.join("Front.png");
+            std::fs::copy(&file, &misnamed_file).unwrap();
+            for file in [&file, &misnamed_file] {
+                let cover = load_with_image_crate(file).unwrap_or_else(|| panic!("{}", file.display()));
+                assert_eq!((cover.width(), cover.height()), right_size, "{}", file.display());
+                assert!(read_cover(file.clone(), &SharedCovers::default()).is_some(), "{}", file.display());
+            }
+        }
+        let no_picture = temp_dir.path().join("Cover.png");
+        std::fs::write(&no_picture, "no picture").unwrap();
+        assert!(read_cover(no_picture, &SharedCovers::default()).is_none());
     }
 
     #[test]

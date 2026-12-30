@@ -29,8 +29,9 @@ unpack them, and shows how much room they need and how much is free.
 To unpack zip files from somewhere else, press **+** and choose **Add Packs from Zip…**. These packs go into your pack
 folder. The first time, Digistiph asks where that should be.
 
-Digistiph unpacks only the sounds. Pictures, manuals and presets stay in the zip file. It also leaves out sounds that
-you would get twice:
+Digistiph unpacks the sounds and the pack's cover. Other pictures, manuals and presets stay in the zip file. The cover
+is a picture with a word such as "Cover" or "Artwork" in its name, or with the same name as the pack. It is saved as
+"Cover" in the pack's folder, so the tiles show it. Digistiph also leaves out sounds that you would get twice:
 
 - copies for a certain sampler or program, such as Kontakt or Maschine, if the pack has other sounds too;
 - Apple Loops that the pack also has as WAV files.
@@ -64,8 +65,8 @@ Open a folder with Return or a double click. The line above the tiles shows whic
 it to go back there. Backspace goes up one folder. A search shows the sounds it finds in this folder and all folders
 below it.
 
-A folder shows its cover, if it has one: a JPEG or PNG picture in the folder itself with a word such as "Cover" or
-"Artwork" in its name. A folder without a cover shows up to six covers of the packs in it. If there are none, it shows
+A folder shows its cover, if it has one: a picture in the folder itself with a word such as "Cover" or "Artwork" in its
+name. It can be a JPEG, PNG, WebP, GIF, BMP or TIFF file. A folder without a cover shows up to six covers of the packs in it. If there are none, it shows
 the shapes of up to four of its sounds.
 
 ## The same sound in several files

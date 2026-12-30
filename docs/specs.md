@@ -211,6 +211,7 @@ into a folder `Packs` there, and lists how each sound was sorted. Use copies in 
 | objc2-core-audio | whether a Mac is muted | MIT, Zlib or Apache-2.0 |
 | rubato | another sample rate | MIT |
 | zip | packs | MIT |
+| image | covers in formats that the system's own library (gdk-pixbuf) can't read | MIT or Apache-2.0 |
 | flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |
 | glib, gio | the system's folders, dates, room on a disk | MIT (the C libraries: LGPL) |
 | tiph | what Digistiph shares with Apertiph | MIT |

@@ -15,7 +15,7 @@ use gio::prelude::FileExt;
 use zip::ZipArchive;
 
 use crate::fsx::lock_mutex;
-use crate::{audio, fsx, threads};
+use crate::{audio, classify, covers, fsx, threads};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -170,6 +170,38 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
     (top_folder, wanted_files)
 }
 
+/// A larger picture isn't unpacked as a cover.
+const MAX_COVER_BYTES: u64 = 50_000_000;
+
+/// Chooses the pack's cover among `pictures`: one whose name says that it is a cover, or else one that is named as the
+/// pack. Each has its index, its path in the zip file and its size. `sound_paths` has the paths in the zip file of the
+/// sounds that are unpacked. A picture that belongs to only some of those is left out: it is the cover of a part.
+fn choose_cover(
+    pictures: Vec<(usize, PathBuf, u64)>,
+    pack_name: &str,
+    sound_paths: &[&Path],
+) -> Option<WantedFile> {
+    let lowercase_words = |name: &str| -> Vec<String> {
+        classify::split_words(name).iter().map(|word| word.to_lowercase()).collect()
+    };
+    let pack_words = lowercase_words(pack_name);
+    let has_pack_name = |path: &Path| lowercase_words(&fsx::stem_of(path)) == pack_words;
+    // (The nearest folder around the picture that has sounds has to have them all. Covers are often in "Docs".)
+    let is_for_whole_pack = |path: &Path| {
+        let sound_count_in =
+            |folder: &Path| sound_paths.iter().filter(|sound| sound.starts_with(folder)).count();
+        path.ancestors().skip(1).map(sound_count_in).find(|count| *count > 0) == Some(sound_paths.len())
+    };
+    let ranked_pictures = pictures.into_iter().filter_map(|(index, path, size)| {
+        let rank = covers::cover_word_rank(&path).or_else(|| has_pack_name(&path).then_some(usize::MAX))?;
+        let is_suitable = (1..=MAX_COVER_BYTES).contains(&size) && is_for_whole_pack(&path);
+        is_suitable.then(|| ((rank, path.components().count(), path), index, size))
+    });
+    let ((.., path), index, size) = ranked_pictures.min()?;
+    let ending = path.extension()?.to_str()?.to_lowercase();
+    Some(WantedFile { index, path_in_pack: format!("Cover.{ending}").into(), size })
+}
+
 /// The names of the folders in a path, and last the file's. None if the path has anything else in it, as "../x" and
 /// "/x" have.
 fn plain_names(path: &Path) -> Option<Vec<String>> {
@@ -245,6 +277,7 @@ struct OpenedZip {
     archive: ZipArchive<BufReader<File>>,
     contents: PackContents,
     wanted_files: Vec<WantedFile>,
+    cover: Option<WantedFile>,
     left_out_count: usize,
 }
 
@@ -271,10 +304,12 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
         return Err(zip::result::ZipError::InvalidArchive("no list of files at its end".into()).into());
     }
     let mut archive = ZipArchive::new(BufReader::new(file))?;
-    let mut sounds = vec![];
+    let (mut sounds, mut pictures) = (vec![], vec![]);
     for index in 0..archive.len() {
-        // (Only sounds are looked at further: that means reading at another place in the zip file for each.)
-        if !archive.name_for_index(index).is_some_and(|name| audio::is_sound_file(Path::new(name))) {
+        // (Only sounds and pictures are looked at further: that means reading at another place in the zip file for each.)
+        let Some(name) = archive.name_for_index(index).map(Path::new) else { continue };
+        let is_sound = audio::is_sound_file(name);
+        if !is_sound && !covers::is_picture(name) {
             continue;
         }
         let entry = archive.by_index_raw(index)?;
@@ -283,8 +318,13 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
         else {
             continue;
         };
-        if !names.iter().any(|name| audio::is_skipped_folder(name)) {
+        if names.iter().any(|name| audio::is_skipped_folder(name)) {
+            continue;
+        }
+        if is_sound {
             sounds.push((index, names, entry.size()));
+        } else {
+            pictures.push((index, names.iter().collect(), entry.size()));
         }
     }
     let (sound_count, paths) =
@@ -292,16 +332,19 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
     let paths: HashMap<usize, PathBuf> = paths;
     let (top_folder, wanted_files) = choose_files(sounds);
     let first_file = wanted_files.first().ok_or(Error::NoSounds)?;
+    let pack_name = top_folder.unwrap_or_else(|| name_of_zip(zip));
+    let sound_paths: Vec<&Path> = wanted_files.iter().map(|file| paths[&file.index].as_path()).collect();
+    let cover = choose_cover(pictures, &pack_name, &sound_paths);
     let contents = PackContents {
-        pack_name: top_folder.unwrap_or_else(|| name_of_zip(zip)),
+        pack_name,
         sound_count: wanted_files.len(),
-        unpacked_bytes: wanted_files.iter().fold(0, |sum, file| sum.saturating_add(file.size)),
+        unpacked_bytes: wanted_files.iter().chain(&cover).fold(0, |sum, file| sum.saturating_add(file.size)),
         first_path_in_pack: first_file.path_in_pack.clone(),
         first_path_in_zip: paths[&first_file.index].clone(),
         first_size: first_file.size,
     };
     let left_out_count = sound_count - wanted_files.len();
-    Ok(OpenedZip { archive, contents, wanted_files, left_out_count })
+    Ok(OpenedZip { archive, contents, wanted_files, cover, left_out_count })
 }
 
 /// Looks into a zip file without unpacking anything.
@@ -373,7 +416,42 @@ impl Drop for RoomReservation<'_> {
     }
 }
 
-/// Unpacks the sounds in `zip` into a new folder in `packs_folder`. `progress` is called with how many bytes are
+/// Unpacks one file from `archive` to `target`, which mustn't be there. `add_progress` is called with how many bytes were
+/// written since the last time.
+fn unpack_file(
+    archive: &mut ZipArchive<BufReader<File>>,
+    wanted_file: &WantedFile,
+    target: &Path,
+    should_stop: &AtomicBool,
+    add_progress: &mut dyn FnMut(u64),
+) -> Result<(), Error> {
+    let mut out_file = File::create_new(target)?;
+    let entry = archive.by_index(wanted_file.index)?;
+    let modified = entry.last_modified().and_then(time_from_zip_date);
+    let mut entry_reader = entry.take(wanted_file.size);
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        if should_stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
+        let byte_count = entry_reader.read(&mut buffer)?;
+        if byte_count == 0 {
+            break;
+        }
+        out_file.write_all(&buffer[..byte_count])?;
+        add_progress(byte_count as u64);
+    }
+    // (Only at the end of the file does the `zip` library compare its checksum, and give an error if it is wrong.)
+    if entry_reader.into_inner().read(&mut buffer[..1])? > 0 {
+        return Err(zip::result::ZipError::InvalidArchive("a file is longer than its size".into()).into());
+    }
+    if let Some(time) = modified {
+        let _ = out_file.set_modified(time);
+    }
+    Ok(())
+}
+
+/// Unpacks the sounds in `zip`, and its cover, into a new folder in `packs_folder`. `progress` is called with how many bytes are
 /// done, and how many there are. The zip file itself isn't changed.
 pub fn unpack(
     zip: &Path,
@@ -382,7 +460,7 @@ pub fn unpack(
     should_stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<UnpackedPack, Error> {
-    let OpenedZip { mut archive, contents, wanted_files, left_out_count } = open_zip(zip)?;
+    let OpenedZip { mut archive, contents, wanted_files, cover, left_out_count } = open_zip(zip)?;
     let total_bytes = contents.unpacked_bytes;
     contents.free_folder_name(zip, packs_folder)?;
     fsx::make_folder(packs_folder)?;
@@ -390,41 +468,33 @@ pub fn unpack(
 
     let unfinished = fsx::Unfinished::in_folder(packs_folder)?;
     let (mut done_bytes, mut sound_count) = (0, 0);
-    let mut buffer = vec![0; 256 * 1024];
+    let mut add_progress = |byte_count: u64| {
+        done_bytes += byte_count;
+        progress(done_bytes, total_bytes);
+    };
     for wanted_file in &wanted_files {
         let target = unfinished.path().join(&wanted_file.path_in_pack);
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir)?;
         }
         // (If two files in the zip file have the same path, only the first is unpacked.)
-        let mut out_file = match File::create_new(&target) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
-        };
-        let entry = archive.by_index(wanted_file.index)?;
-        let modified = entry.last_modified().and_then(time_from_zip_date);
-        let mut entry_reader = entry.take(wanted_file.size);
-        loop {
-            if should_stop.load(Ordering::Relaxed) {
-                return Err(Error::Stopped);
-            }
-            let byte_count = entry_reader.read(&mut buffer)?;
-            if byte_count == 0 {
-                break;
-            }
-            out_file.write_all(&buffer[..byte_count])?;
-            done_bytes += byte_count as u64;
-            progress(done_bytes, total_bytes);
+        if target.exists() {
+            continue;
         }
-        // (Only at the end of the file does the `zip` library compare its checksum, and give an error if it is wrong.)
-        if entry_reader.into_inner().read(&mut buffer[..1])? > 0 {
-            return Err(zip::result::ZipError::InvalidArchive("a file is longer than its size".into()).into());
-        }
-        if let Some(time) = modified {
-            let _ = out_file.set_modified(time);
-        }
+        unpack_file(&mut archive, wanted_file, &target, should_stop, &mut add_progress)?;
         sound_count += 1;
+    }
+    if let Some(cover) = cover {
+        let target = unfinished.path().join(&cover.path_in_pack);
+        match unpack_file(&mut archive, &cover, &target, should_stop, &mut add_progress) {
+            Err(Error::Stopped) => return Err(Error::Stopped),
+            // (A damaged picture is no reason to do without the sounds.)
+            Err(e) => {
+                glib::g_debug!("digistiph", "no cover from {}: {e}", zip.display());
+                std::fs::remove_file(&target)?;
+            }
+            Ok(()) => {}
+        }
     }
     // (Another pack may have taken the name meanwhile: then another name is tried.)
     let folder = loop {
@@ -709,6 +779,64 @@ mod tests {
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::NoSounds)));
         std::fs::write(&zip, b"no zip").unwrap();
         assert!(matches!(unpack_one(&zip, &packs_folder), Err(Error::Zip(_))));
+    }
+
+    #[test]
+    fn the_cover_of_a_pack() {
+        let temp_dir = TempDir::new("zip-cover");
+        let unpacked_cover = |name: &str, pictures: &[(&str, &[u8])]| -> Option<(String, Vec<u8>)> {
+            let (zip, packs_folder) =
+                (temp_dir.path().join(format!("{name}.zip")), temp_dir.path().join(name));
+            let sounds: [(&str, &[u8]); 2] =
+                [("Dust Drums/WAV/A/a.wav", b"1"), ("Dust Drums/WAV/B/b.wav", b"2")];
+            make_zip(&zip, &[&sounds, pictures].concat());
+            let pack = unpack_one(&zip, &packs_folder).unwrap();
+            assert_eq!((pack.sound_count, pack.left_out_count), (2, 0));
+            let files = files_below(&pack.folder);
+            assert!(files.len() <= 3, "{files:?}");
+            let cover = files.into_iter().find(|file| !file.ends_with(".wav"))?;
+            // (What was unpacked is also what the tiles show.)
+            assert_eq!(covers::find_cover_and_folders(&pack.folder).0, Some(pack.folder.join(&cover)));
+            let bytes = std::fs::read(pack.folder.join(&cover)).unwrap();
+            Some((cover, bytes))
+        };
+        let cover = |name: &str, bytes: &[u8]| Some((name.to_owned(), bytes.to_vec()));
+        let screenshot: (&str, &[u8]) = ("Dust Drums/Docs/Install/Saving-Instrument.jpg", b"no");
+        let named_as_pack: (&str, &[u8]) = ("Dust Drums/Docs/dust-drums.PNG", b"pack");
+        let artwork: (&str, &[u8]) = ("Dust Drums/Docs/Artwork - Dust Drums.jpeg", b"art");
+        assert_eq!(
+            unpacked_cover("artwork", &[screenshot, named_as_pack, artwork]),
+            cover("Cover.jpeg", b"art")
+        );
+        assert_eq!(unpacked_cover("pack-name", &[screenshot, named_as_pack]), cover("Cover.png", b"pack"));
+        assert_eq!(unpacked_cover("screenshot", &[screenshot]), None);
+        // The covers of a part, a hidden file, and an empty one.
+        let not_covers: [(&str, &[u8]); 4] = [
+            ("Dust Drums/WAV/A/Cover.jpg", b"part"),
+            ("Dust Drums/WAV/A/Docs/Cover.jpg", b"part"),
+            ("__MACOSX/Dust Drums/Cover.jpg", b"hidden"),
+            ("Dust Drums/Cover.jpg", b""),
+        ];
+        assert_eq!(unpacked_cover("not-covers", &not_covers), None);
+    }
+
+    #[test]
+    fn a_damaged_cover_is_left_out() {
+        let temp_dir = TempDir::new("zip-damaged-cover");
+        let (zip, packs_folder) = (temp_dir.path().join("x.zip"), temp_dir.path().join("Packs"));
+        let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in [("P/a.wav", b"SOUND"), ("P/Cover.jpg", b"COVER")] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let start = bytes.windows(5).position(|part| part == b"COVER").unwrap();
+        bytes[start] = b'X';
+        std::fs::write(&zip, bytes).unwrap();
+        assert_eq!(unpack_one(&zip, &packs_folder).unwrap().sound_count, 1);
+        assert_eq!(files_below(&packs_folder), ["P/a.wav"]);
     }
 
     #[test]
