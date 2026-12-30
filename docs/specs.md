@@ -12,7 +12,8 @@ There are two packages: the core, which does the work, and the window. The core 
 that draws the window, so that the commands work without a screen.
 
 - **`digistiph-core`**, in `core/`: the library (`library`, `scanner`, `classify`), sound (`audio`, `player`), what is
-  shown and in what order (`browse`, `groups`, `covers`, `names`), packs in zip files (`zips`), exports (`samplers`,
+  shown and in what order (`browse`, `groups`, `covers`, `names`), packs in zip files (`zips`), the kits in them
+  (`ready_kits`), exports (`samplers`,
   `export`), the settings and texts (`settings`, `lang`), and the terminal's commands (`commands`). `threads` and
   `format` are help for the others: work on several threads, and how numbers are written. The core uses
   GLib and GIO for the system's folders, dates and the room on a disk.
@@ -152,6 +153,23 @@ scan removes the hidden folder after a day.
 The pack's cover is unpacked too, if there is one of at most 50 MB. A picture that belongs to only some of the pack's
 sounds isn't taken. If the picture is damaged, the sounds are unpacked without it.
 
+## Ready-made kits
+
+What `ready_kits` reads from the kits in packs, as found by looking at such files:
+
+| Format | Built as | A pad's place | Its sound |
+| --- | --- | --- | --- |
+| SFZ (`.sfz`) | text, a `<region>` for each sound | `key`, or `lokey` and `hikey` | `sample`, a path from the SFZ file |
+| Ableton drum rack (`.adg`) | XML packed with gzip, a `DrumBranchPreset` for each pad | 128 minus `ReceivingNote` | `FileRef` in the first `SampleRef` |
+| MPC program (`.xpm`) | XML, an `Instrument` for each pad | its `number`, 16 to a bank | the first `SampleName`, without folder or ending |
+
+A preset counts as a kit if its name has the word "kit", or if its sounds are of at least three instruments. The other
+SFZ files are instruments. If a kit is there in several formats, it is given once. Its sounds are looked for by name,
+in folders with the pack's name. The one whose folders are most like those in the kit is taken.
+
+Not read: MPC1000 programs (`.pgm`), whose sounds have shortened names that the pack's WAV files don't have, and the
+closed formats of Kontakt, Battery, Maschine, Logic, Reason and FL Studio.
+
 ## Where things are
 
 | What | Where |
@@ -216,6 +234,7 @@ into a folder `Packs` there, and lists how each sound was sorted. Use copies in 
 | objc2-core-audio | whether a Mac is muted | MIT, Zlib or Apache-2.0 |
 | rubato | another sample rate | MIT |
 | zip | packs | MIT |
+| roxmltree | ready-made kits for Ableton and the MPC | MIT or Apache-2.0 |
 | image | covers in formats that the system's own library (gdk-pixbuf) can't read | MIT or Apache-2.0 |
 | flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |
 | glib, gio | the system's folders, dates, room on a disk | MIT (the C libraries: LGPL) |

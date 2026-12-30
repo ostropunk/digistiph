@@ -15,6 +15,7 @@ pub mod groups;
 pub mod library;
 pub mod names;
 pub mod player;
+pub mod ready_kits;
 pub mod samplers;
 pub mod scanner;
 pub mod settings;

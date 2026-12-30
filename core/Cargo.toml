@@ -29,6 +29,7 @@ flate2 = { version = "1.2", default-features = false, features = ["zlib-rs"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 thiserror = "2"
+roxmltree = "0.21.3"
 
 [dev-dependencies]
 tiph = { workspace = true, features = ["testing"] }

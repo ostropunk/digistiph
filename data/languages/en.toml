@@ -14,11 +14,17 @@ file = "“{name}”: {error}"
 library = "The library: {error}"
 
 [command]
-usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                      open the window\n  digistiph kits                 list the kits and packs\n  digistiph export NAME FOLDER   export one of them into a new folder in FOLDER\n      --for SAMPLER              for a sampler other than its own: {samplers}\n  digistiph backups              list the backups of the library\n  digistiph restore NAME         go back to one of them (NAME can be: latest)"
+usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                      open the window\n  digistiph kits                 list the kits and packs\n  digistiph export NAME FOLDER   export one of them into a new folder in FOLDER\n      --for SAMPLER              for a sampler other than its own: {samplers}\n  digistiph ready-kits PACK.zip  list the ready-made kits in a sample pack (an experiment)\n      --make NAME                make one of them, with the pack's sounds in the library\n  digistiph backups              list the backups of the library\n  digistiph restore NAME         go back to one of them (NAME can be: latest)"
 no_kits = "There are no kits or packs"
 no_such = "No kit or pack is called “{name}”: `digistiph kits` lists them"
 exported = "In {folder}"
 only_sounds = "Only the sounds were exported, not a project. For a project, Digistiph needs an empty one from your {sampler}: open the kit in the window, choose Export…, and choose it there. You do that once."
+ready_kit_sounds = "{sounds}, {found} in the library"
+no_ready_kits = "There are no ready-made kits in this pack that Digistiph can read"
+no_such_ready_kit = "No kit in this pack is called “{name}”. Leave out --make and the name to list them"
+pack_not_in_library = "The sounds of this pack aren't in the library: unpack it with Digistiph first"
+sound_not_found = "Slot {slot} is empty: “{name}” isn't in the library"
+kit_made = "Made the kit “{name}”"
 
 [backup]
 failed = "Couldn't back up the library: {error}"

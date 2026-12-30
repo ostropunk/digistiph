@@ -278,6 +278,17 @@ For the other one, add `--for mpc-sample` or `--for digitakt-2`. The sounds beco
 are, as you chose last in the window. If you stop the export with Ctrl+C, the new folder stays, with the files that
 were done. The MPC Sample can't load a kit from such a folder as a project.
 
+### Ready-made kits in a pack
+
+This is an experiment. Many sample packs have kits for other samplers and programs. Digistiph can read those for SFZ,
+Ableton Live and the newer MPCs, if they have at most 16 pads. An MPC program with more gives one kit for each bank.
+
+- `digistiph ready-kits PACK.zip` lists the kits in a pack, and says how many of their sounds are in your library.
+- `digistiph ready-kits PACK.zip --make NAME` makes one of them. Unpack the pack with Digistiph first.
+
+Digistiph takes only which sound each pad has. Volume, pitch and effects aren't taken. If a pad has several sounds, it
+gets the one for the hardest hits, or else the first.
+
 On a Mac, the command is inside the app. If the app is in Applications, write
 `/Applications/Digistiph.app/Contents/MacOS/digistiph` in place of `digistiph`.
 

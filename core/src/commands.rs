@@ -1,5 +1,6 @@
 //! The commands of the terminal. None of them needs a window.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,7 +11,7 @@ use rusqlite::Connection;
 use crate::audio::ChannelMode;
 use crate::library::{self, Collection, CollectionKind, backup};
 use crate::samplers::{AnyError, Sampler};
-use crate::{export, settings};
+use crate::{export, ready_kits, settings, zips};
 
 /// Carries out a command from the terminal. `arguments`: what was typed after the program's name.
 pub fn run(arguments: &[&str]) -> ExitCode {
@@ -27,6 +28,10 @@ pub fn run(arguments: &[&str]) -> ExitCode {
         {
             let Some(sampler) = Sampler::from_saved_name(sampler_name) else { return print_usage_error() };
             export_collection(&library_path, name, Path::new(target), Some(sampler))
+        }
+        ["ready-kits", zip] if !zip.starts_with('-') => list_ready_kits(&library_path, Path::new(zip)),
+        ["ready-kits", zip, "--make", name] if !zip.starts_with('-') => {
+            make_ready_kit(&library_path, Path::new(zip), name)
         }
         ["backups"] => success_output(backup::list_text(&library_path)),
         ["restore", name] => library::TABLES
@@ -112,6 +117,69 @@ fn list_collections(library_path: &Path) -> CommandResult {
     success_output(if lines.is_empty() { t!("command.no_kits") } else { lines.join("\n") })
 }
 
+/// A pack's ready-made kit, and by slot the ids of its sounds in the library.
+type KitWithSoundIds = (ready_kits::ReadyKit, BTreeMap<i64, Option<i64>>);
+
+/// A pack's ready-made kits, each with the ids of its sounds in the library by slot.
+fn read_ready_kits(conn: Option<&Connection>, zip: &Path) -> Result<Vec<KitWithSoundIds>, AnyError> {
+    let file_fault = |e: zips::Error| t!("error.file", name = zip.display(), error = e);
+    let pack_name = zips::read_contents(zip).map_err(file_fault)?.pack_name;
+    let sounds = conn.map(library::sounds).transpose().map_err(library_fault)?.unwrap_or_default();
+    let kits = ready_kits::kits_in_zip(zip).map_err(file_fault)?;
+    Ok(kits
+        .into_iter()
+        .map(|kit| {
+            let sound_ids = ready_kits::find_sounds(&kit, &pack_name, &sounds);
+            (kit, sound_ids)
+        })
+        .collect())
+}
+
+fn list_ready_kits(library_path: &Path, zip: &Path) -> CommandResult {
+    let conn = open_if_exists(library_path)?;
+    let kits = read_ready_kits(conn.as_ref(), zip)?;
+    let kit_line = |(kit, sound_ids): &KitWithSoundIds| {
+        let found_count = sound_ids.values().flatten().count();
+        let sounds = tn!("count.sounds", sound_ids.len());
+        format!("{}  ({})", kit.name, t!("command.ready_kit_sounds", sounds = sounds, found = found_count))
+    };
+    let lines: Vec<String> = kits.iter().map(kit_line).collect();
+    success_output(if lines.is_empty() { t!("command.no_ready_kits") } else { lines.join("\n") })
+}
+
+/// Makes a kit in the library from the pack's ready-made kit called `name`. The slots of sounds that the library doesn't
+/// have stay empty, and the output names those sounds.
+fn make_ready_kit(library_path: &Path, zip: &Path, name: &str) -> CommandResult {
+    let conn = open_if_exists(library_path)?.ok_or_else(|| t!("command.pack_not_in_library"))?;
+    let kits = read_ready_kits(Some(&conn), zip)?;
+    let is_wanted = |kit: &ready_kits::ReadyKit| kit.name.to_lowercase() == name.trim().to_lowercase();
+    let (kit, sound_ids) = kits
+        .iter()
+        .find(|(kit, _)| is_wanted(kit))
+        .ok_or_else(|| t!("command.no_such_ready_kit", name = name))?;
+    if sound_ids.values().flatten().next().is_none() {
+        return Err(t!("command.pack_not_in_library").into());
+    }
+    let transaction = library::begin_transaction(&conn).map_err(library_fault)?;
+    let new_name = library::free_collection_name(&transaction, &kit.name).map_err(library_fault)?;
+    let kit_id = library::create_collection(&transaction, &new_name, CollectionKind::Kit, Sampler::default())
+        .map_err(library_fault)?
+        .ok_or_else(|| t!("kit.taken"))?;
+    let mut missing_lines = vec![];
+    for (slot, sound_id) in sound_ids {
+        match sound_id {
+            Some(sound_id) => {
+                library::set_slot(&transaction, kit_id, *slot, *sound_id).map_err(library_fault)?;
+            }
+            None => {
+                missing_lines.push(t!("command.sound_not_found", slot = slot, name = kit.sounds[slot].name()))
+            }
+        }
+    }
+    transaction.commit().map_err(library_fault)?;
+    Ok(CommandOutput { text: t!("command.kit_made", name = new_name), failure_lines: missing_lines })
+}
+
 /// Exports a kit or pack to a new folder in `target`. `sampler`: which one to export for; None: the kit's own.
 fn export_collection(
     library_path: &Path,
@@ -179,6 +247,48 @@ mod tests {
     use super::*;
     use crate::audio::{self, tests::tone};
     use crate::testutil::TempDir;
+
+    #[test]
+    fn a_ready_made_kit_of_a_pack() {
+        let temp_dir = TempDir::new("commands-ready-kits");
+        let (library_path, sounds_folder) =
+            (temp_dir.path().join("library.db"), temp_dir.path().join("Sounds"));
+        let zip_path = temp_dir.path().join("Dust.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let kit_text = "<region> sample=../WAV/Kick.wav key=36 <region> sample=../WAV/Snare.wav key=38";
+        for (name, bytes) in [
+            ("Dust/WAV/Kick.wav", audio::to_wav_16(&tone(48000, 1, 0.1, 60.0))),
+            ("Dust/SFZ/Clean Kit.sfz", kit_text.as_bytes().to_vec()),
+        ] {
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let make_kit = |name: &str| make_ready_kit(&library_path, &zip_path, name);
+        // Before there is a library the kits can be listed, but not made.
+        assert_eq!(
+            list_ready_kits(&library_path, &zip_path).unwrap().text,
+            "Clean Kit  (2 sounds, 0 in the library)"
+        );
+        assert_eq!(make_kit("Clean Kit").unwrap_err().to_string(), t!("command.pack_not_in_library"));
+        assert!(!library_path.exists());
+        let conn = library::TABLES.open(&library_path).unwrap();
+        assert_eq!(make_kit("Clean Kit").unwrap_err().to_string(), t!("command.pack_not_in_library"));
+        zips::unpack(&zip_path, &sounds_folder, &Default::default(), &AtomicBool::new(false), &mut |_, _| ())
+            .unwrap();
+        library::add_root(&conn, &sounds_folder).unwrap();
+        library::scan(&conn, &|_, _| (), &mut library::ScanReport::default()).unwrap();
+
+        assert!(make_kit("Another").is_err());
+        let output = make_kit("clean kit").unwrap();
+        assert_eq!(output.failure_lines, ["Slot 3 is empty: “Snare” isn't in the library"]);
+        assert_eq!(make_kit("Clean Kit").unwrap().text, "Made the kit “Clean Kit 2”");
+        let collections = library::collections(&conn).unwrap();
+        assert_eq!(collections.len(), 2);
+        let items = library::collection_items(&conn, collections[0].id).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].position, &items[0].path), (1, &sounds_folder.join("Dust/Kick.wav")));
+    }
 
     #[test]
     fn a_kit_is_exported_without_a_window() {

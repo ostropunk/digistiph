@@ -14,11 +14,17 @@ file = "”{name}”: {error}"
 library = "Biblioteket: {error}"
 
 [command]
-usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers.\n\n  digistiph                      öppna fönstret\n  digistiph kits                 lista kit och paket\n  digistiph export NAMN MAPP     exportera ett av dem till en ny mapp i MAPP\n      --for SAMPLER              till en annan sampler än dess egen: {samplers}\n  digistiph backups              lista bibliotekets säkerhetskopior\n  digistiph restore NAMN         gå tillbaka till en av dem (eller: latest)"
+usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers.\n\n  digistiph                      öppna fönstret\n  digistiph kits                 lista kit och paket\n  digistiph export NAMN MAPP     exportera ett av dem till en ny mapp i MAPP\n      --for SAMPLER              till en annan sampler än dess egen: {samplers}\n  digistiph ready-kits PAKET.zip lista färdiga kit i ett samplingspaket (ett experiment)\n      --make NAMN                gör ett av dem, med paketets ljud i biblioteket\n  digistiph backups              lista bibliotekets säkerhetskopior\n  digistiph restore NAMN         gå tillbaka till en av dem (eller: latest)"
 no_kits = "Det finns inga kit eller paket"
 no_such = "Inget kit eller paket heter ”{name}”: `digistiph kits` listar dem"
 exported = "I {folder}"
 only_sounds = "Bara ljuden exporterades, inte ett projekt. För ett projekt behöver Digistiph ett tomt sådant från din {sampler}: öppna kitet i fönstret, välj Exportera… och välj det där. Det gör du en gång."
+ready_kit_sounds = "{sounds}, {found} i biblioteket"
+no_ready_kits = "Det finns inga färdiga kit i paketet som Digistiph kan läsa"
+no_such_ready_kit = "Inget kit i paketet heter ”{name}”. Utelämna --make och namnet för att lista dem"
+pack_not_in_library = "Paketets ljud finns inte i biblioteket: packa upp det med Digistiph först"
+sound_not_found = "Plats {slot} är tom: ”{name}” finns inte i biblioteket"
+kit_made = "Kitet ”{name}” är gjort"
 
 [backup]
 failed = "Kunde inte säkerhetskopiera biblioteket: {error}"
