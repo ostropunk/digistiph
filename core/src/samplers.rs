@@ -189,12 +189,14 @@ pub struct SoundsToSend {
     /// The file of each sound, with the number of its slot or its place in the pack.
     pub sounds: Vec<(i64, PathBuf)>,
     pub channel_mode: ChannelMode,
+    /// The library's file: the user's empty project is kept beside it (`ProjectTemplate`).
+    pub library_path: PathBuf,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SendResult {
-    /// The folder on the sampler that has the sounds.
-    pub folder: String,
+    /// The folder on the sampler that has the sounds, or the file of the project that they are in.
+    pub place: String,
     pub sound_count: usize,
     /// The names of the files that couldn't be sent, and why.
     pub failed: Vec<(String, String)>,

@@ -275,7 +275,7 @@ new_pack = "Nytt paket"
 rename_title = "Byt namn på ”{name}”"
 create = "Skapa"
 taken = "Ett annat kit eller paket har det namnet"
-empty_slot = "Tom"
+empty_slot = "Ledig"
 slot = "Plats {nr}: {name}"
 pack_sound = "Ljud {nr}: {name}"
 slot_key = "Tangent {key}"
@@ -318,9 +318,10 @@ stopped = { one = "Stoppat efter {count} ljud", other = "Stoppat efter {count} l
 title = "Skicka ”{name}” till {sampler}?"
 button = "Skicka"
 working = "Skickar ”{name}” till {sampler}"
-done = { one = "{count} ljud skickat till {folder} på {sampler}", other = "{count} ljud skickade till {folder} på {sampler}" }
-stopped = { one = "Stoppat efter {count} ljud, i {folder} på {sampler}", other = "Stoppat efter {count} ljud, i {folder} på {sampler}" }
+done = { one = "{count} ljud skickat till {place} på {sampler}", other = "{count} ljud skickade till {place} på {sampler}" }
+stopped = { one = "Stoppat efter {count} ljud, i {place} på {sampler}", other = "Stoppat efter {count} ljud, i {place} på {sampler}" }
 failed_heading = "Några ljud kunde inte skickas"
+stopped_at_once = "Stoppat. Inga ljud skickades."
 
 [digitakt_2]
 name = "Digitakt II"
@@ -333,16 +334,18 @@ not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud �
 
 [polyend_tracker]
 about = { one = "{count} ljud läggs i en ny mapp på minneskortet till din Tracker, i mappen Samples. Ett kit får också ett instrument med alla sina ljud (.pti). Inget där ersätts. När det är klart, mata ut kortet på datorn innan du använder din Tracker igen.", other = "{count} ljud läggs i en ny mapp på minneskortet till din Tracker, i mappen Samples. Ett kit får också ett instrument med alla sina ljud (.pti). Inget där ersätts. När det är klart, mata ut kortet på datorn innan du använder din Tracker igen." }
-not_there = "Inget kort från en Tracker hittades. Slå på USB-lagring på din Tracker, eller sätt dess kort i datorn, och försök igen."
+not_there = "Hittar inget Tracker-kort. Slå på dess USB-lagring, eller sätt kortet i datorn."
 too_long = "kitet är för långt för ett instrument: en Tracker har minne för {most} MB. Ljuden finns där."
 
 [mpc]
 name = "MPC One, Live, X, Key"
 
 [mpc_sample]
+about = { one = "{count} ljud läggs i en ny mapp på minneskortet till din MPC Sample. Inget där ersätts. När det är klart, mata ut kortet på datorn innan du lämnar SD Card Access.", other = "{count} ljud läggs i en ny mapp på minneskortet till din MPC Sample. Inget där ersätts. När det är klart, mata ut kortet på datorn innan du lämnar SD Card Access." }
+not_there = "Hittar inget MPC Sample-kort. Välj SD Card Access på den, eller sätt kortet i datorn."
 name = "MPC Sample"
 template = "Tomt projekt"
-template_missing = "Inte valt än, så bara ljuden exporteras. För att få ett projekt som MPC Sample kan ladda, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
+template_missing = "Inte valt än, så din MPC Sample får bara ljuden. För att få ett projekt som MPC Sample kan ladda, spara ett tomt projekt på den en gång och välj dess .xpj-fil här."
 template_there = "Kitet blir ett projekt som MPC Sample kan ladda"
 choose_template = "Välj ett tomt projekt från MPC Sample"
 no_project = "Det här är inget projekt från MPC Sample"

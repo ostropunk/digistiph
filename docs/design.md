@@ -297,6 +297,24 @@ Digistiph can put a kit or pack straight on a Tracker's memory card. No other pr
 Nothing on the card is replaced, moved or deleted. If there is a folder with the name already, the new one gets a number.
 This has been tried with a card made for tests, but not with a real Tracker yet.
 
+## Sending to an MPC Sample
+
+Digistiph can put a kit or pack straight on the MPC Sample's memory card. No other program is needed.
+
+1. Save your project on the MPC Sample, choose **SD Card Access** in its Project menu, and connect it to the computer. Or
+   put its card in the computer's card reader.
+2. Wait until the computer shows the card as a disk. (Some systems do that only when you open it in the file manager.)
+3. Open a kit or pack that is for the MPC Sample, and press **Send to MPC Sample…** (Ctrl+Shift+S).
+4. For a kit, press **Empty Project** the first time, and choose your empty project (see "Kits for the MPC Sample").
+   Without it, only the sounds are sent.
+5. Press **Send**.
+6. Eject the card on the computer, and leave SD Card Access.
+7. On the MPC Sample, load the project with the kit's name. The sounds of a pack are in `Samples`, in a folder with its
+   name.
+
+Nothing on the card is replaced, moved or deleted. This has been tried with a card made for tests, but not with a real
+MPC Sample yet.
+
 ## Backups
 
 Digistiph makes a backup of its library once a day, if something has changed. It doesn't back up your sound files. If

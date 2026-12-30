@@ -713,21 +713,31 @@ pub async fn ask_export(
     Some((folder.borrow().clone(), chosen_channels(&channels_row)))
 }
 
-/// Asks whether to send to the sampler, and gives the channels. `description`: tells the user what sending does.
-pub async fn ask_send(
-    window: &adw::ApplicationWindow,
-    name: &str,
-    sampler: Sampler,
-    description: String,
-    sound_count: usize,
-    channels: ChannelMode,
-) -> Option<ChannelMode> {
+/// What the dialog before sending needs to know about the kit or pack.
+pub struct SendQuestion<'a> {
+    pub name: &'a str,
+    pub sound_count: usize,
+    pub sampler: Sampler,
+    /// Tells the user what sending does.
+    pub description: String,
+    pub channels: ChannelMode,
+    /// As in `ExportQuestion`.
+    pub template: Option<ProjectTemplate>,
+    pub library_path: &'a Path,
+}
+
+/// Asks whether to send to the sampler, and gives the channels. None: the user cancelled.
+pub async fn ask_send(window: &adw::ApplicationWindow, question: SendQuestion<'_>) -> Option<ChannelMode> {
+    let SendQuestion { name, sound_count, sampler, description, channels, template, library_path } = question;
     let (list, channels_row) = channels_list(channels);
     let dialog = adw::AlertDialog::builder()
         .heading(t!("send.title", name = name, sampler = sampler.name()))
         .body(with_room_warning(description, sound_count, sampler))
         .extra_child(&list)
         .build();
+    if let Some(template) = template {
+        list.append(&template_row(window, &dialog, template, library_path));
+    }
     ui::ask_yes_no(&dialog, window, &t!("send.button"), false).await.then(|| chosen_channels(&channels_row))
 }
 

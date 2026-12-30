@@ -317,9 +317,10 @@ stopped = { one = "Stopped after {count} sound", other = "Stopped after {count} 
 title = "Send “{name}” to the {sampler}?"
 button = "Send"
 working = "Sending “{name}” to the {sampler}"
-done = { one = "{count} sound sent to {folder} on the {sampler}", other = "{count} sounds sent to {folder} on the {sampler}" }
-stopped = { one = "Stopped after {count} sound, in {folder} on the {sampler}", other = "Stopped after {count} sounds, in {folder} on the {sampler}" }
+done = { one = "{count} sound sent to {place} on the {sampler}", other = "{count} sounds sent to {place} on the {sampler}" }
+stopped = { one = "Stopped after {count} sound, in {place} on the {sampler}", other = "Stopped after {count} sounds, in {place} on the {sampler}" }
 failed_heading = "Not All Sounds Were Sent"
+stopped_at_once = "Stopped. No sounds were sent."
 
 [digitakt_2]
 name = "Digitakt II"
@@ -332,16 +333,18 @@ not_checked = "the Digitakt stopped answering, so it isn't known whether all sou
 
 [polyend_tracker]
 about = { one = "{count} sound goes into a new folder on the Tracker's memory card, in the folder Samples. A kit also gets an instrument with all its sounds (.pti). Nothing there is replaced. When it is done, eject the card on the computer before you use the Tracker again.", other = "{count} sounds go into a new folder on the Tracker's memory card, in the folder Samples. A kit also gets an instrument with all its sounds (.pti). Nothing there is replaced. When it is done, eject the card on the computer before you use the Tracker again." }
-not_there = "No Tracker card found. Turn on USB storage on the Tracker, or put its card in the computer, and try again."
+not_there = "No Tracker card found. Turn on its USB storage, or put the card in the computer."
 too_long = "the kit is too long for one instrument: a Tracker has memory for {most} MB. The sounds are there."
 
 [mpc]
 name = "MPC One, Live, X, Key"
 
 [mpc_sample]
+about = { one = "{count} sound goes into a new folder on the MPC Sample's memory card. Nothing there is replaced. When it is done, eject the card on the computer before you leave SD Card Access.", other = "{count} sounds go into a new folder on the MPC Sample's memory card. Nothing there is replaced. When it is done, eject the card on the computer before you leave SD Card Access." }
+not_there = "No MPC Sample card found. Choose SD Card Access on it, or put the card in the computer."
 name = "MPC Sample"
 template = "Empty Project"
-template_missing = "Not chosen yet, so only the sounds are exported. To get a project that the MPC Sample can load, save an empty project on it once, and choose its .xpj file here."
+template_missing = "Not chosen yet, so the MPC Sample only gets the sounds. To get a project that the MPC Sample can load, save an empty project on it once, and choose its .xpj file here."
 template_there = "The kit becomes a project that the MPC Sample can load"
 choose_template = "Choose an Empty Project from the MPC Sample"
 no_project = "This isn't a project from the MPC Sample"

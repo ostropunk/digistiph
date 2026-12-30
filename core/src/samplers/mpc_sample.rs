@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::cards::CardConnection;
 use super::{
-    AnyError, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, SamplerModel, WavFormat, ascii_name,
+    AnyError, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, Sampler, SamplerConnection, SamplerModel,
+    WavFormat, ascii_name,
 };
 use crate::export::WrittenSound;
 use crate::fsx;
@@ -70,6 +72,14 @@ impl SamplerModel for MpcSample {
                 Ok(Box::new(EmptyProject::from_bytes(bytes)?))
             },
         })
+    }
+
+    fn connection(&self) -> Option<Box<dyn SamplerConnection>> {
+        Some(Box::new(CardConnection {
+            sampler: Sampler(&MpcSample),
+            not_found_text: || t!("mpc_sample.not_there"),
+            confirmation_text: |sound_count| tn!("mpc_sample.about", sound_count),
+        }))
     }
 }
 

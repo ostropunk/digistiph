@@ -228,7 +228,7 @@ impl SamplerConnection for Elektroid {
         let work_folder = fsx::Unfinished::in_folder(work_folder)?;
         let folder = self.make_new_folder(name)?;
         let mut send_result =
-            SendResult { folder: folder.trim_start_matches('/').to_owned(), ..SendResult::default() };
+            SendResult { place: folder.trim_start_matches('/').to_owned(), ..SendResult::default() };
         let mut sent_sounds: Vec<(String, String)> = vec![];
         for (index, (number, path)) in sounds.iter().enumerate() {
             progress(index, sounds.len());
@@ -270,7 +270,7 @@ impl SamplerConnection for Elektroid {
                         sent_sounds.into_iter().map(|(_, file_name)| (file_name, t!("digitakt_2.not_shown"))),
                     );
                 }
-                Err(_) => send_result.failed.push((send_result.folder.clone(), t!("digitakt_2.not_checked"))),
+                Err(_) => send_result.failed.push((send_result.place.clone(), t!("digitakt_2.not_checked"))),
             }
         }
         Ok(send_result)
@@ -393,7 +393,13 @@ esac
 
     fn kit_of(name: &str, sounds: &[(i64, PathBuf)]) -> SoundsToSend {
         let (name, kind) = (name.to_owned(), crate::library::CollectionKind::Kit);
-        SoundsToSend { name, kind, sounds: sounds.to_vec(), channel_mode: ChannelMode::AsTheyAre }
+        SoundsToSend {
+            name,
+            kind,
+            sounds: sounds.to_vec(),
+            channel_mode: ChannelMode::AsTheyAre,
+            library_path: PathBuf::new(),
+        }
     }
 
     fn send_to_fake(
@@ -430,11 +436,11 @@ esac
         let sent = send_to_fake(&elektroid, &temp_dir, &sounds, "My Kit").unwrap();
         assert_eq!(
             sent,
-            SendResult { folder: "Digistiph/My Kit".into(), sound_count: 2, ..SendResult::default() }
+            SendResult { place: "Digistiph/My Kit".into(), sound_count: 2, ..SendResult::default() }
         );
         assert_eq!(names_on_fake(&temp_dir, "Digistiph/My Kit"), ["01 Kick", "02 Snare 2"]);
         assert_eq!(
-            send_to_fake(&elektroid, &temp_dir, &sounds, "my kit").unwrap().folder,
+            send_to_fake(&elektroid, &temp_dir, &sounds, "my kit").unwrap().place,
             "Digistiph/my kit 2"
         );
     }
@@ -448,14 +454,13 @@ esac
         std::fs::create_dir_all(temp_dir.path().join("device/DIGISTIPH/My Kit")).unwrap();
         std::fs::write(temp_dir.path().join("device/DIGISTIPH/My Kit/01 Kick"), "mine").unwrap();
         assert_eq!(
-            send_to_fake(&elektroid, &temp_dir, &sounds, "My Kit").unwrap().folder,
+            send_to_fake(&elektroid, &temp_dir, &sounds, "My Kit").unwrap().place,
             "DIGISTIPH/My Kit 2"
         );
         // Names that the Digitakt can't have, and one that is too long. Each is sent twice, and gets two folders.
         let long_name = "A very long name of a kit that goes on";
         for name in ["キック", "Trap ♥", long_name] {
-            let folders =
-                [(); 2].map(|()| send_to_fake(&elektroid, &temp_dir, &sounds, name).unwrap().folder);
+            let folders = [(); 2].map(|()| send_to_fake(&elektroid, &temp_dir, &sounds, name).unwrap().place);
             assert_ne!(folders[0], folders[1]);
             for folder in &folders {
                 assert!(

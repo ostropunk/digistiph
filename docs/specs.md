@@ -142,13 +142,14 @@ Mini. No code or data from them is here. Polyend's own firmware and the Communit
 format, 9. An exported kit passes the Community Edition's own check of instrument files. None has been loaded on a
 Tracker yet.
 
-To send to a Tracker, Digistiph writes to its card as to any disk. It looks for the card in the system's list of mounted
-disks (`/proc/self/mounts`, or `/Volumes` on a Mac). Only disks with FAT or exFAT count on Linux, and the card has to have
-the Tracker's folders `Instruments`, `Projects`, `Samples` and `Workspace`. Digistiph says that the sounds are sent once
-the system has confirmed that they are really on the card (`fsync`).
-
 **MPC.** A program (`.xpm`) is XML with 128 pads. The sound of slot 1 is on the first pad, which plays note 36. It has been
 read back by Digistiph only, not by an MPC.
+
+**Memory cards.** To send to a Polyend Tracker or an MPC Sample, Digistiph writes to its card as to any disk (`cards.rs`).
+It looks for the card in the system's list of mounted disks (`/proc/self/mounts`, or `/Volumes` on a Mac). On Linux, only
+disks with FAT or exFAT count. A Tracker's card has the folders `Instruments`, `Projects`, `Samples` and `Workspace`, and
+an MPC Sample's has `MPC-Sample`. Digistiph says that the sounds are sent once the system has confirmed that they are
+really on the card (`fsync`).
 
 **SFZ.** Text with a `<region>` for each sound, from key 36 up. An exported kit has been played with sfizz.
 

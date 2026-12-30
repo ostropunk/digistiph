@@ -398,25 +398,23 @@ impl Window {
             if w.window.visible_dialog().is_some() {
                 return;
             }
-            let channels = settings::export_channel_mode();
-            let Some(channels) = dialogs::ask_send(
-                &w.window,
-                &collection.name,
+            let question = dialogs::SendQuestion {
+                name: &collection.name,
+                sound_count: sounds.len(),
                 sampler,
-                link.confirmation_text(sounds.len()),
-                sounds.len(),
-                channels,
-            )
-            .await
-            else {
-                return;
+                description: link.confirmation_text(sounds.len()),
+                channels: settings::export_channel_mode(),
+                template: sampler.project_template(collection.kind),
+                library_path: &w.db_path,
             };
+            let Some(channels) = dialogs::ask_send(&w.window, question).await else { return };
             settings::set_export_channel_mode(channels);
             let to_send = SoundsToSend {
                 name: collection.name.clone(),
                 kind: collection.kind,
                 sounds,
                 channel_mode: channels,
+                library_path: w.db_path.clone(),
             };
             let work = move |should_stop: &AtomicBool,
                              report_progress: &(dyn Fn(Progress) + Sync)|
@@ -438,18 +436,20 @@ impl Window {
     }
 
     fn report_sent(self: &This, sent: &SendResult, sampler: Sampler) {
-        if sent.was_stopped {
+        if sent.was_stopped && sent.sound_count == 0 {
+            self.show_message(&t!("send.stopped_at_once"));
+        } else if sent.was_stopped {
             self.show_message(&tn!(
                 "send.stopped",
                 sent.sound_count,
-                folder = sent.folder,
+                place = sent.place,
                 sampler = sampler.name()
             ));
         } else if sent.sound_count > 0 {
             self.show_message(&tn!(
                 "send.done",
                 sent.sound_count,
-                folder = sent.folder,
+                place = sent.place,
                 sampler = sampler.name()
             ));
         }

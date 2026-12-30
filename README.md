@@ -14,8 +14,8 @@ the Akai MPCs, the Polyend Trackers and programs that read SFZ.
 - **Export:** make a folder of WAV files in the format of your sampler. A kit can also become one file that loads all of
   it: a project for the MPC Sample, a program for other new MPCs, an instrument for the Polyend Tracker, or an SFZ
   file.
-- **Send:** send a kit or pack to the Digitakt II by USB, with the help of the program Elektroid, or straight to a Polyend
-  Tracker's memory card.
+- **Send:** send a kit or pack to the Digitakt II by USB, with the help of the program Elektroid, or straight to the
+  memory card of a Polyend Tracker or an MPC Sample.
 - **Group:** see the notes of an instrument, or the 16-bit and 24-bit copies of a sound, as one sound.
 - **Unpack:** let Digistiph unpack the sample packs that arrive in your folders as zip files. It asks first.
 
