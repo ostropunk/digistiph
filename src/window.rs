@@ -31,7 +31,9 @@ use crate::sidebar::Sidebar;
 use crate::{dialogs, keys, ui};
 use digistiph_core::browse::{self, Filter, SortBy};
 use digistiph_core::groups::{Group, GroupId, Groups};
-use digistiph_core::library::{self, Collection, CollectionItem, NamedId, Sound, UndoSteps, Writer, backup};
+use digistiph_core::library::{
+    self, Collection, CollectionItem, NamedId, PackZip, Sound, UndoSteps, Writer, backup,
+};
 use digistiph_core::scanner::{Scanner, ScannerCommand, ScannerEvent};
 use digistiph_core::{fsx, settings};
 
@@ -51,7 +53,7 @@ struct LibraryData {
     /// Packs in zip files that could be unpacked.
     zips: Vec<library::WaitingZip>,
     /// The unpacked packs that have ready-made kits in their zip file: by each pack's folder, its zip file.
-    packs_with_ready_kits: HashMap<PathBuf, PathBuf>,
+    packs_with_ready_kits: HashMap<PathBuf, PackZip>,
     /// The open kit or pack with its contents. None: nothing is open, or it has been deleted.
     open_collection: Option<(Collection, Vec<CollectionItem>)>,
     /// Folders inside the library's folders that the user has left out of the library.

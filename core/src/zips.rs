@@ -101,6 +101,11 @@ fn is_generic_name(folder: &str) -> bool {
         || is_sampler_folder(folder)
 }
 
+/// Whether a folder is the one where many packs have their plain files. `name` is in small letters.
+pub(crate) fn is_wav_folder(name: &str) -> bool {
+    name == "wav" || name == "wavs"
+}
+
 /// Chooses which files to unpack. `sounds` has all sounds in the zip file: the index of each, the names of its
 /// folders and last its own, and its size. Gives the files, and before them the name of the folder that holds
 /// everything, if there is one and its name says which pack it is.
@@ -117,7 +122,7 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
 
     // Whether a file is in a folder "WAV", where many packs have their plain files.
     let is_in_wav_folder =
-        |path: &[String]| first_folder_of(path).is_some_and(|folder| folder == "wav" || folder == "wavs");
+        |path: &[String]| first_folder_of(path).is_some_and(|folder| is_wav_folder(&folder));
     let has_wav_folder = files.iter().any(|(_, path, _)| is_in_wav_folder(path));
     let is_for_other_sampler = |path: &[String]| path.len() > 1 && is_sampler_folder(&path[0]);
     let has_other_sounds = files.iter().any(|(_, path, _)| !is_for_other_sampler(path));
@@ -255,34 +260,43 @@ fn name_of_zip(zip: &Path) -> String {
 }
 
 impl PackContents {
-    /// A free name for the pack's own folder in `packs_folder`: the pack's name, or if something else has that, the
-    /// zip file's, or that with a number. Gives an error if the pack has been unpacked there already, by Digistiph or
-    /// another program.
-    pub fn free_folder_name(&self, zip: &Path, packs_folder: &Path) -> Result<String, Error> {
+    /// The names that the pack's own folder may get, the best first: the pack's name, or if something else has that, the
+    /// zip file's, or that with a number.
+    fn folder_names(&self, zip: &Path) -> impl Iterator<Item = String> + use<> {
+        let zip_name = name_of_zip(zip);
+        let first_names = [self.pack_name.clone(), zip_name.clone()];
+        let numbered_names = (2..).map(move |number| format!("{zip_name} {number}"));
+        first_names.into_iter().chain(numbered_names).filter(|name| !name.is_empty())
+    }
+
+    /// The name of the folder in `packs_folder` that the pack has been unpacked to, by Digistiph or another program.
+    /// None if it hasn't been.
+    pub fn unpacked_folder_name(&self, zip: &Path, packs_folder: &Path) -> Option<String> {
         let is_first_sound = |path: PathBuf| {
             path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() == self.first_size)
         };
         // (Another program unpacks the files with the same paths as in the zip file.)
         if is_first_sound(packs_folder.join(&self.first_path_in_zip)) {
-            return Err(Error::AlreadyUnpacked(self.pack_name.clone()));
+            return Some(self.pack_name.clone());
         }
-        let zip_name = name_of_zip(zip);
-        let (pack_name, fallback_name) = (self.pack_name.clone(), zip_name.clone());
-        let numbered_names = (2..).map(|number| format!("{zip_name} {number}"));
-        for name in
-            [pack_name, fallback_name].into_iter().chain(numbered_names).filter(|name| !name.is_empty())
-        {
-            let folder = packs_folder.join(&name);
-            if is_first_sound(folder.join(&self.first_path_in_pack))
+        // (Digistiph takes the first free name, so there is nothing to find after one.)
+        let taken_names = self.folder_names(zip).take_while(|name| fsx::name_taken(&packs_folder.join(name)));
+        let mut folders = taken_names.map(|name| (packs_folder.join(&name), name));
+        let has_pack = |folder: &Path| {
+            is_first_sound(folder.join(&self.first_path_in_pack))
                 || is_first_sound(folder.join(&self.first_path_in_zip))
-            {
-                return Err(Error::AlreadyUnpacked(name));
-            }
-            if !fsx::name_taken(&folder) {
-                return Ok(name);
-            }
+        };
+        folders.find(|(folder, _)| has_pack(folder)).map(|(_, name)| name)
+    }
+
+    /// A free name for the pack's own folder in `packs_folder`. Gives an error if the pack has been unpacked there
+    /// already.
+    pub fn free_folder_name(&self, zip: &Path, packs_folder: &Path) -> Result<String, Error> {
+        if let Some(name) = self.unpacked_folder_name(zip, packs_folder) {
+            return Err(Error::AlreadyUnpacked(name));
         }
-        unreachable!("there is always another number")
+        let free_name = self.folder_names(zip).find(|name| !fsx::name_taken(&packs_folder.join(name)));
+        Ok(free_name.expect("there is always another number"))
     }
 }
 

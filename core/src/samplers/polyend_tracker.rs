@@ -27,6 +27,8 @@ const WHOLE_LENGTH: u64 = u16::MAX as u64;
 const PLAY_BEAT_SLICES: u8 = 5;
 /// How long the slice of an empty slot is.
 const EMPTY_SLOT_FRAMES: usize = 441;
+/// How much sound the Mini and the Tracker+ have memory for. (The first Tracker has 11 MB.)
+const MAX_SOUND_BYTES: usize = 60_000_000;
 
 impl SamplerModel for PolyendTracker {
     fn saved_name(&self) -> &'static str {
@@ -54,60 +56,76 @@ impl SamplerModel for PolyendTracker {
         if self.is_card(chosen_folder) { chosen_folder.join("Samples") } else { chosen_folder.to_path_buf() }
     }
 
-    fn kit_file(
-        &self,
-        name: &str,
-        folder: &Path,
-        sounds: &[WrittenSound],
-    ) -> Result<Option<KitFile>, AnyError> {
-        let slot_count = sounds.iter().map(|sound| sound.number).max().unwrap_or(0);
-        let mut slots: Vec<Channels> = vec![];
-        for slot in 1..=slot_count {
-            slots.push(match sounds.iter().find(|sound| sound.number == slot) {
-                Some(sound) => read_channels(&folder.join(&sound.file_name))?,
-                None => vec![vec![0; EMPTY_SLOT_FRAMES]],
-            });
-        }
-        Ok(Some(KitFile { file_name: format!("{name}.pti"), bytes: sliced_instrument(name, slots)? }))
+    fn kit_file(&self) -> Option<KitFile> {
+        Some(KitFile { ending: "pti", build: sliced_instrument })
     }
 }
 
-/// The samples of a sound, for each channel by itself.
-type Channels = Vec<Vec<i16>>;
-
-fn read_channels(wav: &Path) -> Result<Channels, audio::Error> {
-    let sound = audio::read_sound(wav, audio::MAX_SOUND_SECS)?;
-    // (The file has 16 bits already, so nothing is lost.)
-    let channel = |channel: usize| {
-        let samples = sound.samples.iter().skip(channel).step_by(sound.channels);
-        samples.map(|sample| (sample * 32768.0).clamp(-32768.0, 32767.0) as i16).collect()
-    };
-    Ok((0..sound.channels).map(channel).collect())
+/// Where the sound of each slot begins in the instrument, and how long all of it is, in frames.
+#[derive(Debug, PartialEq)]
+struct Layout {
+    starts: Vec<usize>,
+    frame_count: usize,
 }
 
-/// The bytes of an instrument with a slice for each of `slots`. It is stereo if any of them is.
-fn sliced_instrument(name: &str, slots: Vec<Channels>) -> Result<Vec<u8>, AnyError> {
-    let channel_count = slots.iter().map(Vec::len).max().unwrap_or(1);
-    let sound_frames: usize = slots.iter().map(|channels| channels[0].len()).sum();
+/// Puts sounds of these lengths after each other.
+fn lay_out(lengths: &[usize]) -> Layout {
     // A slice can only begin at whole parts of the length, which are up to `step` frames apart. So there is a little
     // silence before each sound, and the slice begins somewhere in it.
-    let step = sound_frames / WHOLE_LENGTH as usize + 3;
-    let mut channels: Channels = vec![vec![]; channel_count];
-    let mut starts = vec![];
-    for slot in &slots {
-        for (i, channel) in channels.iter_mut().enumerate() {
-            channel.resize(channel.len() + step, 0);
-            // (Mono has the same on both sides.)
-            channel.extend(slot.get(i).unwrap_or(&slot[0]));
-        }
-        starts.push(channels[0].len() - slot[0].len());
+    let step = lengths.iter().sum::<usize>() / WHOLE_LENGTH as usize + 3;
+    let mut frame_count = 0;
+    let starts = lengths
+        .iter()
+        .map(|length| {
+            let start = frame_count + step;
+            frame_count = start + length;
+            start
+        })
+        .collect();
+    Layout { starts, frame_count }
+}
+
+impl Layout {
+    /// Where the slices begin, as the Tracker saves it.
+    fn slices(&self) -> Vec<u16> {
+        let slice = |start: &usize| (*start as u64 * WHOLE_LENGTH / self.frame_count as u64) as u16;
+        self.starts.iter().map(slice).collect()
     }
-    let frame_count = channels[0].len();
-    let length = u32::try_from(frame_count).map_err(|_| t!("sound.too_long"))?;
-    let slices: Vec<u16> =
-        starts.iter().map(|start| (*start as u64 * WHOLE_LENGTH / frame_count as u64) as u16).collect();
-    let mut bytes = header(name, length, &slices).to_vec();
-    bytes.extend(channels.iter().flatten().flat_map(|sample| sample.to_le_bytes()));
+}
+
+/// The bytes of an instrument with a slice for each slot, up to the last one with a sound. It is stereo if any of the
+/// sounds is.
+fn sliced_instrument(name: &str, folder: &Path, sounds: &[WrittenSound]) -> Result<Vec<u8>, AnyError> {
+    let slot_count = sounds.iter().map(|sound| sound.number).max().unwrap_or(0);
+    let slots: Vec<Option<&WrittenSound>> =
+        (1..=slot_count).map(|slot| sounds.iter().find(|sound| sound.number == slot)).collect();
+    let lengths: Vec<usize> =
+        slots.iter().map(|sound| sound.map_or(EMPTY_SLOT_FRAMES, |sound| sound.frame_count)).collect();
+    let layout = lay_out(&lengths);
+    let channel_count = sounds.iter().map(|sound| sound.channel_count).max().unwrap_or(1);
+    let sound_bytes = layout.frame_count * channel_count * 2;
+    if sound_bytes > MAX_SOUND_BYTES {
+        return Err(t!("polyend_tracker.too_long", most = MAX_SOUND_BYTES / 1_000_000).into());
+    }
+    let mut bytes = header(name, layout.frame_count as u32, &layout.slices()).to_vec();
+    bytes.resize(HEADER_BYTES + sound_bytes, 0);
+    // (One sound at a time, because long ones take much memory.)
+    for (sound, start) in
+        slots.iter().zip(&layout.starts).filter_map(|(sound, start)| Some(((*sound)?, start)))
+    {
+        let read = audio::read_sound(&folder.join(&sound.file_name), audio::MAX_SOUND_SECS)?;
+        for channel in 0..channel_count {
+            // (Mono has the same on both sides.)
+            let samples = read.samples.iter().skip(channel.min(read.channels - 1)).step_by(read.channels);
+            let first_byte = HEADER_BYTES + 2 * (channel * layout.frame_count + start);
+            let places = bytes[first_byte..].chunks_exact_mut(2).take(sound.frame_count);
+            for (place, sample) in places.zip(samples) {
+                // (The file has 16 bits already, so nothing is lost.)
+                let value = (sample * 32768.0).clamp(-32768.0, 32767.0) as i16;
+                place.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
     Ok(bytes)
 }
 
@@ -185,33 +203,48 @@ mod tests {
         samples[channel * frame_count..][frame_of(number_at(280 + 2 * slice))..end].to_vec()
     }
 
+    fn sound_with(channels: usize, samples: Vec<f32>) -> audio::AudioData {
+        audio::AudioData { rate: 44100, channels, samples, bits: Some(16), is_cut: false }
+    }
+
+    fn write(folder: &Path, number: i64, sound: &audio::AudioData) -> WrittenSound {
+        let file_name = format!("{number:02} Sound.wav");
+        std::fs::write(folder.join(&file_name), audio::to_wav_16(sound)).unwrap();
+        WrittenSound { number, file_name, frame_count: sound.frame_count(), channel_count: sound.channels }
+    }
+
     #[test]
     fn each_slice_plays_its_whole_sound_and_nothing_else() {
-        // Lengths that are no whole parts of the kit's, short and long, and a slot in stereo.
+        let temp_dir = TempDir::new("polyend-slices");
+        // Lengths that are no whole parts of the kit's, short and long, and the second slot in stereo.
         for lengths in [vec![1, 2, 3], vec![5000, 77, 12345], vec![700_001, 3, 1_234_567, 88_200]] {
-            let slots: Vec<Channels> = lengths
+            let value_of = |slot: usize| (slot as f32 + 1.0) / 32.0;
+            let sounds: Vec<WrittenSound> = lengths
                 .iter()
                 .enumerate()
-                .map(|(i, length)| {
-                    let value = 100 * (i as i16 + 1);
-                    if i == 1 {
-                        vec![vec![value; *length], vec![-value; *length]]
-                    } else {
-                        vec![vec![value; *length]]
-                    }
+                .map(|(slot, length)| {
+                    let value = value_of(slot);
+                    let sound = match slot {
+                        1 => sound_with(2, [value, -value].repeat(*length)),
+                        _ => sound_with(1, vec![value; *length]),
+                    };
+                    write(temp_dir.path(), slot as i64 + 1, &sound)
                 })
                 .collect();
             let longest_silence = lengths.iter().sum::<usize>() / 65535 + 6;
-            let instrument = sliced_instrument("Kit", slots).unwrap();
-            for (i, length) in lengths.iter().enumerate() {
+            let instrument = sliced_instrument("Kit", temp_dir.path(), &sounds).unwrap();
+            for (slot, length) in lengths.iter().enumerate() {
                 for channel in 0..2 {
-                    let side = if i == 1 && channel == 1 { -1 } else { 1 };
-                    let value = side * 100 * (i as i16 + 1);
-                    let samples = played(&instrument, i, channel);
+                    let side = if slot == 1 && channel == 1 { -1.0 } else { 1.0 };
+                    let value = (side * value_of(slot) * 32768.0) as i16;
+                    let samples = played(&instrument, slot, channel);
                     let silence = samples.iter().take_while(|sample| **sample == 0).count();
                     let heard: Vec<i16> = samples.into_iter().filter(|sample| *sample != 0).collect();
-                    assert!(silence <= longest_silence, "{silence} frames before slice {i} of {lengths:?}");
-                    assert_eq!(heard, vec![value; *length], "slice {i} of {lengths:?}");
+                    assert!(
+                        silence <= longest_silence,
+                        "{silence} frames before slice {slot} of {lengths:?}"
+                    );
+                    assert!(heard == vec![value; *length], "slice {slot} of {lengths:?}");
                 }
             }
         }
@@ -220,25 +253,24 @@ mod tests {
     #[test]
     fn a_kit_is_one_instrument() {
         let temp_dir = TempDir::new("polyend");
-        let sound = audio::AudioData {
-            rate: 44100,
-            channels: 1,
-            samples: vec![0.5, -1.0, 0.25],
-            bits: Some(16),
-            is_cut: false,
-        };
-        std::fs::write(temp_dir.path().join("04 Hat.wav"), audio::to_wav_16(&sound)).unwrap();
-        let written = [WrittenSound { number: 4, file_name: "04 Hat.wav".into(), frame_count: 3 }];
+        let sounds = [write(temp_dir.path(), 4, &sound_with(1, vec![0.5, -1.0, 0.25]))];
         let name = "A kit with a name that is too long for it";
-        let kit_file = PolyendTracker.kit_file(name, temp_dir.path(), &written).unwrap().unwrap();
-        assert_eq!(kit_file.file_name, format!("{name}.pti"));
-        let bytes = kit_file.bytes;
+        let bytes = sliced_instrument(name, temp_dir.path(), &sounds).unwrap();
         assert_eq!(&bytes[..4], b"TI\x01\x00");
         assert_eq!(&bytes[21..53], b"A kit with a name that is too l\0");
-        // The slots before it are empty, so the fourth slice is the hat.
+        // The slots before it are empty, so the fourth slice is the sound.
         assert_eq!((bytes[76], bytes[376]), (5, 4));
         assert_eq!(bytes[bytes.len() - 6..], [0, 64, 0, 128, 0, 32]);
         assert!(played(&bytes, 0, 0).iter().all(|sample| *sample == 0));
+        // More than fits. (The sounds aren't even read.)
+        let long = WrittenSound {
+            number: 1,
+            file_name: "gone.wav".into(),
+            frame_count: 32_000_000,
+            channel_count: 1,
+        };
+        let error = sliced_instrument(name, temp_dir.path(), &[long]).unwrap_err().to_string();
+        assert!(error.contains("60 MB"), "{error}");
     }
 
     #[test]

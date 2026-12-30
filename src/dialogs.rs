@@ -12,7 +12,8 @@ use gtk::{gio, glib};
 use crate::ui;
 use digistiph_core::audio::ChannelMode;
 use digistiph_core::library::{self, Category, MachinePlace, NamedId, Sound, WaitingZip};
-use digistiph_core::samplers::{ProjectTemplate, Sampler};
+use digistiph_core::ready_kits::FoundKit;
+use digistiph_core::samplers::{KitFile, ProjectTemplate, Sampler};
 use digistiph_core::zips::Room;
 use digistiph_core::{classify, format, names};
 
@@ -574,6 +575,8 @@ pub struct ExportQuestion<'a> {
     pub name: &'a str,
     pub sound_count: usize,
     pub sampler: Sampler,
+    /// The file that the export gets beside the sounds, if any.
+    pub kit_file: Option<KitFile>,
     /// The folder that the dialog suggests.
     pub start_folder: PathBuf,
     pub channels: ChannelMode,
@@ -649,6 +652,7 @@ pub async fn ask_export(
         name,
         sound_count: count,
         sampler,
+        kit_file,
         start_folder: folder,
         channels,
         template,
@@ -688,6 +692,12 @@ pub async fn ask_export(
         rate = names::rate(wanted_format.rate),
         sampler = sampler.name()
     );
+    let body = match kit_file {
+        Some(kit_file) => {
+            format!("{body}\n\n{}", t!("export.kit_file", ending = format!(".{}", kit_file.ending)))
+        }
+        None => body,
+    };
     let body = with_room_warning(body, count, sampler);
     let dialog = adw::AlertDialog::builder()
         .heading(t!("export.title", name = name))
@@ -808,27 +818,46 @@ fn scrolling_dialog(
     dialog
 }
 
-/// Asks which of a pack's ready-made kits to make. Gives the indexes of the chosen ones; none if the user cancelled.
-/// `kits`: the name of each, how many sounds it has, and how many of those are in the library.
+/// Shows a dialog and waits for the user's answer: what `read_answer` gives when `main_button` is pressed, or None if the
+/// dialog is closed in another way.
+async fn answer_of<T: 'static>(
+    dialog: &adw::Dialog,
+    parent: &impl IsA<gtk::Widget>,
+    main_button: &gtk::Button,
+    read_answer: impl Fn() -> T + 'static,
+) -> Option<T> {
+    let (sender, receiver) = async_channel::bounded(1);
+    let (close_sender, weak_dialog) = (sender.clone(), dialog.downgrade());
+    main_button.connect_clicked(move |_| {
+        let _ = sender.try_send(Some(read_answer()));
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
+        }
+    });
+    // (If the user has already answered, this second answer is dropped.)
+    dialog.connect_closed(move |_| drop(close_sender.try_send(None)));
+    dialog.present(Some(parent));
+    receiver.recv().await.ok().flatten()
+}
+
+/// Asks which of a pack's ready-made kits to make. Gives the chosen ones; none if the user cancelled.
 pub async fn ask_ready_kits(
     parent: &impl IsA<gtk::Widget>,
     pack_name: &str,
-    kits: &[(String, usize, usize)],
-) -> Vec<usize> {
+    kits: &[FoundKit],
+) -> Vec<FoundKit> {
     let list = tick_list();
-    let checks: Rc<Vec<gtk::CheckButton>> = Rc::new(
-        kits.iter()
-            .map(|(name, sound_count, found_count)| {
-                let sounds = tn!("count.sounds", *sound_count);
-                let subtitle = if found_count == sound_count {
-                    sounds
-                } else {
-                    t!("ready_kits.found", sounds = sounds, found = found_count)
-                };
-                add_tick_row(&list, name, &subtitle, false)
-            })
-            .collect(),
-    );
+    let add_row = |kit: &FoundKit| {
+        let (sound_count, found_count) = (kit.sound_ids.len(), kit.found_count());
+        let sounds = tn!("count.sounds", sound_count);
+        let subtitle = if found_count == sound_count {
+            sounds
+        } else {
+            t!("ready_kits.found", sounds = sounds, found = found_count)
+        };
+        (add_tick_row(&list, &kit.kit.name, &subtitle, false), kit.clone())
+    };
+    let checks: Rc<Vec<(gtk::CheckButton, FoundKit)>> = Rc::new(kits.iter().map(add_row).collect());
     let make_button = gtk::Button::builder().css_classes(["suggested-action"]).build();
     let body_label = wrapped_label(&[]);
     body_label.set_text(&t!("ready_kits.body"));
@@ -836,33 +865,26 @@ pub async fn ask_ready_kits(
     let content: [&gtk::Widget; 2] = [body_label.upcast_ref(), list.upcast_ref()];
     let dialog = scrolling_dialog(&title, &content, &t!("common.cancel"), &make_button);
     let update_button = {
-        let (checks, make_button) = (Rc::downgrade(&checks), make_button.clone());
+        // (Weak references, because the button holds the ticks: otherwise none of them would be freed.)
+        let (weak_checks, weak_button) = (Rc::downgrade(&checks), make_button.downgrade());
         move || {
-            let Some(checks) = checks.upgrade() else { return };
-            let chosen_count = checks.iter().filter(|check| check.is_active()).count();
+            let (Some(checks), Some(make_button)) = (weak_checks.upgrade(), weak_button.upgrade()) else {
+                return;
+            };
+            let chosen_count = checks.iter().filter(|(check, _)| check.is_active()).count();
             make_button.set_sensitive(chosen_count > 0);
             // (With nothing ticked, the button says what it will do for one.)
             make_button.set_label(&tn!("ready_kits.make", chosen_count.max(1)));
         }
     };
     update_button();
-    for check in checks.iter() {
+    for (check, _) in checks.iter() {
         let update_button = update_button.clone();
         check.connect_toggled(move |_| update_button());
     }
-    let (sender, receiver) = async_channel::bounded(1);
-    let (make_sender, weak_dialog) = (sender.clone(), dialog.downgrade());
-    make_button.connect_clicked(move |_| {
-        let chosen = (0..checks.len()).filter(|index| checks[*index].is_active()).collect();
-        let _ = make_sender.try_send(chosen);
-        if let Some(dialog) = weak_dialog.upgrade() {
-            dialog.close();
-        }
-    });
-    // (If the user has already answered, this second answer is dropped.)
-    dialog.connect_closed(move |_| drop(sender.try_send(vec![])));
-    dialog.present(Some(parent));
-    receiver.recv().await.unwrap_or_default()
+    let chosen_kits =
+        move || checks.iter().filter(|(check, _)| check.is_active()).map(|(_, kit)| kit.clone()).collect();
+    answer_of(&dialog, parent, &make_button, chosen_kits).await.unwrap_or_default()
 }
 
 /// Asks which packs in zip files to unpack. Gives the paths of the chosen zip files, or `None` if the user chose Later.
@@ -954,20 +976,11 @@ pub async fn ask_unpack(
         }
     });
 
-    let (sender, receiver) = async_channel::bounded(1);
-    let (unpack_sender, weak_dialog) = (sender.clone(), dialog.downgrade());
-    unpack_button.connect_clicked(move |_| {
-        let chosen_paths =
-            checks.iter().filter(|(check, _)| check.is_active()).map(|(_, zip)| zip.path.clone()).collect();
-        let _ = unpack_sender.try_send(Some(chosen_paths));
-        if let Some(dialog) = weak_dialog.upgrade() {
-            dialog.close();
-        }
-    });
-    // (Escape means Later too. If the user has already answered, this second answer is dropped.)
-    dialog.connect_closed(move |_| drop(sender.try_send(None)));
-    dialog.present(Some(parent));
-    let answer = receiver.recv().await.ok().flatten();
+    let chosen_paths = move || {
+        checks.iter().filter(|(check, _)| check.is_active()).map(|(_, zip)| zip.path.clone()).collect()
+    };
+    // (Escape means Later too.)
+    let answer = answer_of(&dialog, parent, &unpack_button, chosen_paths).await;
     drop(update_texts);
     answer
 }

@@ -28,6 +28,7 @@ pub struct WrittenSound {
     /// The name of its file.
     pub file_name: String,
     pub frame_count: usize,
+    pub channel_count: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -45,6 +46,7 @@ pub struct ConvertedSound {
     /// The bytes of its WAV file.
     pub bytes: Vec<u8>,
     pub frame_count: usize,
+    pub channel_count: usize,
 }
 
 /// The name with "-" for characters that some file systems refuse, and cut to fit. It can become empty.
@@ -76,7 +78,7 @@ pub fn convert_sound(
     }
     let sound = audio::at_rate(audio::with_channels(sound, channel_mode), format.rate)?;
     let bytes = if format.bits == 24 { audio::to_wav_24(&sound) } else { audio::to_wav_16(&sound) };
-    Ok(ConvertedSound { bytes, frame_count: sound.frame_count() })
+    Ok(ConvertedSound { bytes, frame_count: sound.frame_count(), channel_count: sound.channels })
 }
 
 /// The name that a sound gets in the export, without its ending: "01 Kick". `sounds` are all that are exported; the
@@ -131,7 +133,7 @@ impl Destination {
 
 /// Writes `sounds`, each with its number, into the folder of `destination`. `progress` is called with how many are
 /// done, and how many there are. If no sound could be written, the folder is removed again. So is a project that was
-/// stopped, or whose file couldn't be written.
+/// stopped, or whose file couldn't be written. A stopped kit keeps the sounds that were done, but gets no kit file.
 pub fn export_sounds(
     sounds: &[(i64, PathBuf)],
     destination: Destination,
@@ -148,7 +150,8 @@ pub fn export_sounds(
         let file_name = format!("{}.wav", sampler.safe_name(&numbered_name(sounds, *number, path)));
         let sound = convert_sound(path, channel_mode, sampler.wav_format())?;
         fsx::write_new(&folder.join(&file_name), &sound.bytes)?;
-        Ok(WrittenSound { number: *number, file_name, frame_count: sound.frame_count })
+        let ConvertedSound { frame_count, channel_count, .. } = sound;
+        Ok(WrittenSound { number: *number, file_name, frame_count, channel_count })
     };
     let mut results = std::thread::scope(|scope| {
         for _ in 0..thread_count {
@@ -179,14 +182,14 @@ pub fn export_sounds(
             Err(e) => failed.push((fsx::name_of(&sounds[index].1), e.to_string())),
         }
     }
-    if kind == CollectionKind::Kit && !written.is_empty() {
+    let is_whole_kit = kind == CollectionKind::Kit && !was_stopped && !written.is_empty();
+    if let Some(kit_file) = sampler.kit_file().filter(|_| is_whole_kit) {
         let name = fsx::name_of(&folder);
-        let result = sampler.kit_file(&name, &folder, &written).and_then(|kit_file| match kit_file {
-            Some(kit_file) => Ok(fsx::write_new(&folder.join(kit_file.file_name), &kit_file.bytes)?),
-            None => Ok(()),
-        });
+        let file_name = format!("{name}.{}", kit_file.ending);
+        let result = (kit_file.build)(&name, &folder, &written)
+            .and_then(|bytes| Ok(fsx::write_new(&folder.join(&file_name), &bytes)?));
         if let Err(e) = result {
-            failed.push((name, e.to_string()));
+            failed.push((file_name, e.to_string()));
         }
     }
     let mut shown_folder = folder.clone();
@@ -319,6 +322,24 @@ mod tests {
             for sound in kit.values() {
                 assert!(exported.folder.join(format!("{}.wav", sound.name())).is_file(), "{sound:?}");
             }
+            // A stopped export has no such file: it would load as a kit that lacks sounds. (Here it stops after the
+            // first sound: with only as many sounds as threads, all may be done.)
+            let many_sounds: Vec<_> = (1..=16).map(|number| (number, sounds[0].1.clone())).collect();
+            let should_stop = AtomicBool::new(false);
+            let library = temp_dir.path().join("library.db");
+            let destination =
+                Destination::create(temp_dir.path(), "Stopped", CollectionKind::Kit, sampler, &library);
+            let mut stop_after_first =
+                |finished_count: usize, _| should_stop.store(finished_count > 0, Ordering::Relaxed);
+            let stopped = export_sounds(
+                &many_sounds,
+                destination.unwrap(),
+                ChannelMode::AsTheyAre,
+                &should_stop,
+                &mut stop_after_first,
+            );
+            assert!(stopped.was_stopped && stopped.sound_count > 0);
+            assert_eq!(std::fs::read_dir(&stopped.folder).unwrap().count(), stopped.sound_count);
             // The second folder has another name, and so has its file. A pack is only sounds.
             assert!(export(CollectionKind::Kit).folder.join(format!("Kit 2.{ending}")).is_file());
             assert_eq!(std::fs::read_dir(export(CollectionKind::Pack).folder).unwrap().count(), 2);

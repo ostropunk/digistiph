@@ -418,7 +418,8 @@ fn packs_with_kits_in_their_zip_files() {
         )
         .unwrap();
     }
-    let dust_pack = HashMap::from([(path_of("Dust"), zip_path.clone())]);
+    let dust_zip = PackZip { path: zip_path.clone(), pack_name: "Dust".into() };
+    let dust_pack = HashMap::from([(path_of("Dust"), dust_zip)]);
     assert_eq!(packs(), dust_pack);
     // A library from an earlier version doesn't know about the kits: the next scan looks for them, once.
     library.scan();

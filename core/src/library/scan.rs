@@ -519,16 +519,21 @@ fn count_ready_kits(
     zip_files: &HashMap<String, FileState>,
     report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
-    let mut uncounted_zips: Vec<String> = conn
-        .prepare("SELECT path FROM zips WHERE ready_kits IS NULL AND sounds > 0 AND missing_since IS NULL")?
-        .query_map([], |row| row.get(0))?
+    let mut uncounted_zips: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT path, folder FROM zips WHERE ready_kits IS NULL AND sounds > 0 AND missing_since IS NULL",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    uncounted_zips.retain(|path| zip_files.contains_key(path));
+    uncounted_zips.retain(|(path, _)| zip_files.contains_key(path));
     // (A file that can't be read now is looked at again by the next scan.)
-    let count_kits = |_, path: &String| ready_kits::kits_in_zip(Path::new(path)).ok().map(|kits| kits.len());
-    let kit_counts = threads::process_in_parallel(&uncounted_zips, 8, || false, count_kits);
+    let count_kits = |_, (path, pack_name): &(String, String)| {
+        ready_kits::kits_in_zip(Path::new(path), pack_name).ok().map(|kits| kits.len())
+    };
+    // (On four threads at most, for a large kit takes much memory to read.)
+    let kit_counts = threads::process_in_parallel(&uncounted_zips, 4, || false, count_kits);
     let transaction = begin_transaction(conn)?;
-    for (path, kit_count) in uncounted_zips.iter().zip(kit_counts) {
+    for ((path, _), kit_count) in uncounted_zips.iter().zip(kit_counts) {
         // (If reading the kits panicked, it would do so each time.)
         let Some(kit_count) = kit_count.unwrap_or(Some(0)) else { continue };
         transaction
@@ -538,16 +543,21 @@ fn count_ready_kits(
     transaction.commit()
 }
 
+/// A pack's zip file, and the name of the pack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackZip {
+    pub path: PathBuf,
+    pub pack_name: String,
+}
+
 /// The unpacked packs that have ready-made kits in their zip file: by each pack's folder, its zip file. Only those whose
 /// zip file is there now.
-pub fn packs_with_ready_kits(conn: &Connection) -> rusqlite::Result<HashMap<PathBuf, PathBuf>> {
+pub fn packs_with_ready_kits(conn: &Connection) -> rusqlite::Result<HashMap<PathBuf, PackZip>> {
     let rows = read_zip_rows(conn, "ready_kits > 0 AND missing_since IS NULL")?;
     let packs = rows.into_iter().filter(|(zip, ..)| zip.is_file()).filter_map(|(zip, contents, _)| {
         let parent_folder = zip.parent()?;
-        match contents.free_folder_name(&zip, parent_folder) {
-            Err(zips::Error::AlreadyUnpacked(name)) => Some((parent_folder.join(name), zip)),
-            _ => None,
-        }
+        let folder = parent_folder.join(contents.unpacked_folder_name(&zip, parent_folder)?);
+        Some((folder, PackZip { path: zip, pack_name: contents.pack_name }))
     });
     Ok(packs.collect())
 }

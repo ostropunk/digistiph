@@ -144,6 +144,17 @@ pub struct Guess {
     pub kind: String,
 }
 
+/// The name without a number of one or two digits before it: "01. Clean Kit" gives "Clean Kit". "909 Kit" and "808" are
+/// names and stay.
+pub fn without_leading_number(name: &str) -> &str {
+    let rest = name.trim_start_matches(|character: char| character.is_ascii_digit());
+    let unnumbered_name = rest.trim_start_matches(['.', '-', '_', ' ']);
+    let digit_count = name.len() - rest.len();
+    let has_mark = rest[..rest.len() - unnumbered_name.len()].contains(['.', '-', '_']);
+    let is_numbered = (1..=2).contains(&digit_count) && has_mark && !unnumbered_name.is_empty();
+    if is_numbered { unnumbered_name } else { name }
+}
+
 /// Splits a name into words. It is split at everything that isn't a letter or digit, between a small letter and a
 /// capital ("SynthBass"), and between letters and digits ("Kick2"). The words keep their capitals.
 pub fn split_words(name: &str) -> Vec<&str> {
@@ -375,6 +386,16 @@ pub fn find_spellings(name: &str, is_file: bool, spellings: &[Spelling]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_number_is_no_part_of_a_name() {
+        let names =
+            ["01. Clean Kit", "03_Dirt", "1 - Lo", "909 Kit", "808", "808-Kit", "12", "1. ", "Lo Kit"];
+        assert_eq!(
+            names.map(without_leading_number),
+            ["Clean Kit", "Dirt", "Lo", "909 Kit", "808", "808-Kit", "12", "1. ", "Lo Kit"]
+        );
+    }
 
     #[test]
     fn a_name_is_parted_into_words() {

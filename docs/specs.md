@@ -134,7 +134,8 @@ code or data is here.
 stereo, the whole left side comes before the whole right side. The header ends with a CRC-32 of the rest of it. A kit
 is one instrument in the play mode Beat Slice, with a slice for each slot up to the last one in use. Slices begin at
 65 535ths of the whole length, so there is a little silence before each sound for the rounding. An empty slot is
-10 ms of silence. The format was learnt from the source code of
+10 ms of silence. An instrument with more than 60 MB of sound isn't made: the Mini and the Tracker+ have memory for that
+much, and the first Tracker for 11 MB. The format was learnt from the source code of
 [Tracker Community Edition](https://github.com/polyend/tracker-ce) and from
 [pti-file-format](https://github.com/jaap3/pti-file-format) (Unlicense), and compared with instruments from a Tracker
 Mini. No code or data from them is here. Polyend's own firmware and the Community Edition use the same version of the
@@ -186,12 +187,22 @@ What `ready_kits` reads from the kits in packs, as found by looking at such file
 | Ableton drum rack (`.adg`) | XML packed with gzip, a `DrumBranchPreset` for each pad | 128 minus `ReceivingNote` | `FileRef` in the first `SampleRef` |
 | MPC program (`.xpm`) | XML, an `Instrument` for each pad | its `number`, 16 to a bank | the first `SampleName`, without folder or ending |
 
-A preset counts as a kit if its name has the word "kit", or if its sounds are of at least three instruments. The other
-SFZ files are instruments. If a kit is there in several formats, it is given once. Its sounds are looked for by name
-among the pack's own. The one whose folders are most like those in the kit is taken.
+A file counts as a kit if it has more than one sound, and either its name has the word "kit" or its sounds are of at
+least three instruments. The other SFZ files are instruments.
 
-A scan counts the kits in each new zip file (`ready_kits` in the table `zips`), so that the window knows which packs have
-any. The kits themselves are read when the user asks for them.
+If a kit is there in several formats, it is given once. Two files of the same format are different kits, unless they have
+the same files in the same slots. A file of another format is a copy of an earlier kit if the names of its sounds are
+the same. If they are the same as in several kits, the name of the kit has to be the same too.
+
+The sounds are looked for by name among the pack's own. If several have the name, the one whose nearest folders are most
+like those in the kit is taken, and of equally good ones the one in the fewest folders. An MPC program doesn't say where
+its sounds are; the MPC looks in the program's own folder, and so does Digistiph first.
+
+A scan counts the kits in each new zip file (`ready_kits` in the table `zips`, since version 4 of the tables), so that the
+window knows which packs have any. The kits themselves are read when the user asks for them.
+
+A small zip file can unpack to something huge. So there are limits for how much is read of each file and each pack, and
+for how many pads and XML elements a file has. Only one large file is read at a time.
 
 Not read: MPC1000 programs (`.pgm`), whose sounds have shortened names that the pack's WAV files don't have, and the
 closed formats of Kontakt, Battery, Maschine, Logic, Reason and FL Studio.

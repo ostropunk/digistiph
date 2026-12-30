@@ -221,7 +221,8 @@ show twice. **Folders…** in the menu lists it, and can take it back in.
 
 ### Kits as one file to load
 
-For some samplers, a kit also gets a file that loads all of it at once. It is in the kit's folder, beside the sounds:
+For some samplers, a kit also gets a file that loads all of it at once. It is in the kit's folder, beside the sounds. If
+you stop the export, there is no such file.
 
 | For | File | Slot 1 is |
 | --- | --- | --- |
@@ -238,7 +239,9 @@ sounds is a silent slice, so the numbers stay the same as in Digistiph. The same
 Mini and the Tracker+, with Polyend's own firmware or the Community Edition.
 
 If any sound in the kit is stereo, the whole instrument is. The first Tracker plays stereo only with the Community
-Edition 1.1 or later. For its own firmware, choose Mono when you export.
+Edition 1.1 or later. For its own firmware, choose Mono when you export. A kit can have about 60 MB of sound (6 minutes
+in stereo) on the Mini and the Tracker+, and 11 MB (2 minutes in mono) on the first Tracker. If it has more than 60 MB,
+Digistiph exports only the sounds.
 
 ### Kits for the MPC Sample
 

@@ -234,7 +234,7 @@ pub mod tests {
     }
 
     fn sound_for_pad(number: i64, file: &str, frames: usize) -> WrittenSound {
-        WrittenSound { number, file_name: file.into(), frame_count: frames }
+        WrittenSound { number, file_name: file.into(), frame_count: frames, channel_count: 1 }
     }
 
     #[test]

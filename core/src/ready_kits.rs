@@ -1,11 +1,12 @@
 //! Ready-made kits in sample packs: many packs have kits for other samplers and programs beside their sounds. This reads
 //! which sound each of a kit's pads has, and finds those sounds in the library. How the formats are built: docs/specs.md, "Ready-made kits".
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flate2::read::GzDecoder;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -16,8 +17,19 @@ use crate::library::{self, CollectionKind, SLOT_COUNT, Sound};
 use crate::samplers::Sampler;
 use crate::{audio, classify, fsx, zips};
 
-/// A file with a kit isn't read if it is larger than this, also when unpacked.
-const MAX_KIT_FILE_BYTES: u64 = 64_000_000;
+// Zip files come from anywhere, and a small one can unpack to something huge. So there are limits, far above what kits
+// need.
+/// No more than this is read of all files with kits in a pack, unpacked.
+const MAX_BYTES_PER_PACK: u64 = 500_000_000;
+/// The most elements and texts in an XML file with a kit.
+const MAX_XML_NODES: u32 = 3_000_000;
+/// Reading a longer text than this takes so much memory that only one such is read at a time.
+const LARGE_TEXT_BYTES: usize = 8_000_000;
+static LARGE_TEXT_LOCK: Mutex<()> = Mutex::new(());
+/// The most pads that a file with a kit has. A file with more is something else.
+const MAX_PADS: usize = 128;
+/// The longest path to a sound that is read from an SFZ file.
+const MAX_PATH_BYTES: usize = 4096;
 /// The MIDI number that an Ableton pad's note is counted down from.
 const ABLETON_HIGHEST_NOTE: i64 = 128;
 
@@ -108,6 +120,9 @@ fn sfz_settings(line: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// The settings of an SFZ file that say which key plays which file. The others are left out.
+const USED_SFZ_SETTINGS: [&str; 6] = ["sample", "default_path", "key", "lokey", "hikey", "hivel"];
+
 /// The settings of a region: those of the inner headers replace those of the outer ones.
 fn merge_settings<'a>(settings: &[HashMap<&'a str, &'a str>]) -> HashMap<&'a str, &'a str> {
     settings.iter().flatten().map(|(name, value)| (*name, *value)).collect()
@@ -121,14 +136,15 @@ fn read_sfz(text: &str, folder: &[&str]) -> Option<Pads> {
     const REGION: usize = HEADERS.len() - 1;
     let mut settings: Vec<HashMap<&str, &str>> = vec![HashMap::new(); HEADERS.len()];
     let mut open_header = None;
-    let mut regions: Vec<HashMap<&str, &str>> = vec![];
+    // The sound of each key, and how hard the hits are that play it.
+    let mut pads = BTreeMap::<i64, (i64, PadSound)>::new();
     for line in text.lines().map(|line| line.split("//").next().unwrap_or_default()) {
         // (Settings may come before the first header on a line, and after each.)
         for (i, part) in line.split('<').enumerate() {
             let settings_text = match part.split_once('>').filter(|_| i > 0) {
                 Some((header, rest)) => {
                     if open_header == Some(REGION) {
-                        regions.push(merge_settings(&settings));
+                        add_sfz_pad(&mut pads, &merge_settings(&settings), folder)?;
                     }
                     open_header = HEADERS.iter().position(|name| *name == header.trim());
                     // A new header ends those that are inside it.
@@ -139,28 +155,39 @@ fn read_sfz(text: &str, folder: &[&str]) -> Option<Pads> {
                 None => part,
             };
             if let Some(header) = open_header {
-                settings[header].extend(sfz_settings(settings_text));
+                let used_settings = sfz_settings(settings_text).into_iter();
+                settings[header].extend(used_settings.filter(|(name, _)| USED_SFZ_SETTINGS.contains(name)));
             }
         }
     }
     if open_header == Some(REGION) {
-        regions.push(merge_settings(&settings));
-    }
-    let mut pads = BTreeMap::<i64, (i64, PadSound)>::new();
-    for region in regions {
-        let key_of = |name: &str| region.get(name).and_then(|value| parse_key(value));
-        let (low, high) = (key_of("lokey").or(key_of("key")), key_of("hikey").or(key_of("key")));
-        let key = low.filter(|_| low == high)?;
-        let Some(sample) = region.get("sample") else { continue };
-        let default_path = region.get("default_path").copied().unwrap_or_default();
-        let Some(sound) = PadSound::from_path(folder, &format!("{default_path}{sample}")) else { continue };
-        // (If a pad has several sounds, the one for the hardest hits counts.)
-        let hardest_hit = region.get("hivel").and_then(|value| value.parse().ok()).unwrap_or(127);
-        if pads.get(&key).is_none_or(|(present, _)| hardest_hit > *present) {
-            pads.insert(key, (hardest_hit, sound));
-        }
+        add_sfz_pad(&mut pads, &merge_settings(&settings), folder)?;
     }
     Some(pads.into_iter().map(|(key, (_, sound))| (key, sound)).collect())
+}
+
+/// Adds the sound of a region with these settings to `pads`. None if it shows that the file is no kit.
+fn add_sfz_pad(
+    pads: &mut BTreeMap<i64, (i64, PadSound)>,
+    region: &HashMap<&str, &str>,
+    folder: &[&str],
+) -> Option<()> {
+    let key_of = |name: &str| region.get(name).and_then(|value| parse_key(value));
+    let (low, high) = (key_of("lokey").or(key_of("key")), key_of("hikey").or(key_of("key")));
+    let key = low.filter(|_| low == high)?;
+    let Some(sample) = region.get("sample") else { return Some(()) };
+    let default_path = region.get("default_path").copied().unwrap_or_default();
+    if default_path.len() + sample.len() > MAX_PATH_BYTES {
+        return None;
+    }
+    // (If a pad has several sounds, the one for the hardest hits counts.)
+    let hardest_hit = region.get("hivel").and_then(|value| value.parse().ok()).unwrap_or(127);
+    if pads.get(&key).is_none_or(|(present, _)| hardest_hit > *present)
+        && let Some(sound) = PadSound::from_path(folder, &format!("{default_path}{sample}"))
+    {
+        pads.insert(key, (hardest_hit, sound));
+    }
+    (pads.len() <= MAX_PADS).then_some(())
 }
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
@@ -168,7 +195,8 @@ fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'inp
 }
 
 fn parse_xml(text: &str) -> Option<Document<'_>> {
-    Document::parse_with_options(text, ParsingOptions { allow_dtd: false, ..Default::default() }).ok()
+    let options = ParsingOptions { allow_dtd: false, nodes_limit: MAX_XML_NODES, ..Default::default() };
+    Document::parse_with_options(text, options).ok()
 }
 
 /// Reads an Ableton drum rack: XML packed with gzip, with a `DrumBranchPreset` for each pad. None if it is another preset.
@@ -195,42 +223,43 @@ fn read_ableton_rack(text: &str) -> Option<Pads> {
     };
     let branches: Vec<Node> =
         document.descendants().filter(|node| node.has_tag_name("DrumBranchPreset")).collect();
-    (!branches.is_empty()).then(|| branches.into_iter().filter_map(pad_of).collect())
+    (1..=MAX_PADS).contains(&branches.len()).then(|| branches.into_iter().filter_map(pad_of).collect())
 }
 
-/// Reads a program of the newer MPCs: XML, with an `Instrument` for each pad. None if it isn't a drum program.
-fn read_mpc_program(text: &str) -> Option<Pads> {
+/// Reads a program of the newer MPCs: XML, with an `Instrument` for each pad. None if it isn't a drum program. The program
+/// has only the names of its sounds, and the MPC looks for them in the program's own `folder`.
+fn read_mpc_program(text: &str, folder: &[&str]) -> Option<Pads> {
     let document = parse_xml(text)?;
     let program = document.descendants().find(|node| node.has_tag_name("Program"))?;
     let pad_of = |instrument: Node| -> Option<(i64, PadSound)> {
         let mut names = instrument.descendants().filter(|node| node.has_tag_name("SampleName"));
         let name = names.find_map(|node| node.text().map(str::trim).filter(|name| !name.is_empty()))?;
-        Some((instrument.attribute("number")?.parse().ok()?, PadSound(vec![name.to_owned()])))
+        let path = folder.iter().copied().chain([name]).map(str::to_owned).collect();
+        Some((instrument.attribute("number")?.parse().ok()?, PadSound(path)))
     };
-    let instruments = program.descendants().filter(|node| node.has_tag_name("Instrument"));
+    let instruments = program.descendants().filter(|node| node.has_tag_name("Instrument")).take(MAX_PADS);
     (program.attribute("type") == Some("Drum")).then(|| instruments.filter_map(pad_of).collect())
 }
 
 /// Whether these pads are a kit, and not the notes of an instrument or a row of similar sounds: the name says so, or
 /// the sounds are of at least three instruments.
-fn is_kit(name: &str, pads: &Pads) -> bool {
-    let genres = classify::Genres::new(&[]);
+fn is_kit(name: &str, pads: &Pads, genres: &classify::Genres) -> bool {
+    let has_kit_name = || classify::split_words(name).iter().any(|word| word.eq_ignore_ascii_case("kit"));
     let instrument_of = |sound: &PadSound| {
-        let clues = classify::clues_in_name(sound.name(), &genres);
+        let clues = classify::clues_in_name(sound.name(), genres);
         classify::guess(&clues, std::iter::empty(), None).instrument
     };
-    let instruments: HashSet<String> =
-        pads.values().map(instrument_of).filter(|instrument| !instrument.is_empty()).collect();
-    let has_kit_name = classify::split_words(name).iter().any(|word| word.eq_ignore_ascii_case("kit"));
-    pads.len() > 1 && (has_kit_name || instruments.len() >= 3)
+    let count_instruments = || {
+        let instruments = pads.values().map(instrument_of).filter(|instrument| !instrument.is_empty());
+        instruments.collect::<HashSet<String>>().len()
+    };
+    pads.len() > 1 && (has_kit_name() || count_instruments() >= 3)
 }
 
 /// The kit's own name: without a number before it ("04. Swamp Kit") and without the pack's name after it.
 fn kit_name(file_stem: &str, pack_name: &str) -> String {
     let name = file_stem.strip_suffix(pack_name).unwrap_or(file_stem);
-    let name = name.trim_end_matches([' ', '-', '_']);
-    let without_number = name.trim_start_matches(|character: char| character.is_ascii_digit());
-    let name = without_number.strip_prefix(". ").unwrap_or(name).trim();
+    let name = classify::without_leading_number(name.trim_end_matches([' ', '-', '_'])).trim();
     if name.is_empty() { file_stem.to_owned() } else { name.to_owned() }
 }
 
@@ -262,63 +291,134 @@ fn split_into_banks(name: &str, pads: Pads) -> Vec<ReadyKit> {
     banks.into_iter().map(|(bank, sounds)| ReadyKit { name: bank_name(bank), sounds }).collect()
 }
 
-/// Reads all kits in a pack that have at most 16 pads. The same kit is often there in several formats: it is given
-/// once. A file that can't be read is left out.
-pub fn kits_in_zip(zip: &Path) -> Result<Vec<ReadyKit>, zips::Error> {
-    let pack_name = zips::read_contents(zip)?.pack_name;
-    let mut archive = ZipArchive::new(BufReader::new(File::open(zip)?))?;
-    let mut kits = vec![];
-    // (SFZ first: it says most exactly which files it means.)
-    for ending in ["sfz", "adg", "xpm"] {
-        for index in 0..archive.len() {
-            let Some(path) = archive.name_for_index(index).map(str::to_owned) else { continue };
-            let mut folder: Vec<&str> = path.split('/').collect();
-            let is_hidden = folder.iter().any(|name| audio::is_skipped_folder(name));
-            if is_hidden || !fsx::has_ending(Path::new(&path), &[ending]) {
-                continue;
-            }
-            let file_stem = fsx::stem_of(Path::new(folder.pop().unwrap_or_default()));
-            let mut bytes = vec![];
-            let Ok(entry) = archive.by_index(index) else { continue };
-            let is_read = match ending {
-                "adg" => GzDecoder::new(entry).take(MAX_KIT_FILE_BYTES).read_to_end(&mut bytes),
-                _ => entry.take(MAX_KIT_FILE_BYTES).read_to_end(&mut bytes),
-            };
-            if is_read.is_err() || bytes.len() as u64 == MAX_KIT_FILE_BYTES {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            let name = kit_name(&file_stem, &pack_name);
-            let pads = match ending {
-                "sfz" => read_sfz(&text, &folder),
-                "adg" => read_ableton_rack(&text),
-                _ => read_mpc_program(&text),
-            };
-            let Some(pads) = pads.filter(|pads| is_kit(&name, pads)) else { continue };
-            if ending == "xpm" {
-                kits.extend(split_into_banks(&name, pads));
-            } else {
-                kits.extend(to_kit(name, pads));
-            }
+/// The formats of kits that Digistiph reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum KitFormat {
+    // (The first is the one that says most exactly which files it means. If a kit is there in several formats, that one
+    // is taken.)
+    Sfz,
+    AbletonRack,
+    MpcProgram,
+}
+
+impl KitFormat {
+    /// The format of a file, by its name. None: it is no kit.
+    fn of_file(path: &Path) -> Option<KitFormat> {
+        let formats =
+            [("sfz", KitFormat::Sfz), ("adg", KitFormat::AbletonRack), ("xpm", KitFormat::MpcProgram)];
+        formats.into_iter().find(|(ending, _)| fsx::has_ending(path, &[ending])).map(|(_, format)| format)
+    }
+
+    /// A larger file isn't read. (An Ableton rack with many sounds on each pad can be over 50 MB.)
+    fn max_bytes(self) -> u64 {
+        match self {
+            KitFormat::Sfz => 1_000_000,
+            KitFormat::AbletonRack | KitFormat::MpcProgram => 64_000_000,
         }
     }
-    let names_in = |kit: &ReadyKit| -> Vec<String> {
-        let mut names: Vec<String> = kit.sounds.values().map(|sound| sound.name().to_lowercase()).collect();
-        names.sort();
-        names
+
+    /// Reads the text of a kit's file, at most `max_bytes` of it. None if it can't be read, or is longer.
+    fn read_text(self, file: impl Read, max_bytes: u64) -> Option<String> {
+        let mut bytes = vec![];
+        let result = match self {
+            KitFormat::AbletonRack => GzDecoder::new(file).take(max_bytes + 1).read_to_end(&mut bytes),
+            _ => file.take(max_bytes + 1).read_to_end(&mut bytes),
+        };
+        (result.is_ok() && bytes.len() as u64 <= max_bytes)
+            .then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// `folder`: the names of the folders that the kit's file is in.
+    fn read_pads(self, text: &str, folder: &[&str]) -> Option<Pads> {
+        let _lock = (text.len() > LARGE_TEXT_BYTES)
+            .then(|| LARGE_TEXT_LOCK.lock().unwrap_or_else(PoisonError::into_inner));
+        match self {
+            KitFormat::Sfz => read_sfz(text, folder),
+            KitFormat::AbletonRack => read_ableton_rack(text),
+            KitFormat::MpcProgram => read_mpc_program(text, folder),
+        }
+    }
+
+    fn to_kits(self, name: String, pads: Pads) -> Vec<ReadyKit> {
+        match self {
+            KitFormat::MpcProgram => split_into_banks(&name, pads),
+            _ => to_kit(name, pads).into_iter().collect(),
+        }
+    }
+}
+
+/// Reads all kits in a pack that have at most 16 pads. The same kit is often there in several formats: it is given
+/// once. A file that can't be read is left out. `pack_name`: see `PackContents`.
+pub fn kits_in_zip(zip: &Path, pack_name: &str) -> Result<Vec<ReadyKit>, zips::Error> {
+    let mut archive = ZipArchive::new(BufReader::new(File::open(zip)?))?;
+    let kit_format = |path: &str| {
+        let is_hidden = path.split('/').any(audio::is_skipped_folder);
+        KitFormat::of_file(Path::new(path)).filter(|_| !is_hidden)
     };
-    let mut seen_kits = HashSet::new();
-    kits.retain(|kit| seen_kits.insert(names_in(kit)));
-    // (Different kits may have the same name, in different folders. The later ones get a number.)
+    let mut kit_files: Vec<(KitFormat, usize, String)> = (0..archive.len())
+        .filter_map(|index| {
+            let path = archive.name_for_index(index)?;
+            Some((kit_format(path)?, index, path.to_owned()))
+        })
+        .collect();
+    kit_files.sort();
+    let genres = classify::Genres::new(&[]);
+    let mut bytes_left = MAX_BYTES_PER_PACK;
+    let mut kits = vec![];
+    for (format, index, path) in kit_files {
+        let Ok(file) = archive.by_index(index) else { continue };
+        let max_bytes = format.max_bytes().min(bytes_left);
+        let text = format.read_text(file, max_bytes);
+        // (A file that was too long has been unpacked up to the limit.)
+        bytes_left -= text.as_ref().map_or(max_bytes, |text| max_bytes.min(text.len() as u64));
+        let Some(text) = text else { continue };
+        let mut folder: Vec<&str> = path.split('/').collect();
+        let name = kit_name(&fsx::stem_of(Path::new(folder.pop().unwrap_or_default())), pack_name);
+        if let Some(pads) = format.read_pads(&text, &folder).filter(|pads| is_kit(&name, pads, &genres)) {
+            kits.extend(format.to_kits(name, pads).into_iter().map(|kit| (format, kit)));
+        }
+    }
+    let mut kits = without_copies(kits);
+    number_equal_names(&mut kits);
+    Ok(kits)
+}
+
+/// Leaves out the kits that are the same as an earlier one. In the same format, that means the same files in the same
+/// slots. Another format may say less about where its files are, and may call the kit something else. There, a kit is a
+/// copy if its sounds have the same names as those of one earlier kit. If several earlier ones have such sounds ("Kick"
+/// and "Snare" in folders of their own), the kit's own name has to be the same too.
+fn without_copies(kits: Vec<(KitFormat, ReadyKit)>) -> Vec<ReadyKit> {
+    let mut seen_sounds = HashSet::<BTreeMap<i64, PadSound>>::new();
+    let mut kits_by_sound_names = HashMap::<Vec<String>, Vec<(KitFormat, String)>>::new();
+    let mut is_new = |(format, kit): &(KitFormat, ReadyKit)| {
+        let mut sound_names: Vec<String> =
+            kit.sounds.values().map(|sound| sound.name().to_lowercase()).collect();
+        sound_names.sort();
+        let same_sounds = kits_by_sound_names.entry(sound_names).or_default();
+        let kit_name = kit.name.to_lowercase();
+        let in_other_formats: Vec<_> =
+            same_sounds.iter().filter(|(other_format, _)| other_format != format).collect();
+        let is_copy =
+            in_other_formats.len() == 1 || in_other_formats.iter().any(|(_, name)| *name == kit_name);
+        let is_new = seen_sounds.insert(kit.sounds.clone()) && !is_copy;
+        if is_new {
+            same_sounds.push((*format, kit_name));
+        }
+        is_new
+    };
+    kits.into_iter().filter(|kit| is_new(kit)).map(|(_, kit)| kit).collect()
+}
+
+/// Different kits may have the same name, in different folders. The later ones get a number.
+fn number_equal_names(kits: &mut [ReadyKit]) {
     let mut name_counts = HashMap::<String, usize>::new();
-    for kit in &mut kits {
+    for kit in kits {
         let count = name_counts.entry(kit.name.to_lowercase()).or_default();
         *count += 1;
         if *count > 1 {
             kit.name = format!("{} ({count})", kit.name);
         }
     }
-    Ok(kits)
 }
 
 /// A pack's ready-made kit, and which of its sounds the library has.
@@ -351,42 +451,51 @@ impl FoundKit {
 
 /// Reads the kits in a pack, and finds their sounds among `pack_sounds`: the sounds in the library that are from this
 /// pack.
-pub fn find_kits(zip: &Path, pack_sounds: &[Arc<Sound>]) -> Result<Vec<FoundKit>, zips::Error> {
-    let kits = kits_in_zip(zip)?.into_iter();
-    Ok(kits.map(|kit| FoundKit { sound_ids: find_sounds(&kit, pack_sounds), kit }).collect())
-}
-
-/// Files with the same name are common. The one whose folders are most like those in the kit counts.
-fn find_sounds(kit: &ReadyKit, pack_sounds: &[Arc<Sound>]) -> BTreeMap<i64, Option<i64>> {
-    let mut sounds_by_name: HashMap<String, Vec<&Arc<Sound>>> = HashMap::new();
+pub fn find_kits(
+    zip: &Path,
+    pack_name: &str,
+    pack_sounds: &[Arc<Sound>],
+) -> Result<Vec<FoundKit>, zips::Error> {
+    let mut sounds_by_name: SoundsByName = HashMap::new();
     for sound in pack_sounds {
         sounds_by_name.entry(sound.name.to_lowercase()).or_default().push(sound);
     }
-    let folder_names = |sound: &Sound| -> Vec<String> {
+    let sound_ids = |kit: &ReadyKit| -> BTreeMap<i64, Option<i64>> {
+        kit.sounds.iter().map(|(slot, sound)| (*slot, find_sound(sound, &sounds_by_name))).collect()
+    };
+    let kits = kits_in_zip(zip, pack_name)?.into_iter();
+    Ok(kits.map(|kit| FoundKit { sound_ids: sound_ids(&kit), kit }).collect())
+}
+
+/// Sounds by their names in small letters.
+type SoundsByName<'a> = HashMap<String, Vec<&'a Arc<Sound>>>;
+
+/// The id of the sound that a pad plays. Several files often have its name. The one whose nearest folders are most like
+/// those in the kit counts, and of equally good ones the one in the fewest folders.
+fn find_sound(pad_sound: &PadSound, sounds_by_name: &SoundsByName) -> Option<i64> {
+    // (Unpacking leaves out a folder "WAV".)
+    let comparable = |names: Vec<String>| -> Vec<String> {
+        let names = names.into_iter().map(|name| name.to_lowercase());
+        names.filter(|name| !zips::is_wav_folder(name)).collect()
+    };
+    let wanted_folders = comparable(pad_sound.0[..pad_sound.0.len() - 1].to_vec());
+    let candidates = sounds_by_name.get(&pad_sound.name().to_lowercase())?.iter();
+    let best = candidates.max_by_key(|sound| {
         let folders = sound.path.parent().into_iter().flat_map(Path::iter);
-        folders.map(|name| name.to_string_lossy().to_lowercase()).collect()
-    };
-    let find_sound = |pad_sound: &PadSound| {
-        let wanted_folders: Vec<String> =
-            pad_sound.0[..pad_sound.0.len() - 1].iter().map(|name| name.to_lowercase()).collect();
-        let candidates = sounds_by_name.get(&pad_sound.name().to_lowercase())?.iter();
-        let candidates = candidates.map(|sound| (folder_names(sound), sound));
-        // (Of equally good ones, the first by path.)
-        let best = candidates.max_by_key(|(folders, sound)| {
-            let same_at_end =
-                folders.iter().rev().zip(wanted_folders.iter().rev()).take_while(|(a, b)| a == b);
-            (same_at_end.count(), std::cmp::Reverse(&sound.path))
-        });
-        best.map(|(_, sound)| sound.id)
-    };
-    kit.sounds.iter().map(|(slot, sound)| (*slot, find_sound(sound))).collect()
+        let folders = comparable(folders.map(|name| name.to_string_lossy().into_owned()).collect());
+        let same_at_end =
+            folders.iter().rev().zip(wanted_folders.iter().rev()).take_while(|(a, b)| a == b).count();
+        (same_at_end, Reverse(folders.len()), Reverse(&sound.path))
+    });
+    best.map(|sound| sound.id)
 }
 
 /// The sounds of a kit file on the disk, by slot.
 #[cfg(test)]
 pub fn read_kit_file(path: &Path) -> Option<BTreeMap<i64, PadSound>> {
     let text = std::fs::read_to_string(path).ok()?;
-    let pads = if fsx::has_ending(path, &["sfz"]) { read_sfz(&text, &[]) } else { read_mpc_program(&text) };
+    let pads =
+        if fsx::has_ending(path, &["sfz"]) { read_sfz(&text, &[]) } else { read_mpc_program(&text, &[]) };
     to_kit("Kit".into(), pads?).map(|kit| kit.sounds)
 }
 
@@ -471,9 +580,11 @@ mod tests {
 
     #[test]
     fn an_mpc_program_has_a_kit_for_each_bank() {
-        let pads =
-            read_mpc_program(&mpc_program("Drum", &[(1, "Kick 0.5"), (2, ""), (16, "Hat"), (18, "Snare")]))
-                .unwrap();
+        let pads = read_mpc_program(
+            &mpc_program("Drum", &[(1, "Kick 0.5"), (2, ""), (16, "Hat"), (18, "Snare")]),
+            &[],
+        )
+        .unwrap();
         let slots = |kit: &ReadyKit| -> Vec<(i64, String)> {
             kit.sounds.iter().map(|(slot, sound)| (*slot, sound.name().to_owned())).collect()
         };
@@ -481,7 +592,7 @@ mod tests {
         assert_eq!(kits.iter().map(|kit| kit.name.as_str()).collect::<Vec<_>>(), ["Dust A", "Dust B"]);
         assert_eq!(slots(&kits[0]), [(1, "Kick 0.5".to_owned()), (16, "Hat".to_owned())]);
         assert_eq!(slots(&kits[1]), [(2, "Snare".to_owned())]);
-        assert_eq!(read_mpc_program(&mpc_program("Keygroup", &[(1, "Bass")])), None);
+        assert_eq!(read_mpc_program(&mpc_program("Keygroup", &[(1, "Bass")]), &[]), None);
     }
 
     #[test]
@@ -532,7 +643,7 @@ mod tests {
         add_file("__MACOSX/Dust/SFZ/._Dirt.sfz", b"x");
         writer.finish().unwrap();
 
-        let kits = kits_in_zip(&zip_path).unwrap();
+        let kits = kits_in_zip(&zip_path, "Dust").unwrap();
         assert_eq!(
             kits.iter().map(|kit| kit.name.as_str()).collect::<Vec<_>>(),
             ["Clean Kit", "Dirt", "Clean Kit (2)"]
@@ -542,8 +653,87 @@ mod tests {
             .zip(1..)
             .map(|(path, id)| Arc::new(sound_at_path(id, path)))
             .collect();
-        let found_kits = find_kits(&zip_path, &sounds).unwrap();
+        let found_kits = find_kits(&zip_path, "Dust", &sounds).unwrap();
         assert_eq!(found_kits[0].sound_ids, BTreeMap::from([(1, Some(2)), (3, None)]));
         assert_eq!(found_kits[0].found_count(), 1);
+    }
+
+    fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let mut writer = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in files {
+            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn kits_with_the_same_names_for_their_sounds() {
+        let temp_dir = TempDir::new("ready-kits-same-names");
+        let zip_path = temp_dir.path().join("Dust.zip");
+        let sfz = |folder: &str| {
+            format!(
+                "<region> key=36 sample=../WAV/{folder}Kick.wav\n<region> key=37 sample=../WAV/{folder}Snare.wav"
+            )
+        };
+        let program = mpc_program("Drum", &[(1, "Kick"), (2, "Snare")]);
+        // (Sounds that only one kit has: then the kit may be called something else in the other format.)
+        let only = "<region> key=1 sample=Kick 9.wav\n<region> key=2 sample=Hat 9.wav\n<region> key=3 sample=Clap 9.wav";
+        let only_program = mpc_program("Drum", &[(1, "Kick 9"), (2, "Hat 9"), (3, "Clap 9")]);
+        write_zip(
+            &zip_path,
+            &[
+                ("Dust/SFZ/Red Kit.sfz", sfz("Red/").as_bytes()),
+                ("Dust/SFZ/Blue Kit.sfz", sfz("Blue/").as_bytes()),
+                ("Dust/SFZ/Plain Kit.sfz", sfz("").as_bytes()),
+                // The same kit in another format, and one that is only in that format.
+                ("Dust/MPC/Red Kit.xpm", program.as_bytes()),
+                ("Dust/SFZ/Only Kit.sfz", only.as_bytes()),
+                ("Dust/MPC/Only.xpm", only_program.as_bytes()),
+                ("Dust/Red/Beside Kit.xpm", program.as_bytes()),
+            ],
+        );
+        let paths = [
+            "Blue/Kick",
+            "Blue/Snare",
+            "Kick",
+            "Snare",
+            "Acoustic/Kick",
+            "Acoustic/Snare",
+            "Red/Kick",
+            "Red/Snare",
+        ];
+        let sounds: Vec<Arc<Sound>> = (1..)
+            .zip(paths)
+            .map(|(id, path)| Arc::new(sound_at_path(id, &format!("/s/Dust/{path}.wav"))))
+            .collect();
+        let kits = find_kits(&zip_path, "Dust", &sounds).unwrap();
+        let found: Vec<(&str, Vec<i64>)> = kits
+            .iter()
+            .map(|kit| (kit.kit.name.as_str(), kit.sound_ids.values().flatten().copied().collect()))
+            .collect();
+        let expected = [
+            ("Red Kit", vec![7, 8]),
+            ("Blue Kit", vec![1, 2]),
+            ("Plain Kit", vec![3, 4]),
+            ("Only Kit", vec![]),
+            ("Beside Kit", vec![7, 8]),
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_file_made_to_fill_the_memory_is_left_alone() {
+        // Settings that each region would get a copy of, and a long path for each of many keys.
+        let settings: String = (0..50_000).map(|number| format!("a{number}=1 ")).collect();
+        let text = format!("<global> key=36 {settings}\n{}", "<region> sample=a.wav\n".repeat(20_000));
+        assert_eq!(read_sfz(&text, &[]).unwrap().len(), 1);
+        let regions: String = (0..1000).map(|key| format!("<region> sample=a.wav key={key}\n")).collect();
+        assert_eq!(read_sfz(&regions, &[]), None);
+        assert_eq!(read_sfz(&format!("<region> key=1 sample={}", "a".repeat(5000)), &[]), None);
+        let zeros = std::io::repeat(b'0');
+        assert_eq!(KitFormat::MpcProgram.read_text(zeros, 1000), None);
+        assert_eq!(KitFormat::MpcProgram.read_text(&b"1234"[..], 4).as_deref(), Some("1234"));
+        assert!(parse_xml(&format!("<a>{}</a>", "<b/>".repeat(MAX_XML_NODES as usize))).is_none());
     }
 }

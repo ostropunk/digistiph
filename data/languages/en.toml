@@ -14,7 +14,7 @@ file = "“{name}”: {error}"
 library = "The library: {error}"
 
 [command]
-usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                      open the window\n  digistiph kits                 list the kits and packs\n  digistiph export NAME FOLDER   export one of them into a new folder in FOLDER\n      --for SAMPLER              for a sampler other than its own: {samplers}\n  digistiph ready-kits PACK.zip  list the ready-made kits in a sample pack (an experiment)\n      --make NAME                make one of them, with the pack's sounds in the library\n  digistiph backups              list the backups of the library\n  digistiph restore NAME         go back to one of them (NAME can be: latest)"
+usage = "Digistiph finds, sorts and plays samples, and builds kits and packs for samplers.\n\n  digistiph                      open the window\n  digistiph kits                 list the kits and packs\n  digistiph export NAME FOLDER   export one of them into a new folder in FOLDER\n      --for SAMPLER              for a sampler other than its own: {samplers}\n  digistiph ready-kits PACK.zip  list the ready-made kits in a sample pack\n      --make NAME                make one of them, with the pack's sounds in the library\n  digistiph backups              list the backups of the library\n  digistiph restore NAME         go back to one of them (NAME can be: latest)"
 no_kits = "There are no kits or packs"
 no_such = "No kit or pack is called “{name}”: `digistiph kits` lists them"
 exported = "In {folder}"
@@ -296,7 +296,8 @@ pack_empty = "Choose sounds and press Return to add them"
 [export]
 template_stays = "{error}. Digistiph still uses the project you chose earlier."
 title = "Export “{name}”"
-body = { one = "{count} sound becomes a WAV file with {bits} bits and {rate}, as the {sampler} wants it, in a new folder.", other = "{count} sounds become WAV files with {bits} bits and {rate}, as the {sampler} wants them, in a new folder." }
+body = { one = "{count} sound becomes a WAV file in a new folder, for {sampler} ({bits} bits, {rate}).", other = "{count} sounds become WAV files in a new folder, for {sampler} ({bits} bits, {rate})." }
+kit_file = "The folder also gets a file that loads the whole kit ({ending})."
 channels = "Channels"
 as_they_are = "As They Are"
 mono = "Mono"
@@ -328,6 +329,9 @@ no_answer = "the Digitakt II doesn't answer"
 no_folder = "the Digitakt II didn't make a new, empty folder, so nothing was sent"
 not_shown = "it was sent, but the Digitakt doesn't show it"
 not_checked = "the Digitakt stopped answering, so it isn't known whether all sounds are there"
+
+[polyend_tracker]
+too_long = "the kit is too long for one instrument: a Tracker has memory for {most} MB. The sounds were exported."
 
 [mpc]
 name = "MPC One, Live, X, Key"

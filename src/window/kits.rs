@@ -12,19 +12,7 @@ use crate::{dialogs, ui};
 use digistiph_core::groups::SoundRow;
 use digistiph_core::library::{self, Collection, CollectionItem, CollectionKind, SLOT_COUNT};
 use digistiph_core::ready_kits::{self, FoundKit};
-use digistiph_core::{browse, fsx, settings};
-
-/// The name for a kit made from this folder: the folder's name without a number before it. "01. Clean Kit" gives
-/// "Clean Kit", but "909 Kit" stays.
-fn kit_name_from_folder(folder: &Path) -> String {
-    let name = fsx::name_of(folder);
-    let unnumbered_name = name
-        .trim_start_matches(|character: char| character.is_ascii_digit())
-        .trim_start_matches(['.', '-', '_', ' ']);
-    let is_numbered = unnumbered_name.len() < name.len()
-        && name[..name.len() - unnumbered_name.len()].contains(['.', '-', '_']);
-    if is_numbered && !unnumbered_name.is_empty() { unnumbered_name.to_owned() } else { name }
-}
+use digistiph_core::{browse, classify, fsx, settings};
 
 impl Window {
     /// Opens a kit or pack: it shows once it has been read.
@@ -163,7 +151,7 @@ impl Window {
             sounds.into_iter().map(SoundRow::Sound).collect()
         };
         let ids: Vec<i64> = rows.iter().map(|row| row.main_sound().id).take(SLOT_COUNT as usize).collect();
-        let name = kit_name_from_folder(folder);
+        let name = classify::without_leading_number(&fsx::name_of(folder)).to_owned();
         let name = library::free_collection_name(&self.conn, &name).unwrap_or(name);
         if rows.len() > ids.len() {
             self.show_message(&t!("kit.folder_most", count = rows.len()));
@@ -190,10 +178,10 @@ impl Window {
         };
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let (zip_name, pack_name) = (fsx::name_of(&zip), fsx::name_of(&folder));
+            let (zip_name, pack_name) = (fsx::name_of(&zip.path), fsx::name_of(&folder));
             let find_kits = move || {
                 pack_sounds.retain(|sound| sound.path.starts_with(&folder));
-                ready_kits::find_kits(&zip, &pack_sounds)
+                ready_kits::find_kits(&zip.path, &zip.pack_name, &pack_sounds)
             };
             let kits = gio::spawn_blocking(find_kits).await;
             let Some(w) = weak.upgrade() else { return };
@@ -206,12 +194,7 @@ impl Window {
             if kits.is_empty() {
                 return w.show_message(&t!("ready_kits.no_sounds"));
             }
-            let kit_counts: Vec<(String, usize, usize)> = kits
-                .iter()
-                .map(|kit| (kit.kit.name.clone(), kit.sound_ids.len(), kit.found_count()))
-                .collect();
-            let chosen_indexes = dialogs::ask_ready_kits(&w.window, &pack_name, &kit_counts).await;
-            let chosen_kits: Vec<_> = chosen_indexes.into_iter().map(|index| kits[index].clone()).collect();
+            let chosen_kits = dialogs::ask_ready_kits(&w.window, &pack_name, &kits).await;
             if !chosen_kits.is_empty() {
                 w.make_ready_kits(chosen_kits);
             }
@@ -397,18 +380,5 @@ impl Window {
                 _ => self.add_sounds(id, sound_ids, position.unwrap_or(1)),
             },
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn kit_name_drops_leading_number() {
-        let name_of = |folder: &str| super::kit_name_from_folder(std::path::Path::new(folder));
-        assert_eq!(name_of("/x/01. Clean Kit"), "Clean Kit");
-        assert_eq!(name_of("/x/03_Dirt"), "Dirt");
-        assert_eq!(name_of("/x/909 Kit"), "909 Kit");
-        assert_eq!(name_of("/x/808"), "808");
-        assert_eq!(name_of("/x/Lo Kit"), "Lo Kit");
     }
 }

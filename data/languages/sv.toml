@@ -14,7 +14,7 @@ file = "”{name}”: {error}"
 library = "Biblioteket: {error}"
 
 [command]
-usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers.\n\n  digistiph                      öppna fönstret\n  digistiph kits                 lista kit och paket\n  digistiph export NAMN MAPP     exportera ett av dem till en ny mapp i MAPP\n      --for SAMPLER              till en annan sampler än dess egen: {samplers}\n  digistiph ready-kits PAKET.zip lista färdiga kit i ett samplingspaket (ett experiment)\n      --make NAMN                gör ett av dem, med paketets ljud i biblioteket\n  digistiph backups              lista bibliotekets säkerhetskopior\n  digistiph restore NAMN         gå tillbaka till en av dem (eller: latest)"
+usage = "Digistiph hittar, sorterar och spelar upp ljud, och bygger kit och paket till samplers.\n\n  digistiph                      öppna fönstret\n  digistiph kits                 lista kit och paket\n  digistiph export NAMN MAPP     exportera ett av dem till en ny mapp i MAPP\n      --for SAMPLER              till en annan sampler än dess egen: {samplers}\n  digistiph ready-kits PAKET.zip lista färdiga kit i ett samplingspaket\n      --make NAMN                gör ett av dem, med paketets ljud i biblioteket\n  digistiph backups              lista bibliotekets säkerhetskopior\n  digistiph restore NAMN         gå tillbaka till en av dem (eller: latest)"
 no_kits = "Det finns inga kit eller paket"
 no_such = "Inget kit eller paket heter ”{name}”: `digistiph kits` listar dem"
 exported = "I {folder}"
@@ -297,7 +297,8 @@ pack_empty = "Välj ljud och tryck på Retur för att lägga till dem"
 [export]
 template_stays = "{error}. Digistiph använder fortfarande projektet som du valde tidigare."
 title = "Exportera ”{name}”"
-body = { one = "{count} ljud blir en WAV-fil med {bits} bitar och {rate}, som {sampler} vill ha den, i en ny mapp.", other = "{count} ljud blir WAV-filer med {bits} bitar och {rate}, som {sampler} vill ha dem, i en ny mapp." }
+body = { one = "{count} ljud blir en WAV-fil i en ny mapp, för {sampler} ({bits} bitar, {rate}).", other = "{count} ljud blir WAV-filer i en ny mapp, för {sampler} ({bits} bitar, {rate})." }
+kit_file = "Mappen får också en fil som laddar hela kitet ({ending})."
 channels = "Kanaler"
 as_they_are = "Som de är"
 mono = "Mono"
@@ -329,6 +330,9 @@ no_answer = "Digitakt II svarar inte"
 no_folder = "Digitakt II skapade ingen ny, tom mapp, så inget skickades"
 not_shown = "det skickades, men Digitakt visar det inte"
 not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud är där"
+
+[polyend_tracker]
+too_long = "kitet är för långt för ett instrument: en Tracker har minne för {most} MB. Ljuden exporterades."
 
 [mpc]
 name = "MPC One, Live, X, Key"

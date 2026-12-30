@@ -13,7 +13,7 @@ use gtk::{gio, glib};
 use super::{This, Window};
 use crate::dialogs::{self, FolderAction};
 use crate::ui;
-use digistiph_core::library::ZipState;
+use digistiph_core::library::{CollectionKind, ZipState};
 use digistiph_core::samplers::{AnyError, Sampler, SendResult};
 use digistiph_core::scanner::ScannerCommand;
 use digistiph_core::{export, fsx, library, settings, zips};
@@ -322,6 +322,7 @@ impl Window {
                 name: &collection.name,
                 sound_count: sounds.len(),
                 sampler,
+                kit_file: sampler.kit_file().filter(|_| collection.kind == CollectionKind::Kit),
                 start_folder: suggested_folder.clone(),
                 channels: settings::export_channel_mode(),
                 template: sampler.project_template(collection.kind),

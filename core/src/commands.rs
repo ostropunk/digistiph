@@ -117,14 +117,23 @@ fn list_collections(library_path: &Path) -> CommandResult {
     success_output(if lines.is_empty() { t!("command.no_kits") } else { lines.join("\n") })
 }
 
-/// The ready-made kits in a pack. Their sounds are looked for in the folders with the pack's name.
+/// The ready-made kits in a pack. Their sounds are looked for in the folder that the pack has been unpacked to beside
+/// its zip file, or if there is none, in the folders with the pack's name.
 fn read_ready_kits(conn: Option<&Connection>, zip: &Path) -> Result<Vec<FoundKit>, AnyError> {
     let file_fault = |e: zips::Error| t!("error.file", name = zip.display(), error = e);
-    let pack_name = zips::read_contents(zip).map_err(file_fault)?.pack_name.to_lowercase();
+    let zip_path = std::path::absolute(zip)?;
+    let contents = zips::read_contents(&zip_path).map_err(file_fault)?;
     let mut sounds = conn.map(library::sounds).transpose().map_err(library_fault)?.unwrap_or_default();
-    let is_pack_folder = |folder: &Path| fsx::name_of(folder).to_lowercase() == pack_name;
-    sounds.retain(|sound| sound.path.ancestors().skip(1).any(is_pack_folder));
-    Ok(ready_kits::find_kits(zip, &sounds).map_err(file_fault)?)
+    let packs_folder = zip_path.parent().unwrap_or(Path::new("/"));
+    if let Some(name) = contents.unpacked_folder_name(&zip_path, packs_folder) {
+        let pack_folder = packs_folder.join(name);
+        sounds.retain(|sound| sound.path.starts_with(&pack_folder));
+    } else {
+        let pack_name = contents.pack_name.to_lowercase();
+        let is_pack_folder = |folder: &Path| fsx::name_of(folder).to_lowercase() == pack_name;
+        sounds.retain(|sound| sound.path.ancestors().skip(1).any(is_pack_folder));
+    }
+    Ok(ready_kits::find_kits(&zip_path, &contents.pack_name, &sounds).map_err(file_fault)?)
 }
 
 fn list_ready_kits(library_path: &Path, zip: &Path) -> CommandResult {

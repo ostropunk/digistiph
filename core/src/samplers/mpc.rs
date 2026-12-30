@@ -8,7 +8,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use super::{AnyError, KitFile, SamplerModel, WavFormat, ascii_name};
+use super::{KitFile, SamplerModel, WavFormat, ascii_name};
 use crate::export::WrittenSound;
 use crate::fsx;
 
@@ -23,7 +23,7 @@ const FIRST_NOTE: i64 = 36;
 const AUDIO_ROUTE: &str = "<AudioRoute><AudioRoute>{route}</AudioRoute><AudioRouteSubIndex>0</AudioRouteSubIndex>\
     <AudioRouteChannelBitmap>3</AudioRouteChannelBitmap><InsertsEnabled>True</InsertsEnabled></AudioRoute>";
 
-/// The settings of the program, and of each pad, that come before its own.
+/// The volume, panning and send settings. The program has them once, and each pad has them too.
 const MIXER: &str = "<Send1>0.000000</Send1><Send2>0.000000</Send2><Send3>0.000000</Send3><Send4>0.000000</Send4>\
     <Volume>0.707946</Volume><Mute>False</Mute><Solo>False</Solo><Pan>0.500000</Pan>\
     <AutomationFilter>1</AutomationFilter>";
@@ -104,13 +104,8 @@ impl SamplerModel for Mpc {
         ascii_name(name)
     }
 
-    fn kit_file(
-        &self,
-        name: &str,
-        _folder: &Path,
-        sounds: &[WrittenSound],
-    ) -> Result<Option<KitFile>, AnyError> {
-        Ok(Some(KitFile { file_name: format!("{name}.xpm"), bytes: drum_program(name, sounds).into_bytes() }))
+    fn kit_file(&self) -> Option<KitFile> {
+        Some(KitFile { ending: "xpm", build: |name, _, sounds| Ok(drum_program(name, sounds).into_bytes()) })
     }
 }
 
@@ -191,14 +186,13 @@ mod tests {
 
     #[test]
     fn a_program_has_its_sounds_on_the_pads() {
-        let sound =
-            |number: i64, name: &str| WrittenSound { number, file_name: name.into(), frame_count: 480 };
-        let kit_file = Mpc
-            .kit_file("Kick & Co", Path::new(""), &[sound(2, "02 A & B.wav"), sound(16, "16 Hat.wav")])
-            .unwrap()
-            .unwrap();
-        assert_eq!(kit_file.file_name, "Kick & Co.xpm");
-        let text = String::from_utf8(kit_file.bytes).unwrap();
+        let sound = |number: i64, name: &str| WrittenSound {
+            number,
+            file_name: name.into(),
+            frame_count: 480,
+            channel_count: 1,
+        };
+        let text = drum_program("Kick & Co", &[sound(2, "02 A & B.wav"), sound(16, "16 Hat.wav")]);
         let document = roxmltree::Document::parse(&text).unwrap();
         let find_all =
             |name: &'static str| document.descendants().filter(move |node| node.has_tag_name(name));

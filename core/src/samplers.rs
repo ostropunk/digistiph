@@ -70,15 +70,10 @@ pub trait SamplerModel: Sync {
         None
     }
 
-    /// The file that makes a folder of sounds a kit, for a sampler whose kits are such folders. `name`: the name of the
-    /// folder, which has the sounds already.
-    fn kit_file(
-        &self,
-        _name: &str,
-        _folder: &Path,
-        _sounds: &[WrittenSound],
-    ) -> Result<Option<KitFile>, AnyError> {
-        Ok(None)
+    /// The file that loads a whole kit, if the sampler has such files. It is written into the kit's folder, beside the
+    /// sounds.
+    fn kit_file(&self) -> Option<KitFile> {
+        None
     }
 
     /// What sends sounds straight to the sampler. None if that can't be done on this computer.
@@ -87,14 +82,17 @@ pub trait SamplerModel: Sync {
     }
 }
 
-/// A file that says which sound each pad of a kit has. It lies among the sounds.
+/// A file that loads a whole kit on a sampler, and how it is made.
 pub struct KitFile {
-    pub file_name: String,
-    pub bytes: Vec<u8>,
+    /// The ending of its name, without a dot.
+    pub ending: &'static str,
+    /// Gives the bytes of the file. It is called with the name of the kit, the folder that its sounds have been written
+    /// into, and those sounds.
+    pub build: fn(&str, &Path, &[WrittenSound]) -> Result<Vec<u8>, AnyError>,
 }
 
-/// The name with only characters that a sampler with a simple screen is sure to show: "å" becomes "a", and other unusual characters become
-/// "-".
+/// The name with only characters that a sampler with a simple screen is sure to show: "å" becomes "a", and other
+/// unusual characters become "-".
 fn ascii_name(name: &str) -> String {
     let is_accent_mark = |character: &char| ('\u{300}'..='\u{36f}').contains(character);
     let shown_char =
