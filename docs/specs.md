@@ -58,6 +58,12 @@ slower, since it looks through all fonts once.
 `.github/workflows/mac.yml` runs the tests on a Mac at GitHub, makes the app and starts it. That happens at each push,
 unless only documents or the Arch package changed.
 
+### The icon
+
+The drawing is `data/icons/io.github.ostropunk.Digistiph.svg`, made for Digistiph and under the same licence. The Arch
+package installs it as it is. The Mac app has it as `packaging/mac/Digistiph.icns`, which `packaging/mac/make-icon.py`
+makes from the drawing; run that when the drawing has changed.
+
 ### New versions
 
 `src/window/updates.rs` shows the question, the switch and the banner, and `tiph::updates` asks GitHub, with `curl`. A

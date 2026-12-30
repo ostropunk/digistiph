@@ -24,6 +24,14 @@ glib-compile-schemas $app/Contents/Resources/share/glib-2.0/schemas
 cp packaging/mac/fonts.conf $app/Contents/Resources/share/
 cp -RL "$from"/icons/{Adwaita,hicolor} $app/Contents/Resources/share/icons/
 
+# The app's icon: for the Dock and Finder, and for its About window. (GTK's list of the icons there is Homebrew's, and
+# doesn't have this one. Without the list, GTK looks in the folders.)
+cp packaging/mac/Digistiph.icns $app/Contents/Resources/
+icons=$app/Contents/Resources/share/icons/hicolor
+mkdir -p $icons/256x256/apps
+sips -s format png -z 256 256 packaging/mac/Digistiph.icns --out $icons/256x256/apps/io.github.ostropunk.Digistiph.png
+rm -f $icons/icon-theme.cache
+
 # The libraries, with their paths changed to those in the app.
 dylibbundler -of -b -x $app/Contents/MacOS/digistiph -d $app/Contents/Frameworks -p @executable_path/../Frameworks/
 
@@ -40,6 +48,7 @@ cat > $app/Contents/Info.plist <<PLIST
 <key>CFBundleIdentifier</key><string>io.github.ostropunk.Digistiph</string>
 <key>CFBundleName</key><string>Digistiph</string>
 <key>CFBundleExecutable</key><string>digistiph</string>
+<key>CFBundleIconFile</key><string>Digistiph</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>

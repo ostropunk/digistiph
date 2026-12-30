@@ -2,7 +2,7 @@
 # Builds the committed main branch of a checkout on this computer: DIGISTIPH_REPO, or else ~/src/digistiph.
 # Before publishing on the AUR: let `source` point to a release tag in the public repository, and remove pkgver().
 pkgname=digistiph
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Finds, sorts and plays samples, and builds kits and packs for the Digitakt II and the MPC Sample'
 arch=('x86_64')
@@ -49,5 +49,7 @@ package() {
   install -Dm755 target/release/digistiph "$pkgdir/usr/bin/digistiph"
   install -Dm644 data/io.github.ostropunk.Digistiph.desktop \
     "$pkgdir/usr/share/applications/io.github.ostropunk.Digistiph.desktop"
+  install -Dm644 data/icons/io.github.ostropunk.Digistiph.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.ostropunk.Digistiph.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
