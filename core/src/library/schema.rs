@@ -104,8 +104,11 @@ const ADD_ZIPS: &str = "
 /// Adds which sampler a kit or pack is made for: the sampler's `saved_name`.
 const ADD_SAMPLER: &str = "ALTER TABLE collections ADD COLUMN sampler TEXT NOT NULL DEFAULT 'digitakt-2';";
 
+/// Adds how many ready-made kits a zip file has that Digistiph can read. NULL: it hasn't been looked at for kits.
+const ADD_READY_KITS: &str = "ALTER TABLE zips ADD COLUMN ready_kits INTEGER;";
+
 /// The SQL that brings the tables from each version to the next. The first makes them in an empty file.
-const UPGRADES: &[&str] = &[CREATE_TABLES, ADD_ZIPS, ADD_SAMPLER];
+const UPGRADES: &[&str] = &[CREATE_TABLES, ADD_ZIPS, ADD_SAMPLER, ADD_READY_KITS];
 
 /// Opens the library and its backups.
 pub static TABLES: Tables = Tables {

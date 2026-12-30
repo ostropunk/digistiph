@@ -275,6 +275,7 @@ impl Window {
                 if has_sounds {
                     add_section(&[(t!("menu.kit_of_this"), action_on_folder("win.kit-from-folder"))]);
                 }
+                self.add_ready_kits_item(&menu, path);
                 add_section(&[
                     (t!("menu.open_this"), action_on_folder("win.open-folder")),
                     (t!("menu.leave_this_out"), action_on_folder("win.leave-out")),

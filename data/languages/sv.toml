@@ -49,6 +49,14 @@ channels = "{count} kanaler"
 bits = "{bits} bitar"
 khz = "{rate} kHz"
 
+[ready_kits]
+title = "Kit i ”{name}”"
+body = "De här kiten följer med paketet. Digistiph tar med vilket ljud varje plats har, men inte volym, tonhöjd eller effekter."
+found = "{sounds}, varav {found} i ditt bibliotek"
+make = { one = "Gör {count} kit", other = "Gör {count} kit" }
+made = { one = "{count} kit gjort", other = "{count} kit gjorda" }
+no_sounds = "Kitens ljud finns inte i ditt bibliotek"
+
 [zip]
 there_already = "det är redan uppackat, som ”{name}”"
 look = "Packa upp…"
@@ -186,6 +194,7 @@ play_failed = "Kunde inte spela ”{name}”: {error}"
 [menu]
 open = "Öppna"
 kit_of_this = "Gör ett kit av mappen"
+ready_kits = "Kit i det här paketet…"
 open_this = "Visa i filhanteraren"
 leave_this_out = "Utelämna"
 rename = "Byt namn…"

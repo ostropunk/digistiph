@@ -42,6 +42,16 @@ taken, the folder is named after the zip file.
 Digistiph doesn't unpack a pack that is unpacked already, and it never changes the zip files. If you close the window
 while packs are being unpacked, the unfinished ones are removed again.
 
+### Kits that come with a pack
+
+Many sample packs have kits for other samplers and programs. Right-click a pack, or a sound in it, and choose **Kits in
+This Pack…**. Tick the kits that you want, and Digistiph makes them. The line is in the menu only if the pack has kits
+that Digistiph can read, and its zip file is still in one of your folders.
+
+Digistiph can read kits for SFZ, Ableton Live and the newer MPCs, if they have at most 16 pads. An MPC program with more
+gives one kit for each bank. Digistiph takes only which sound each pad has. Volume, pitch and effects aren't taken. If a
+pad has several sounds, it gets the one for the hardest hits, or else the first.
+
 ## Listening
 
 A sound plays as soon as you choose it. To turn that off, open the menu and untick **Play a Sound as Soon as It Is
@@ -278,16 +288,10 @@ For the other one, add `--for mpc-sample` or `--for digitakt-2`. The sounds beco
 are, as you chose last in the window. If you stop the export with Ctrl+C, the new folder stays, with the files that
 were done. The MPC Sample can't load a kit from such a folder as a project.
 
-### Ready-made kits in a pack
-
-This is an experiment. Many sample packs have kits for other samplers and programs. Digistiph can read those for SFZ,
-Ableton Live and the newer MPCs, if they have at most 16 pads. An MPC program with more gives one kit for each bank.
+The ready-made kits in a pack (see "Kits that come with a pack") can be made from the terminal too:
 
 - `digistiph ready-kits PACK.zip` lists the kits in a pack, and says how many of their sounds are in your library.
 - `digistiph ready-kits PACK.zip --make NAME` makes one of them. Unpack the pack with Digistiph first.
-
-Digistiph takes only which sound each pad has. Volume, pitch and effects aren't taken. If a pad has several sounds, it
-gets the one for the hardest hits, or else the first.
 
 On a Mac, the command is inside the app. If the app is in Applications, write
 `/Applications/Digistiph.app/Contents/MacOS/digistiph` in place of `digistiph`.

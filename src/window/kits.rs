@@ -1,6 +1,6 @@
 //! What the window does with kits and packs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -11,6 +11,7 @@ use crate::panel::PanelAction;
 use crate::{dialogs, ui};
 use digistiph_core::groups::SoundRow;
 use digistiph_core::library::{self, Collection, CollectionItem, CollectionKind, SLOT_COUNT};
+use digistiph_core::ready_kits::{self, FoundKit};
 use digistiph_core::{browse, fsx, settings};
 
 /// The name for a kit made from this folder: the folder's name without a number before it. "01. Clean Kit" gives
@@ -168,6 +169,67 @@ impl Window {
             self.show_message(&t!("kit.folder_most", count = rows.len()));
         }
         self.create_collection(name, CollectionKind::Kit, ids);
+    }
+
+    /// Adds "Kits in This Pack…" to a menu if `path` is the folder of a pack with ready-made kits, or is in one.
+    pub(super) fn add_ready_kits_item(&self, menu: &gio::Menu, path: &Path) {
+        let data = self.data.borrow();
+        let pack_folder = path.ancestors().find(|folder| data.packs_with_ready_kits.contains_key(*folder));
+        if let Some(folder) = pack_folder.and_then(Path::to_str) {
+            let item = (t!("menu.ready_kits"), ui::action_name_with("win.ready-kits", &folder));
+            menu.append_section(None, &ui::make_menu(&[item]));
+        }
+    }
+
+    /// Lists the ready-made kits of the pack in `folder`, and makes those that the user chooses.
+    pub(super) fn choose_ready_kits(self: &This, folder: PathBuf) {
+        let (zip, mut pack_sounds) = {
+            let data = self.data.borrow();
+            let Some(zip) = data.packs_with_ready_kits.get(&folder).cloned() else { return };
+            (zip, data.sounds.clone())
+        };
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (zip_name, pack_name) = (fsx::name_of(&zip), fsx::name_of(&folder));
+            let find_kits = move || {
+                pack_sounds.retain(|sound| sound.path.starts_with(&folder));
+                ready_kits::find_kits(&zip, &pack_sounds)
+            };
+            let kits = gio::spawn_blocking(find_kits).await;
+            let Some(w) = weak.upgrade() else { return };
+            let mut kits = match kits {
+                Ok(Ok(kits)) => kits,
+                Ok(Err(e)) => return w.show_message(&t!("error.file", name = zip_name, error = e)),
+                Err(_) => return,
+            };
+            kits.retain(|kit| kit.found_count() > 0);
+            if kits.is_empty() {
+                return w.show_message(&t!("ready_kits.no_sounds"));
+            }
+            let kit_counts: Vec<(String, usize, usize)> = kits
+                .iter()
+                .map(|kit| (kit.kit.name.clone(), kit.sound_ids.len(), kit.found_count()))
+                .collect();
+            let chosen_indexes = dialogs::ask_ready_kits(&w.window, &pack_name, &kit_counts).await;
+            let chosen_kits: Vec<_> = chosen_indexes.into_iter().map(|index| kits[index].clone()).collect();
+            if !chosen_kits.is_empty() {
+                w.make_ready_kits(chosen_kits);
+            }
+        });
+    }
+
+    /// Makes these kits, and opens the first.
+    fn make_ready_kits(self: &This, kits: Vec<FoundKit>) {
+        let (kit_count, sampler) = (kits.len(), settings::last_sampler());
+        let write = move |conn: &rusqlite::Connection| {
+            kits.iter().map(|kit| kit.make(conn, sampler).map(|(id, _)| id)).collect::<Result<Vec<_>, _>>()
+        };
+        let message = tn!("ready_kits.made", kit_count);
+        // (The library is read again right after this, and then the first kit shows.)
+        self.change_library(message.clone(), write, move |w, kit_ids| {
+            w.wanted_collection_id.set(kit_ids.first().copied());
+            w.show_message_with_button(&message, Some((&t!("common.undo"), "win.undo")));
+        });
     }
 
     fn collection(&self, id: i64) -> Option<Collection> {

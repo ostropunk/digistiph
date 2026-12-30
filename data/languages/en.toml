@@ -49,6 +49,14 @@ channels = "{count} channels"
 bits = "{bits}-bit"
 khz = "{rate} kHz"
 
+[ready_kits]
+title = "Kits in “{name}”"
+body = "These kits come with the pack. Digistiph takes which sound each slot has, but not volume, pitch or effects."
+found = "{sounds}, {found} of them in your library"
+make = { one = "Make {count} Kit", other = "Make {count} Kits" }
+made = { one = "{count} kit made", other = "{count} kits made" }
+no_sounds = "The sounds of these kits aren't in your library"
+
 [zip]
 there_already = "it is unpacked already, as “{name}”"
 look = "Unpack…"
@@ -185,6 +193,7 @@ play_failed = "Couldn't play “{name}”: {error}"
 [menu]
 open = "Open"
 kit_of_this = "Make a Kit from the Folder"
+ready_kits = "Kits in This Pack…"
 open_this = "Show in the File Manager"
 leave_this_out = "Leave Out"
 rename = "Rename…"

@@ -733,51 +733,40 @@ pub async fn choose_folder(
     dialog.select_folder_future(Some(window)).await.ok()?.path()
 }
 
-/// Asks which packs in zip files to unpack. Gives the paths of the chosen zip files, or `None` if the user chose Later.
-/// `room_for`: how much room these zip files need, and how much is free on the disk.
-pub async fn ask_unpack(
-    parent: &impl IsA<gtk::Widget>,
-    zips: &[WaitingZip],
-    room_for: impl Fn(&[&WaitingZip]) -> Option<Room> + 'static,
-) -> Option<HashSet<PathBuf>> {
-    let list = gtk::ListBox::builder()
+/// A list with a row for each thing that can be ticked.
+fn tick_list() -> gtk::ListBox {
+    gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .valign(gtk::Align::Start)
+        .build()
+}
+
+fn add_tick_row(list: &gtk::ListBox, title: &str, subtitle: &str, is_ticked: bool) -> gtk::CheckButton {
+    let check = gtk::CheckButton::builder().active(is_ticked).valign(gtk::Align::Center).build();
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(title))
+        .subtitle(glib::markup_escape_text(subtitle))
+        .activatable_widget(&check)
         .build();
-    let make_check = || gtk::CheckButton::builder().active(true).valign(gtk::Align::Center).build();
-    let add_row = |title: &str, subtitle: &str, check: &gtk::CheckButton| {
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(title))
-            .subtitle(glib::markup_escape_text(subtitle))
-            .activatable_widget(check)
-            .build();
-        row.add_prefix(check);
-        list.append(&row);
-    };
-    let all_check = make_check();
-    if zips.len() > 1 {
-        add_row(&t!("zip.all"), "", &all_check);
-    }
-    let checks: Rc<Vec<(gtk::CheckButton, WaitingZip)>> = Rc::new(
-        zips.iter()
-            .map(|zip| {
-                let check = make_check();
-                let subtitle = format!(
-                    "{} · {}",
-                    tn!("count.sounds", zip.sound_count),
-                    format::file_size(zip.unpacked_bytes)
-                );
-                add_row(&zip.name, &subtitle, &check);
-                (check, zip.clone())
-            })
-            .collect(),
-    );
-    let make_label =
-        |classes: &[&str]| gtk::Label::builder().wrap(true).xalign(0.0).css_classes(classes.to_vec()).build();
-    let (body_label, room_label) = (make_label(&[]), make_label(&["heading"]));
-    body_label.set_text(&t!("zip.ask_body"));
-    let content = gtk::Box::builder()
+    row.add_prefix(&check);
+    list.append(&row);
+    check
+}
+
+fn wrapped_label(classes: &[&str]) -> gtk::Label {
+    gtk::Label::builder().wrap(true).xalign(0.0).css_classes(classes.to_vec()).build()
+}
+
+/// A dialog with `content` from top to bottom, which can be scrolled, and below it a button that closes the dialog and
+/// `main_button`, which is its default button.
+fn scrolling_dialog(
+    title: &str,
+    content: &[&gtk::Widget],
+    close_label: &str,
+    main_button: &gtk::Button,
+) -> adw::Dialog {
+    let content_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
         .margin_top(6)
@@ -785,21 +774,15 @@ pub async fn ask_unpack(
         .margin_start(18)
         .margin_end(18)
         .build();
-    content.append(&body_label);
-    content.append(&room_label);
-    content.append(&list);
+    content.iter().for_each(|widget| content_box.append(*widget));
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .child(&content)
+        .child(&content_box)
         .build();
     let view = adw::ToolbarView::builder().content(&scroll).build();
-    let title = tn!("zip.ask_title", zips.len());
-    view.add_top_bar(&ui::dialog_header(&title));
-    let (later_button, unpack_button) = (
-        gtk::Button::with_label(&t!("zip.later")),
-        gtk::Button::builder().css_classes(["suggested-action"]).build(),
-    );
+    view.add_top_bar(&ui::dialog_header(title));
+    let close_button = gtk::Button::with_label(close_label);
     let buttons = gtk::Box::builder()
         .spacing(12)
         .homogeneous(true)
@@ -808,14 +791,109 @@ pub async fn ask_unpack(
         .margin_start(18)
         .margin_end(18)
         .build();
-    for button in [&later_button, &unpack_button] {
+    for button in [&close_button, main_button] {
         button.set_hexpand(true);
         buttons.append(button);
     }
     view.add_bottom_bar(&buttons);
     view.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
-    let dialog = adw::Dialog::builder().title(&title).content_width(480).child(&view).build();
-    dialog.set_default_widget(Some(&unpack_button));
+    let dialog = adw::Dialog::builder().title(title).content_width(480).child(&view).build();
+    dialog.set_default_widget(Some(main_button));
+    let weak_dialog = dialog.downgrade();
+    close_button.connect_clicked(move |_| {
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
+        }
+    });
+    dialog
+}
+
+/// Asks which of a pack's ready-made kits to make. Gives the indexes of the chosen ones; none if the user cancelled.
+/// `kits`: the name of each, how many sounds it has, and how many of those are in the library.
+pub async fn ask_ready_kits(
+    parent: &impl IsA<gtk::Widget>,
+    pack_name: &str,
+    kits: &[(String, usize, usize)],
+) -> Vec<usize> {
+    let list = tick_list();
+    let checks: Rc<Vec<gtk::CheckButton>> = Rc::new(
+        kits.iter()
+            .map(|(name, sound_count, found_count)| {
+                let sounds = tn!("count.sounds", *sound_count);
+                let subtitle = if found_count == sound_count {
+                    sounds
+                } else {
+                    t!("ready_kits.found", sounds = sounds, found = found_count)
+                };
+                add_tick_row(&list, name, &subtitle, false)
+            })
+            .collect(),
+    );
+    let make_button = gtk::Button::builder().css_classes(["suggested-action"]).build();
+    let body_label = wrapped_label(&[]);
+    body_label.set_text(&t!("ready_kits.body"));
+    let title = t!("ready_kits.title", name = pack_name);
+    let content: [&gtk::Widget; 2] = [body_label.upcast_ref(), list.upcast_ref()];
+    let dialog = scrolling_dialog(&title, &content, &t!("common.cancel"), &make_button);
+    let update_button = {
+        let (checks, make_button) = (Rc::downgrade(&checks), make_button.clone());
+        move || {
+            let Some(checks) = checks.upgrade() else { return };
+            let chosen_count = checks.iter().filter(|check| check.is_active()).count();
+            make_button.set_sensitive(chosen_count > 0);
+            // (With nothing ticked, the button says what it will do for one.)
+            make_button.set_label(&tn!("ready_kits.make", chosen_count.max(1)));
+        }
+    };
+    update_button();
+    for check in checks.iter() {
+        let update_button = update_button.clone();
+        check.connect_toggled(move |_| update_button());
+    }
+    let (sender, receiver) = async_channel::bounded(1);
+    let (make_sender, weak_dialog) = (sender.clone(), dialog.downgrade());
+    make_button.connect_clicked(move |_| {
+        let chosen = (0..checks.len()).filter(|index| checks[*index].is_active()).collect();
+        let _ = make_sender.try_send(chosen);
+        if let Some(dialog) = weak_dialog.upgrade() {
+            dialog.close();
+        }
+    });
+    // (If the user has already answered, this second answer is dropped.)
+    dialog.connect_closed(move |_| drop(sender.try_send(vec![])));
+    dialog.present(Some(parent));
+    receiver.recv().await.unwrap_or_default()
+}
+
+/// Asks which packs in zip files to unpack. Gives the paths of the chosen zip files, or `None` if the user chose Later.
+/// `room_for`: how much room these zip files need, and how much is free on the disk.
+pub async fn ask_unpack(
+    parent: &impl IsA<gtk::Widget>,
+    zips: &[WaitingZip],
+    room_for: impl Fn(&[&WaitingZip]) -> Option<Room> + 'static,
+) -> Option<HashSet<PathBuf>> {
+    let list = tick_list();
+    // (For a single pack, this tick isn't shown.)
+    let all_check =
+        if zips.len() > 1 { add_tick_row(&list, &t!("zip.all"), "", true) } else { gtk::CheckButton::new() };
+    let checks: Rc<Vec<(gtk::CheckButton, WaitingZip)>> = Rc::new(
+        zips.iter()
+            .map(|zip| {
+                let subtitle = format!(
+                    "{} · {}",
+                    tn!("count.sounds", zip.sound_count),
+                    format::file_size(zip.unpacked_bytes)
+                );
+                (add_tick_row(&list, &zip.name, &subtitle, true), zip.clone())
+            })
+            .collect(),
+    );
+    let (body_label, room_label) = (wrapped_label(&[]), wrapped_label(&["heading"]));
+    body_label.set_text(&t!("zip.ask_body"));
+    let unpack_button = gtk::Button::builder().css_classes(["suggested-action"]).build();
+    let title = tn!("zip.ask_title", zips.len());
+    let content: [&gtk::Widget; 3] = [body_label.upcast_ref(), room_label.upcast_ref(), list.upcast_ref()];
+    let dialog = scrolling_dialog(&title, &content, &t!("zip.later"), &unpack_button);
 
     // Each time a tick changes, the text about the room and the button's label change too.
     let is_updating_ticks = Rc::new(Cell::new(false));
@@ -882,12 +960,6 @@ pub async fn ask_unpack(
         let chosen_paths =
             checks.iter().filter(|(check, _)| check.is_active()).map(|(_, zip)| zip.path.clone()).collect();
         let _ = unpack_sender.try_send(Some(chosen_paths));
-        if let Some(dialog) = weak_dialog.upgrade() {
-            dialog.close();
-        }
-    });
-    let weak_dialog = dialog.downgrade();
-    later_button.connect_clicked(move |_| {
         if let Some(dialog) = weak_dialog.upgrade() {
             dialog.close();
         }

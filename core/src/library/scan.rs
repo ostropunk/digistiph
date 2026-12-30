@@ -12,7 +12,7 @@ use md5::{Digest, Md5};
 use rusqlite::{Connection, params};
 
 use super::{KEEP_MISSING_SOUNDS_SECS, Sound, begin_transaction, mtime_of, now, path_text};
-use crate::{audio, classify, threads, zips};
+use crate::{audio, classify, ready_kits, threads, zips};
 
 /// How many new sounds are written in one transaction. Few enough that other connections needn't wait long to write.
 const SOUNDS_PER_BATCH: usize = 1000;
@@ -419,14 +419,15 @@ pub fn scan(
         transaction.commit()?;
     }
     update_guesses(conn, &guesser, report)?;
-    update_zips(conn, zip_files, &is_in_unavailable_root, report)?;
+    update_zips(conn, &zip_files, &is_in_unavailable_root, report)?;
+    count_ready_kits(conn, &zip_files, report)?;
     forget_long_missing_sounds(conn)
 }
 
 /// Updates the library's list of zip files. Looks only into those that are new or have changed.
 pub(super) fn update_zips(
     conn: &Connection,
-    zip_files: HashMap<String, FileState>,
+    zip_files: &HashMap<String, FileState>,
     is_in_unavailable_root: &dyn Fn(&str) -> bool,
     report: &mut ScanReport,
 ) -> rusqlite::Result<()> {
@@ -511,6 +512,71 @@ pub(super) fn update_zips(
     transaction.commit()
 }
 
+/// Counts the ready-made kits in the zip files that haven't been looked at for them. That takes longer than to list
+/// their sounds, for each kit has to be read.
+fn count_ready_kits(
+    conn: &Connection,
+    zip_files: &HashMap<String, FileState>,
+    report: &mut ScanReport,
+) -> rusqlite::Result<()> {
+    let mut uncounted_zips: Vec<String> = conn
+        .prepare("SELECT path FROM zips WHERE ready_kits IS NULL AND sounds > 0 AND missing_since IS NULL")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    uncounted_zips.retain(|path| zip_files.contains_key(path));
+    // (A file that can't be read now is looked at again by the next scan.)
+    let count_kits = |_, path: &String| ready_kits::kits_in_zip(Path::new(path)).ok().map(|kits| kits.len());
+    let kit_counts = threads::process_in_parallel(&uncounted_zips, 8, || false, count_kits);
+    let transaction = begin_transaction(conn)?;
+    for (path, kit_count) in uncounted_zips.iter().zip(kit_counts) {
+        // (If reading the kits panicked, it would do so each time.)
+        let Some(kit_count) = kit_count.unwrap_or(Some(0)) else { continue };
+        transaction
+            .execute("UPDATE zips SET ready_kits = ?2 WHERE path = ?1", params![path, kit_count as i64])?;
+        report.changed_zips += usize::from(kit_count > 0);
+    }
+    transaction.commit()
+}
+
+/// The unpacked packs that have ready-made kits in their zip file: by each pack's folder, its zip file. Only those whose
+/// zip file is there now.
+pub fn packs_with_ready_kits(conn: &Connection) -> rusqlite::Result<HashMap<PathBuf, PathBuf>> {
+    let rows = read_zip_rows(conn, "ready_kits > 0 AND missing_since IS NULL")?;
+    let packs = rows.into_iter().filter(|(zip, ..)| zip.is_file()).filter_map(|(zip, contents, _)| {
+        let parent_folder = zip.parent()?;
+        match contents.free_folder_name(&zip, parent_folder) {
+            Err(zips::Error::AlreadyUnpacked(name)) => Some((parent_folder.join(name), zip)),
+            _ => None,
+        }
+    });
+    Ok(packs.collect())
+}
+
+/// Reads the zip files in the library's list for which the SQL `condition` is true: the path of each, what unpacking it
+/// gives, and whether it is new to the user.
+fn read_zip_rows(
+    conn: &Connection,
+    condition: &str,
+) -> rusqlite::Result<Vec<(PathBuf, zips::PackContents, bool)>> {
+    conn.prepare(&format!(
+        "SELECT path, folder, first, original, first_size, sounds, bytes, state = 'new' FROM zips
+         WHERE {condition} ORDER BY path"
+    ))?
+    .query_map([], |row| {
+        let path_at = |column: usize| row.get::<_, String>(column).map(PathBuf::from);
+        let contents = zips::PackContents {
+            pack_name: row.get(1)?,
+            first_path_in_pack: path_at(2)?,
+            first_path_in_zip: path_at(3)?,
+            first_size: row.get::<_, i64>(4)? as u64,
+            sound_count: row.get::<_, i64>(5)? as usize,
+            unpacked_bytes: row.get::<_, i64>(6)? as u64,
+        };
+        Ok((path_at(0)?, contents, row.get(7)?))
+    })?
+    .collect()
+}
+
 /// A zip file in the library's folders that isn't unpacked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaitingZip {
@@ -533,24 +599,8 @@ impl WaitingZip {
 /// The zip files with sounds that the user could unpack: those that are there now, aren't unpacked yet, and that the
 /// user hasn't said no to.
 pub fn waiting_zips(conn: &Connection) -> rusqlite::Result<Vec<WaitingZip>> {
-    let waiting_rows: Vec<(PathBuf, zips::PackContents, bool)> = conn
-        .prepare(
-            "SELECT path, folder, first, original, first_size, sounds, bytes, state = 'new' FROM zips
-             WHERE state IN ('new', 'later') AND sounds > 0 AND missing_since IS NULL",
-        )?
-        .query_map([], |row| {
-            let path_at = |column: usize| row.get::<_, String>(column).map(PathBuf::from);
-            let contents = zips::PackContents {
-                pack_name: row.get(1)?,
-                first_path_in_pack: path_at(2)?,
-                first_path_in_zip: path_at(3)?,
-                first_size: row.get::<_, i64>(4)? as u64,
-                sound_count: row.get::<_, i64>(5)? as usize,
-                unpacked_bytes: row.get::<_, i64>(6)? as u64,
-            };
-            Ok((path_at(0)?, contents, row.get(7)?))
-        })?
-        .collect::<Result<_, _>>()?;
+    let waiting_rows =
+        read_zip_rows(conn, "state IN ('new', 'later') AND sounds > 0 AND missing_since IS NULL")?;
     let mut waiting: Vec<WaitingZip> = waiting_rows
         .into_iter()
         // (The disk that it is on may not be plugged in.)

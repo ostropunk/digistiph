@@ -170,8 +170,11 @@ What `ready_kits` reads from the kits in packs, as found by looking at such file
 | MPC program (`.xpm`) | XML, an `Instrument` for each pad | its `number`, 16 to a bank | the first `SampleName`, without folder or ending |
 
 A preset counts as a kit if its name has the word "kit", or if its sounds are of at least three instruments. The other
-SFZ files are instruments. If a kit is there in several formats, it is given once. Its sounds are looked for by name,
-in folders with the pack's name. The one whose folders are most like those in the kit is taken.
+SFZ files are instruments. If a kit is there in several formats, it is given once. Its sounds are looked for by name
+among the pack's own. The one whose folders are most like those in the kit is taken.
+
+A scan counts the kits in each new zip file (`ready_kits` in the table `zips`), so that the window knows which packs have
+any. The kits themselves are read when the user asks for them.
 
 Not read: MPC1000 programs (`.pgm`), whose sounds have shortened names that the pack's WAV files don't have, and the
 closed formats of Kontakt, Battery, Maschine, Logic, Reason and FL Studio.

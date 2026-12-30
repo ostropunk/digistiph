@@ -1,6 +1,5 @@
 //! Ready-made kits in sample packs: many packs have kits for other samplers and programs beside their sounds. This reads
-//! which sound each of a kit's pads has, and finds those sounds in the library. An experiment, so far only for the
-//! terminal. How the formats are built: docs/specs.md, "Ready-made kits".
+//! which sound each of a kit's pads has, and finds those sounds in the library. How the formats are built: docs/specs.md, "Ready-made kits".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -10,9 +9,11 @@ use std::sync::Arc;
 
 use flate2::read::GzDecoder;
 use roxmltree::{Document, Node, ParsingOptions};
+use rusqlite::Connection;
 use zip::ZipArchive;
 
-use crate::library::{SLOT_COUNT, Sound};
+use crate::library::{self, CollectionKind, SLOT_COUNT, Sound};
+use crate::samplers::Sampler;
 use crate::{audio, classify, fsx, zips};
 
 /// A file with a kit isn't read if it is larger than this, also when unpacked.
@@ -320,12 +321,45 @@ pub fn kits_in_zip(zip: &Path) -> Result<Vec<ReadyKit>, zips::Error> {
     Ok(kits)
 }
 
-/// Finds the kit's sounds in the library: for each slot the id of the sound, or None if the library doesn't have it.
-/// Files with the same name are common. The one whose folders are most like those in the kit counts, and it has to be in
-/// a folder with the pack's name.
-pub fn find_sounds(kit: &ReadyKit, pack_name: &str, sounds: &[Arc<Sound>]) -> BTreeMap<i64, Option<i64>> {
+/// A pack's ready-made kit, and which of its sounds the library has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundKit {
+    pub kit: ReadyKit,
+    /// For each slot the id of its sound, or None if the library doesn't have it.
+    pub sound_ids: BTreeMap<i64, Option<i64>>,
+}
+
+impl FoundKit {
+    pub fn found_count(&self) -> usize {
+        self.sound_ids.values().flatten().count()
+    }
+
+    /// Makes this kit in the library, and gives its id and its name there, which may have got a number. The slots of
+    /// sounds that the library doesn't have stay empty.
+    pub fn make(&self, conn: &Connection, sampler: Sampler) -> rusqlite::Result<(i64, String)> {
+        let name = library::free_collection_name(conn, &self.kit.name)?;
+        let kit_id = library::create_collection(conn, &name, CollectionKind::Kit, sampler)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        for (slot, sound_id) in &self.sound_ids {
+            if let Some(sound_id) = sound_id {
+                library::set_slot(conn, kit_id, *slot, *sound_id)?;
+            }
+        }
+        Ok((kit_id, name))
+    }
+}
+
+/// Reads the kits in a pack, and finds their sounds among `pack_sounds`: the sounds in the library that are from this
+/// pack.
+pub fn find_kits(zip: &Path, pack_sounds: &[Arc<Sound>]) -> Result<Vec<FoundKit>, zips::Error> {
+    let kits = kits_in_zip(zip)?.into_iter();
+    Ok(kits.map(|kit| FoundKit { sound_ids: find_sounds(&kit, pack_sounds), kit }).collect())
+}
+
+/// Files with the same name are common. The one whose folders are most like those in the kit counts.
+fn find_sounds(kit: &ReadyKit, pack_sounds: &[Arc<Sound>]) -> BTreeMap<i64, Option<i64>> {
     let mut sounds_by_name: HashMap<String, Vec<&Arc<Sound>>> = HashMap::new();
-    for sound in sounds {
+    for sound in pack_sounds {
         sounds_by_name.entry(sound.name.to_lowercase()).or_default().push(sound);
     }
     let folder_names = |sound: &Sound| -> Vec<String> {
@@ -337,9 +371,8 @@ pub fn find_sounds(kit: &ReadyKit, pack_name: &str, sounds: &[Arc<Sound>]) -> BT
             pad_sound.0[..pad_sound.0.len() - 1].iter().map(|name| name.to_lowercase()).collect();
         let candidates = sounds_by_name.get(&pad_sound.name().to_lowercase())?.iter();
         let candidates = candidates.map(|sound| (folder_names(sound), sound));
-        let in_pack = candidates.filter(|(folders, _)| folders.contains(&pack_name.to_lowercase()));
         // (Of equally good ones, the first by path.)
-        let best = in_pack.max_by_key(|(folders, sound)| {
+        let best = candidates.max_by_key(|(folders, sound)| {
             let same_at_end =
                 folders.iter().rev().zip(wanted_folders.iter().rev()).take_while(|(a, b)| a == b);
             (same_at_end.count(), std::cmp::Reverse(&sound.path))
@@ -496,11 +529,13 @@ mod tests {
             kits.iter().map(|kit| kit.name.as_str()).collect::<Vec<_>>(),
             ["Clean Kit", "Dirt", "Clean Kit (2)"]
         );
-        let sounds =
-            ["/s/Dust/B/Kick.wav", "/s/Dust/A/Kick.wav", "/s/Rust/WAV/A/Kick.wav", "/s/Rust/WAV/A/Snare.wav"];
-        let sounds: Vec<Arc<Sound>> =
-            sounds.iter().zip(1..).map(|(path, id)| Arc::new(sound_at_path(id, path))).collect();
-        // (The snare is only in another pack.)
-        assert_eq!(find_sounds(&kits[0], "Dust", &sounds), BTreeMap::from([(1, Some(2)), (3, None)]));
+        let sounds: Vec<Arc<Sound>> = ["/s/Dust/B/Kick.wav", "/s/Dust/A/Kick.wav"]
+            .iter()
+            .zip(1..)
+            .map(|(path, id)| Arc::new(sound_at_path(id, path)))
+            .collect();
+        let found_kits = find_kits(&zip_path, &sounds).unwrap();
+        assert_eq!(found_kits[0].sound_ids, BTreeMap::from([(1, Some(2)), (3, None)]));
+        assert_eq!(found_kits[0].found_count(), 1);
     }
 }

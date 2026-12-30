@@ -50,6 +50,8 @@ struct LibraryData {
     previews: HashMap<i64, Vec<PathBuf>>,
     /// Packs in zip files that could be unpacked.
     zips: Vec<library::WaitingZip>,
+    /// The unpacked packs that have ready-made kits in their zip file: by each pack's folder, its zip file.
+    packs_with_ready_kits: HashMap<PathBuf, PathBuf>,
     /// The open kit or pack with its contents. None: nothing is open, or it has been deleted.
     open_collection: Option<(Collection, Vec<CollectionItem>)>,
     /// Folders inside the library's folders that the user has left out of the library.
@@ -87,6 +89,7 @@ fn read_library(
         left_out_folders: library::left_out_folders(&conn)?,
         previews: library::collection_previews(&conn)?,
         zips: library::waiting_zips(&conn)?,
+        packs_with_ready_kits: library::packs_with_ready_kits(&conn)?,
     })
 }
 
@@ -266,6 +269,7 @@ impl Window {
                     roots: vec![],
                     previews: HashMap::new(),
                     zips: vec![],
+                    packs_with_ready_kits: HashMap::new(),
                     open_collection: None,
                 }),
                 filter: RefCell::default(),
@@ -525,6 +529,7 @@ impl Window {
         add_folder_action("open-folder", |w, folder| w.open_in_file_manager(&folder));
         add_folder_action("show-in-files", |w, path| w.show_in_file_manager(&path));
         add_folder_action("kit-from-folder", |w, folder| w.create_kit_from_folder(&folder));
+        add_folder_action("ready-kits", |w, folder| w.choose_ready_kits(folder));
         self.window.add_action(&ui::make_action_with_parameter("open-group", self, |w, id: String| {
             w.toggle_group(id.into())
         }));
@@ -1097,6 +1102,7 @@ impl Window {
         if self.panel.open_collection_id().is_some() {
             add_section(&[(t!("menu.add_to_open"), "win.add-to-open".into())]);
         }
+        self.add_ready_kits_item(&menu, &sound.path);
         add_section(&[
             (t!("menu.kit_from_folder"), ui::action_name_with("win.kit-from-folder", &folder)),
             (t!("menu.only_folder"), ui::action_name_with("win.only-folder", &folder)),

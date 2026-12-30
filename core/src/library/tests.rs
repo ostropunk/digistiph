@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -389,6 +390,48 @@ fn write_zip(path: &Path, files: &[&str]) {
     zip_writer.finish().unwrap();
 }
 
+/// A pack's folder leads to the ready-made kits in its zip file.
+#[test]
+fn packs_with_kits_in_their_zip_files() {
+    use std::io::Write;
+    let library = TestLibrary::new("lib-ready-kits");
+    let path_of = |name: &str| library.root().join(name);
+    let zip_path = path_of("Dust 1.0.zip");
+    write_zip(&zip_path, &["Dust/WAV/Kick.wav", "Dust/WAV/Snare.wav"]);
+    let mut zip_writer =
+        zip::ZipWriter::new_append(std::fs::File::options().read(true).write(true).open(&zip_path).unwrap())
+            .unwrap();
+    zip_writer.start_file("Dust/Clean Kit.sfz", zip::write::SimpleFileOptions::default()).unwrap();
+    zip_writer.write_all(b"<region> sample=WAV/Kick.wav key=1 <region> sample=WAV/Snare.wav key=2").unwrap();
+    zip_writer.finish().unwrap();
+    write_zip(&path_of("Rust.zip"), &["Rust/Kick.wav"]);
+    let packs = || packs_with_ready_kits(&library.conn).unwrap();
+    library.scan();
+    assert_eq!(packs(), HashMap::new());
+    for name in ["Dust 1.0.zip", "Rust.zip"] {
+        crate::zips::unpack(
+            &path_of(name),
+            &library.root(),
+            &Default::default(),
+            &Default::default(),
+            &mut |_, _| (),
+        )
+        .unwrap();
+    }
+    let dust_pack = HashMap::from([(path_of("Dust"), zip_path.clone())]);
+    assert_eq!(packs(), dust_pack);
+    // A library from an earlier version doesn't know about the kits: the next scan looks for them, once.
+    library.scan();
+    library.conn.execute("UPDATE zips SET ready_kits = NULL", []).unwrap();
+    assert_eq!(packs(), HashMap::new());
+    assert_eq!(library.scan().changed_zips, 1);
+    assert_eq!(packs(), dust_pack);
+    assert_eq!(library.scan().changed_zips, 0);
+    // Without the zip file, there are no kits to choose from.
+    std::fs::rename(&zip_path, library.temp_dir.path().join("away.zip")).unwrap();
+    assert_eq!(packs(), HashMap::new());
+}
+
 /// Zip files dropped into a library folder are asked about once: until they are unpacked, or not wanted.
 #[test]
 fn zips_in_the_folders() {
@@ -628,7 +671,7 @@ fn real_zips() {
     let mut files = scan::FoundFiles::default();
     scan::find_files(&zips_folder, &Default::default(), &mut files);
     let (start, mut report) = (Instant::now(), ScanReport::default());
-    scan::update_zips(&library.conn, files.zips, &|_| false, &mut report).unwrap();
+    scan::update_zips(&library.conn, &files.zips, &|_| false, &mut report).unwrap();
     println!("{} zip files in {} ms", report.changed_zips, start.elapsed().as_millis());
     let waiting = waiting_zips(&library.conn).unwrap();
     let (sounds, bytes) = waiting.iter().fold((0, 0), |(sound_count, byte_count), zip| {
