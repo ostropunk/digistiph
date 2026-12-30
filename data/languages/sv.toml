@@ -330,6 +330,9 @@ no_folder = "Digitakt II skapade ingen ny, tom mapp, så inget skickades"
 not_shown = "det skickades, men Digitakt visar det inte"
 not_checked = "Digitakt slutade svara, så det går inte att veta om alla ljud är där"
 
+[mpc]
+name = "MPC One, Live, X, Key"
+
 [mpc_sample]
 name = "MPC Sample"
 template = "Tomt projekt"

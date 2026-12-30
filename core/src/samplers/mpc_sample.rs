@@ -35,20 +35,8 @@ impl SamplerModel for MpcSample {
         WavFormat { rate: 44100, bits: 24 }
     }
 
-    /// Keeps only characters that are sure to show on it: "å" becomes "a", and other unusual characters become "-".
     fn safe_name(&self, name: &str) -> String {
-        let is_accent_mark = |character: &char| ('\u{300}'..='\u{36f}').contains(character);
-        let decomposed = glib::normalize(name, glib::NormalizeMode::Default);
-        let without_accents = decomposed.chars().filter(|character| !is_accent_mark(character));
-        export::safe_file_name(
-            &without_accents
-                .map(
-                    |character| {
-                        if character == ' ' || character.is_ascii_graphic() { character } else { '-' }
-                    },
-                )
-                .collect::<String>(),
-        )
+        ascii_name(name)
     }
 
     fn is_card(&self, folder: &Path) -> bool {
@@ -81,6 +69,17 @@ impl SamplerModel for MpcSample {
             },
         })
     }
+}
+
+/// The name with only characters that are sure to show on an MPC: "å" becomes "a", and other unusual characters become
+/// "-".
+pub(super) fn ascii_name(name: &str) -> String {
+    let is_accent_mark = |character: &char| ('\u{300}'..='\u{36f}').contains(character);
+    let shown_char =
+        |character: char| if character == ' ' || character.is_ascii_graphic() { character } else { '-' };
+    let decomposed = glib::normalize(name, glib::NormalizeMode::Default);
+    let without_accents = decomposed.chars().filter(|character| !is_accent_mark(character));
+    export::safe_file_name(&without_accents.map(shown_char).collect::<String>())
 }
 
 /// How many lines of text come before the JSON.

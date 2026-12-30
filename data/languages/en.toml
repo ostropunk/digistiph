@@ -329,6 +329,9 @@ no_folder = "the Digitakt II didn't make a new, empty folder, so nothing was sen
 not_shown = "it was sent, but the Digitakt doesn't show it"
 not_checked = "the Digitakt stopped answering, so it isn't known whether all sounds are there"
 
+[mpc]
+name = "MPC One, Live, X, Key"
+
 [mpc_sample]
 name = "MPC Sample"
 template = "Empty Project"

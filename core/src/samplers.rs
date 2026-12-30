@@ -1,9 +1,11 @@
-//! The samplers that kits and packs are made for. Each has a file of its own in `samplers/`, with all that Digistiph
-//! knows about it; the rest of the program only uses `Sampler`. To add one, write its `Device` and put it in
-//! `DEVICES`. Nothing here depends on the window.
+//! The samplers that kits and packs are made for, and the formats of programs that play them. Each has a file of its own
+//! in `samplers/`, with all that Digistiph knows about it; the rest of the program only uses `Sampler`. To add one, write
+//! its `SamplerModel` and put it in `SAMPLER_MODELS`. Nothing here depends on the window.
 
 mod digitakt_2;
+mod mpc;
 pub mod mpc_sample;
+mod sfz;
 
 use std::io::Read;
 use std::ops::Deref;
@@ -16,7 +18,8 @@ use crate::fsx;
 use crate::library::CollectionKind;
 
 /// All samplers that Digistiph knows. The first is used for a kit or pack that doesn't say which one it is for.
-const SAMPLER_MODELS: &[&dyn SamplerModel] = &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample];
+const SAMPLER_MODELS: &[&dyn SamplerModel] =
+    &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample, &mpc::Mpc, &sfz::Sfz];
 
 /// Any error, to be shown to the user as text.
 pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -66,10 +69,22 @@ pub trait SamplerModel: Sync {
         None
     }
 
+    /// The file that makes a folder of sounds a kit, for a sampler whose kits are such folders. `name`: the name of the
+    /// folder.
+    fn kit_file(&self, _name: &str, _sounds: &[WrittenSound]) -> Option<KitFile> {
+        None
+    }
+
     /// What sends sounds straight to the sampler. None if that can't be done on this computer.
     fn connection(&self) -> Option<Box<dyn SamplerConnection>> {
         None
     }
+}
+
+/// A file that says which sound each pad of a kit has. It lies among the sounds.
+pub struct KitFile {
+    pub file_name: String,
+    pub bytes: Vec<u8>,
 }
 
 /// An empty project that the user has saved on their own sampler: Digistiph makes projects by adding sounds to it.
@@ -163,7 +178,7 @@ pub struct SendResult {
     pub was_stopped: bool,
 }
 
-/// One of the samplers in `DEVICES`. It has all the methods of `Device`.
+/// One of the samplers in `SAMPLER_MODELS`. It has all the methods of `SamplerModel`.
 #[derive(Clone, Copy)]
 pub struct Sampler(&'static dyn SamplerModel);
 

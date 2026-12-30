@@ -1,5 +1,5 @@
-//! Exports a kit or a pack: as a folder of numbered WAV files in the format of its sampler, or as a project that the
-//! sampler can open. The user's own sound files are only read.
+//! Exports a kit or a pack: as a folder of numbered WAV files in the format of its sampler, for some samplers with a file
+//! that makes the folder a kit, or as a project that the sampler can open. The user's own sound files are only read.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,6 +13,7 @@ use crate::samplers::{AnyError, ProjectBuilder, Sampler, WavFormat};
 /// Where an export goes: a new folder, that has been made already.
 pub struct Destination {
     sampler: Sampler,
+    kind: CollectionKind,
     /// The new folder for the sounds.
     pub folder: PathBuf,
     /// If it becomes a project: the path of the project's file, and what builds that file.
@@ -112,7 +113,9 @@ impl Destination {
             let folder =
                 parent.join(project.as_ref().map_or(name.clone(), |project| project.folder_name(&name)));
             match std::fs::create_dir(&folder) {
-                Ok(()) => return Ok(Destination { sampler, folder, project: project_file.zip(project) }),
+                Ok(()) => {
+                    return Ok(Destination { sampler, kind, folder, project: project_file.zip(project) });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.into()),
             }
@@ -136,7 +139,7 @@ pub fn export_sounds(
     should_stop: &AtomicBool,
     progress: &mut dyn FnMut(usize, usize),
 ) -> ExportResult {
-    let Destination { sampler, folder, project } = destination;
+    let Destination { sampler, kind, folder, project } = destination;
     // (On four threads at most, for a long sound takes much memory.)
     let thread_count = std::thread::available_parallelism().map_or(2, |cores| cores.get().clamp(1, 4));
     let next_index = AtomicUsize::new(0);
@@ -175,6 +178,13 @@ pub fn export_sounds(
             Ok(sound) => written.push(sound),
             Err(e) => failed.push((fsx::name_of(&sounds[index].1), e.to_string())),
         }
+    }
+    if kind == CollectionKind::Kit
+        && !written.is_empty()
+        && let Some(kit_file) = sampler.kit_file(&fsx::name_of(&folder), &written)
+        && let Err(e) = fsx::write_new(&folder.join(&kit_file.file_name), &kit_file.bytes)
+    {
+        failed.push((kit_file.file_name, e.to_string()));
     }
     let mut shown_folder = folder.clone();
     if let Some((file, project)) = project.filter(|_| !written.is_empty()) {
@@ -274,6 +284,42 @@ mod tests {
         assert_eq!(audio::read_info(&stereo_export.folder.join("01 BD 909.wav")).unwrap().channels, Some(2));
         // If no sound could be exported, no empty folder is left.
         assert!(!export_kit(&sounds[2..], &parent, "None", ChannelMode::Mono).folder.exists());
+    }
+
+    /// A kit file is written for a kit, and what is in it is what Digistiph itself reads from the kits in packs.
+    #[test]
+    fn a_kit_with_a_kit_file() {
+        let temp_dir = TempDir::new("export-kit-file");
+        let kick_file = temp_dir.path().join("Kick på.wav");
+        std::fs::write(&kick_file, audio::to_wav_16(&tone(48000, 1, 0.2, 60.0))).unwrap();
+        let sounds = [(1, kick_file.clone()), (4, kick_file)];
+        for (saved_name, ending) in [("sfz", "sfz"), ("mpc", "xpm")] {
+            let sampler = Sampler::from_saved_name(saved_name).unwrap();
+            let export = |kind: CollectionKind| {
+                let library = temp_dir.path().join("library.db");
+                let destination =
+                    Destination::create(&temp_dir.path().join(saved_name), "Kit", kind, sampler, &library);
+                let should_stop = AtomicBool::new(false);
+                export_sounds(
+                    &sounds,
+                    destination.unwrap(),
+                    ChannelMode::AsTheyAre,
+                    &should_stop,
+                    &mut |_, _| {},
+                )
+            };
+            let exported = export(CollectionKind::Kit);
+            assert_eq!((exported.sound_count, exported.failed.len()), (2, 0));
+            let kit =
+                crate::ready_kits::read_kit_file(&exported.folder.join(format!("Kit.{ending}"))).unwrap();
+            assert_eq!(kit.keys().copied().collect::<Vec<_>>(), [1, 4]);
+            for sound in kit.values() {
+                assert!(exported.folder.join(format!("{}.wav", sound.name())).is_file(), "{sound:?}");
+            }
+            // The second folder has another name, and so has its file. A pack is only sounds.
+            assert!(export(CollectionKind::Kit).folder.join(format!("Kit 2.{ending}")).is_file());
+            assert_eq!(std::fs::read_dir(export(CollectionKind::Pack).folder).unwrap().count(), 2);
+        }
     }
 
     #[test]

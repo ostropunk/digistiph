@@ -382,6 +382,14 @@ fn find_sounds(kit: &ReadyKit, pack_sounds: &[Arc<Sound>]) -> BTreeMap<i64, Opti
     kit.sounds.iter().map(|(slot, sound)| (*slot, find_sound(sound))).collect()
 }
 
+/// The sounds of a kit file on the disk, by slot.
+#[cfg(test)]
+pub fn read_kit_file(path: &Path) -> Option<BTreeMap<i64, PadSound>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let pads = if fsx::has_ending(path, &["sfz"]) { read_sfz(&text, &[]) } else { read_mpc_program(&text) };
+    to_kit("Kit".into(), pads?).map(|kit| kit.sounds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
