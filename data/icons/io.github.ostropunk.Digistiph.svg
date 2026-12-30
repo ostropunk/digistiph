@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- A dinner jacket whose shirt front is a cocktail glass, for a digestif, and whose bow tie is a sound wave.
+       Made for Digistiph, and under the same licence (MIT). -->
+  <defs>
+    <clipPath id="tile"><rect x="6" y="6" width="116" height="116" rx="27"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <!-- The jacket and its lapels. -->
+    <rect width="128" height="128" fill="#5b78c9"/>
+    <path d="M6 -6 L62 98 Q50 92 40 78 Q34 84 28 80 Q8 58 -4 34 V-6 Z M122 -6 L66 98 Q78 92 88 78 Q94 84 100 80 Q120 58 132 34 V-6 Z" fill="#8faaec"/>
+    <!-- The shirt front, which is a glass, and the drink in it. -->
+    <path d="M12 -8 L55 81 Q64 98 73 81 L116 -8 Z M59 84 H69 V104 H59 Z" fill="#fff9ec"/>
+    <rect x="37" y="102" width="54" height="12" rx="6" fill="#fff9ec"/>
+    <path d="M51.5 63 H76.5 L64 85 Z" fill="#ffc44d" stroke="#ffc44d" stroke-width="7" stroke-linejoin="round"/>
+    <g fill="#fff9ec"><circle cx="60.5" cy="67" r="2.9"/><circle cx="67.5" cy="73" r="2.3"/><circle cx="63.5" cy="80" r="1.7"/></g>
+    <!-- The bow tie, which is a sound wave. -->
+    <g fill="#e08a1e">
+      <rect x="46.6" y="26.8" width="8.8" height="20" rx="4.4"/>
+      <rect x="72.6" y="26.8" width="8.8" height="20" rx="4.4"/>
+      <rect x="36.7" y="21.8" width="8.8" height="30" rx="4.4"/>
+      <rect x="82.5" y="21.8" width="8.8" height="30" rx="4.4"/>
+      <rect x="26.8" y="16.3" width="8.8" height="41" rx="4.4"/>
+      <rect x="92.4" y="16.3" width="8.8" height="41" rx="4.4"/>
+      <rect x="16.9" y="19.3" width="8.8" height="35" rx="4.4"/>
+      <rect x="102.3" y="19.3" width="8.8" height="35" rx="4.4"/>
+    </g>
+    <g fill="#ffc44d">
+      <rect x="46.6" y="24" width="8.8" height="20" rx="4.4"/>
+      <rect x="72.6" y="24" width="8.8" height="20" rx="4.4"/>
+      <rect x="36.7" y="19" width="8.8" height="30" rx="4.4"/>
+      <rect x="82.5" y="19" width="8.8" height="30" rx="4.4"/>
+      <rect x="26.8" y="13.5" width="8.8" height="41" rx="4.4"/>
+      <rect x="92.4" y="13.5" width="8.8" height="41" rx="4.4"/>
+      <rect x="16.9" y="16.5" width="8.8" height="35" rx="4.4"/>
+      <rect x="102.3" y="16.5" width="8.8" height="35" rx="4.4"/>
+    </g>
+    <g fill="#ffebc2"><rect x="28.6" y="19" width="2.8" height="9" rx="1.4"/><rect x="94.2" y="19" width="2.8" height="9" rx="1.4"/></g>
+    <rect x="56.5" y="25.5" width="15" height="22" rx="6.5" fill="#a85e0c"/>
+    <rect x="56.5" y="22.8" width="15" height="21.5" rx="6.5" fill="#e08a1e"/>
+  </g>
+</svg>

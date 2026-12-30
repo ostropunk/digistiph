@@ -49,5 +49,7 @@ package() {
   install -Dm755 target/release/digistiph "$pkgdir/usr/bin/digistiph"
   install -Dm644 data/io.github.ostropunk.Digistiph.desktop \
     "$pkgdir/usr/share/applications/io.github.ostropunk.Digistiph.desktop"
+  install -Dm644 data/icons/io.github.ostropunk.Digistiph.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.ostropunk.Digistiph.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

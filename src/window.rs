@@ -1230,7 +1230,7 @@ impl Window {
     fn show_about(&self) {
         let about_dialog = adw::AboutDialog::builder()
             .application_name("Digistiph")
-            .application_icon("audio-x-generic")
+            .application_icon(crate::APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
             .comments(t!("about.comments"))
             .license_type(gtk::License::MitX11)

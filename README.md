@@ -1,5 +1,7 @@
 # Digistiph
 
+<img src="data/icons/io.github.ostropunk.Digistiph.svg" width="128" alt="Digistiph's icon: a dinner jacket with a cocktail glass for a shirt front, and a bow tie that is a sound wave">
+
 Digistiph finds, sorts and plays samples on Linux and Mac, and builds kits and packs for the Elektron Digitakt II and
 the Akai MPC Sample.
 
