@@ -29,6 +29,8 @@ const MAX_KEPT_COVERS: usize = 500;
 /// The most pixels that a kept cover is wide or high: twice the tile's height, so that it is sharp on a screen with
 /// double resolution too.
 const COVER_SIZE: i32 = 2 * picture::HEIGHT;
+/// A picture with more pixels than this isn't read as a cover.
+const MAX_COVER_PIXELS: u64 = 100_000_000;
 /// The most covers on one tile.
 const MAX_COVERS_ON_TILE: usize = 6;
 /// The outline of each channel. Empty for a file that can't be read.
@@ -71,6 +73,14 @@ fn read_covers(folder: &Path, shared: &SharedCovers) -> Vec<gdk::Texture> {
     evenly_spaced(&files, MAX_COVERS_ON_TILE).filter_map(|file| read_cover(file.clone(), shared)).collect()
 }
 
+/// Whether the picture isn't too large to read. A small file can say that it is a huge picture, and GDK's own library
+/// ends the whole program if there isn't room for it.
+fn has_readable_size(file: &Path) -> bool {
+    let reader = image::ImageReader::open(file).and_then(|reader| reader.with_guessed_format());
+    let size = reader.ok().and_then(|reader| reader.into_dimensions().ok());
+    size.is_some_and(|(width, height)| u64::from(width) * u64::from(height) <= MAX_COVER_PIXELS)
+}
+
 /// Reads a picture with GDK's own library. It is quick with large JPEG pictures, but which formats it knows depends on the
 /// system: in the Mac app only JPEG and PNG are certain.
 fn load_with_gdk_pixbuf(file: &Path) -> Option<gdk::Texture> {
@@ -98,6 +108,9 @@ fn read_cover(file: PathBuf, shared: &SharedCovers) -> Option<gdk::Texture> {
         lock_mutex(&shared.by_file).get(&file).filter(|(known_modified, _)| *known_modified == modified)
     {
         return Some(cover.clone());
+    }
+    if !has_readable_size(&file) {
+        return None;
     }
     let cover = load_with_gdk_pixbuf(&file).or_else(|| load_with_image_crate(&file))?;
     let mut kept_covers = lock_mutex(&shared.by_file);
@@ -596,6 +609,22 @@ mod tests {
         pixbuf.savev(file, "png", &[]).unwrap();
     }
 
+    /// The beginning of a PNG file that says it is `side` pixels wide and high.
+    fn huge_png(side: u32) -> Vec<u8> {
+        let mut small_png = std::io::Cursor::new(vec![]);
+        image::GrayImage::new(1, 1).write_to(&mut small_png, image::ImageFormat::Png).unwrap();
+        let mut bytes = small_png.into_inner();
+        // (The width and height are at bytes 16 to 23, after the word IHDR, and a checksum of both comes at byte 29.)
+        bytes[16..20].copy_from_slice(&side.to_be_bytes());
+        bytes[20..24].copy_from_slice(&side.to_be_bytes());
+        let checksum = bytes[12..29].iter().fold(u32::MAX, |crc, byte| {
+            (0..8)
+                .fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg()))
+        });
+        bytes[29..33].copy_from_slice(&(!checksum).to_be_bytes());
+        bytes
+    }
+
     /// Each format that counts as a cover is read, also where GDK's library doesn't know it, and by its contents: the
     /// ending of the name may be wrong.
     #[test]
@@ -625,6 +654,11 @@ mod tests {
         let no_picture = temp_dir.path().join("Cover.png");
         std::fs::write(&no_picture, "no picture").unwrap();
         assert!(read_cover(no_picture, &SharedCovers::default()).is_none());
+        // A small file with a picture that would take 2.7 GB.
+        let huge_picture = temp_dir.path().join("Huge.png");
+        std::fs::write(&huge_picture, huge_png(30_000)).unwrap();
+        assert!(!has_readable_size(&huge_picture));
+        assert!(read_cover(huge_picture, &SharedCovers::default()).is_none());
     }
 
     #[test]

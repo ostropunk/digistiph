@@ -149,6 +149,9 @@ Three packs are unpacked at a time. Room on the disk is reserved for each before
 is unpacked into a hidden folder, which gets its real name when all is there. If Digistiph is stopped in the middle, a
 scan removes the hidden folder after a day.
 
+The pack's cover is unpacked too, if there is one of at most 50 MB. A picture that belongs to only some of the pack's
+sounds isn't taken. If the picture is damaged, the sounds are unpacked without it.
+
 ## Where things are
 
 | What | Where |
@@ -175,6 +178,8 @@ that is gone is forgotten after 30 days, unless the user has sorted, tagged or m
 - Of a sound longer than 10 minutes, Digistiph plays the first 10 minutes. It can't be exported or sent.
 - Zip files are not trusted. Digistiph skips links and paths that lead out of the pack's folder, and unpacks no more
   of a file than the zip file says it has.
+- A picture with more than 100 million pixels isn't read as a cover. A small file can hold such a picture, and reading
+  it would take all memory.
 
 ## Speed
 

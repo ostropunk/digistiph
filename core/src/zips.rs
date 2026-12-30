@@ -174,26 +174,40 @@ fn choose_files(sounds: Vec<(usize, Vec<String>, u64)>) -> (Option<String>, Vec<
 const MAX_COVER_BYTES: u64 = 50_000_000;
 
 /// Chooses the pack's cover among `pictures`: one whose name says that it is a cover, or else one that is named as the
-/// pack. Each has its index, its path in the zip file and its size. `sound_paths` has the paths in the zip file of the
-/// sounds that are unpacked. A picture that belongs to only some of those is left out: it is the cover of a part.
-fn choose_cover(
+/// pack. Each has its index, its path in the zip file and its size. `wanted_sounds` has the paths in the zip file of the
+/// sounds that are unpacked, and `all_sounds` those of the others too. A picture that belongs to only some of the sounds
+/// is left out: it is the cover of a part.
+fn choose_cover<'a>(
     pictures: Vec<(usize, PathBuf, u64)>,
     pack_name: &str,
-    sound_paths: &[&Path],
+    wanted_sounds: &[&Path],
+    all_sounds: impl Iterator<Item = &'a Path>,
 ) -> Option<WantedFile> {
     let lowercase_words = |name: &str| -> Vec<String> {
         classify::split_words(name).iter().map(|word| word.to_lowercase()).collect()
     };
     let pack_words = lowercase_words(pack_name);
-    let has_pack_name = |path: &Path| lowercase_words(&fsx::stem_of(path)) == pack_words;
+    let has_pack_name =
+        |path: &Path| !pack_words.is_empty() && lowercase_words(&fsx::stem_of(path)) == pack_words;
+    let mut folders_with_sounds = HashSet::new();
+    for sound in all_sounds {
+        // (Once a folder is there, so are those around it.)
+        let _ = sound.ancestors().skip(1).take_while(|folder| folders_with_sounds.insert(*folder)).count();
+    }
+    let mut innermost_common_folder = wanted_sounds.first()?.parent()?;
+    for sound in wanted_sounds {
+        while !sound.starts_with(innermost_common_folder) {
+            innermost_common_folder = innermost_common_folder.parent()?;
+        }
+    }
     // (The nearest folder around the picture that has sounds has to have them all. Covers are often in "Docs".)
     let is_for_whole_pack = |path: &Path| {
-        let sound_count_in =
-            |folder: &Path| sound_paths.iter().filter(|sound| sound.starts_with(folder)).count();
-        path.ancestors().skip(1).map(sound_count_in).find(|count| *count > 0) == Some(sound_paths.len())
+        let nearest_folder = path.ancestors().skip(1).find(|folder| folders_with_sounds.contains(folder));
+        nearest_folder.is_some_and(|folder| innermost_common_folder.starts_with(folder))
     };
     let ranked_pictures = pictures.into_iter().filter_map(|(index, path, size)| {
-        let rank = covers::cover_word_rank(&path).or_else(|| has_pack_name(&path).then_some(usize::MAX))?;
+        let rank = covers::cover_word_rank(&path)
+            .or_else(|| has_pack_name(&path).then_some(covers::PACK_NAME_RANK))?;
         let is_suitable = (1..=MAX_COVER_BYTES).contains(&size) && is_for_whole_pack(&path);
         is_suitable.then(|| ((rank, path.components().count(), path), index, size))
     });
@@ -312,7 +326,12 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
         if !is_sound && !covers::is_picture(name) {
             continue;
         }
-        let entry = archive.by_index_raw(index)?;
+        let entry = match archive.by_index_raw(index) {
+            Ok(entry) => entry,
+            Err(e) if is_sound => return Err(e.into()),
+            // (A damaged picture is no reason to do without the sounds.)
+            Err(_) => continue,
+        };
         let is_file = !entry.is_dir() && !entry.is_symlink();
         let Some(names) = entry.enclosed_name().filter(|_| is_file).and_then(|path| plain_names(&path))
         else {
@@ -334,7 +353,7 @@ fn open_zip(zip: &Path) -> Result<OpenedZip, Error> {
     let first_file = wanted_files.first().ok_or(Error::NoSounds)?;
     let pack_name = top_folder.unwrap_or_else(|| name_of_zip(zip));
     let sound_paths: Vec<&Path> = wanted_files.iter().map(|file| paths[&file.index].as_path()).collect();
-    let cover = choose_cover(pictures, &pack_name, &sound_paths);
+    let cover = choose_cover(pictures, &pack_name, &sound_paths, paths.values().map(PathBuf::as_path));
     let contents = PackContents {
         pack_name,
         sound_count: wanted_files.len(),
@@ -488,10 +507,10 @@ pub fn unpack(
         let target = unfinished.path().join(&cover.path_in_pack);
         match unpack_file(&mut archive, &cover, &target, should_stop, &mut add_progress) {
             Err(Error::Stopped) => return Err(Error::Stopped),
-            // (A damaged picture is no reason to do without the sounds.)
             Err(e) => {
                 glib::g_debug!("digistiph", "no cover from {}: {e}", zip.display());
-                std::fs::remove_file(&target)?;
+                // (It isn't there if it couldn't be made, for example because a folder has its name.)
+                let _ = std::fs::remove_file(&target);
             }
             Ok(()) => {}
         }
@@ -818,6 +837,41 @@ mod tests {
             ("Dust Drums/Cover.jpg", b""),
         ];
         assert_eq!(unpacked_cover("not-covers", &not_covers), None);
+        // The front comes before the back.
+        let sides: [(&str, &[u8]); 2] =
+            [("Dust Drums/Back Cover.jpg", b"back"), ("Dust Drums/Front Cover.jpg", b"front")];
+        assert_eq!(unpacked_cover("sides", &sides), cover("Cover.jpg", b"front"));
+        assert_eq!(unpacked_cover("back", &sides[..1]), cover("Cover.jpg", b"back"));
+    }
+
+    /// The cover of a part whose sounds are left out isn't the pack's. Names without letters are no pack's name. A folder
+    /// that has the cover's name keeps its sounds.
+    #[test]
+    fn covers_in_odd_packs() {
+        let temp_dir = TempDir::new("zip-odd-covers");
+        let (zip, packs_folder) = (temp_dir.path().join("x.zip"), temp_dir.path().join("Packs"));
+        let kontakt_cover = ("P/Kontakt/Cover.jpg", &b"part"[..]);
+        make_zip(
+            &zip,
+            &[("P/a.wav", b"1"), ("P/Kontakt/a.wav", b"1"), kontakt_cover, ("P/Artwork.jpg", b"whole")],
+        );
+        let pack = unpack_one(&zip, &packs_folder).unwrap();
+        assert_eq!(std::fs::read(pack.folder.join("Cover.jpg")).unwrap(), b"whole");
+        make_zip(&zip, &[("!!!/a.wav", b"1"), ("!!!/---.jpg", b"x")]);
+        assert_eq!(files_below(&unpack_one(&zip, &packs_folder).unwrap().folder), ["a.wav"]);
+        make_zip(&zip, &[("Q/Cover.jpg/a.wav", b"1"), ("Q/Artwork.jpg", b"x")]);
+        assert_eq!(files_below(&unpack_one(&zip, &packs_folder).unwrap().folder), ["Cover.jpg/a.wav"]);
+    }
+
+    /// Many pictures and many sounds: choosing the cover doesn't take longer for each picture the more sounds there are.
+    #[test]
+    fn a_cover_among_many() {
+        let sounds: Vec<PathBuf> = (0..60_000).map(|i| format!("P/WAV/{}/{i}.wav", i % 100).into()).collect();
+        let sound_paths: Vec<&Path> = sounds.iter().map(PathBuf::as_path).collect();
+        let pictures = (0..5_000).map(|i| (i, format!("P/Docs/{i}/Cover.jpg").into(), 1)).collect();
+        let start = std::time::Instant::now();
+        assert!(choose_cover(pictures, "P", &sound_paths, sound_paths.iter().copied()).is_some());
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -831,10 +885,19 @@ mod tests {
             writer.write_all(bytes).unwrap();
         }
         writer.finish().unwrap();
-        let mut bytes = std::fs::read(&zip).unwrap();
-        let start = bytes.windows(5).position(|part| part == b"COVER").unwrap();
-        bytes[start] = b'X';
-        std::fs::write(&zip, bytes).unwrap();
+        let good_bytes = std::fs::read(&zip).unwrap();
+        let damage = |part: &[u8]| {
+            let mut bytes = good_bytes.clone();
+            let start = bytes.windows(part.len()).rposition(|window| window == part).unwrap();
+            bytes[start] = b'X';
+            std::fs::write(&zip, bytes).unwrap();
+        };
+        // What is damaged is the picture, or what the zip file says before it.
+        damage(b"COVER");
+        assert_eq!(unpack_one(&zip, &packs_folder).unwrap().sound_count, 1);
+        assert_eq!(files_below(&packs_folder), ["P/a.wav"]);
+        let packs_folder = temp_dir.path().join("Packs 2");
+        damage(b"PK\x03\x04");
         assert_eq!(unpack_one(&zip, &packs_folder).unwrap().sound_count, 1);
         assert_eq!(files_below(&packs_folder), ["P/a.wav"]);
     }

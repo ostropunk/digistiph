@@ -22,11 +22,17 @@ pub fn is_picture(path: &Path) -> bool {
     fsx::has_ending(path, PICTURE_ENDINGS)
 }
 
-/// Where in `COVER_WORDS` the first word is that a picture's name has. None if it has none of them.
+/// How well a picture's name says that it is a cover: 0 is best. None if it doesn't say so. A back cover comes after all
+/// others, and after `PACK_NAME_RANK`.
 pub fn cover_word_rank(picture: &Path) -> Option<usize> {
     let words = classify::split_words(picture.file_stem()?.to_str()?);
-    COVER_WORDS.iter().position(|cover_word| words.iter().any(|word| word.eq_ignore_ascii_case(cover_word)))
+    let has_word = |cover_word: &str| words.iter().any(|word| word.eq_ignore_ascii_case(cover_word));
+    let rank = COVER_WORDS.iter().position(|cover_word| has_word(cover_word))?;
+    Some(if has_word("back") { PACK_NAME_RANK + 1 + rank } else { rank })
 }
+
+/// The rank of a picture that has the name of its pack, and none of the words for a cover.
+pub const PACK_NAME_RANK: usize = COVER_WORDS.len();
 
 /// Reads a folder. Gives its cover, if there is a picture whose name says that it is one, and the folders in it, sorted
 /// by name.
@@ -83,6 +89,7 @@ mod tests {
         };
         make_file("Pack 10/Cover.png");
         make_file("Pack 2/Cover.png");
+        make_file("Pack 2/Back Cover.png");
         make_file("Pack 2/Extra/Cover.png");
         make_file("Shop/Pack 3/Cover.png");
         make_file(".Hidden/Cover.png");
@@ -97,6 +104,10 @@ mod tests {
         };
         assert_eq!(packs_with_covers(&[], 100), ["Pack 2", "Pack 10", "Pack 3"]);
         assert_eq!(packs_with_covers(&["Pack 2", "Shop"], 100), ["Pack 10"]);
+        assert_eq!(
+            find_cover_and_folders(&temp_dir.path().join("Pack 2")).0,
+            Some(temp_dir.path().join("Pack 2/Cover.png"))
+        );
         // A large folder doesn't keep the others from being looked in.
         (0..20).for_each(|i| std::fs::create_dir_all(temp_dir.path().join(format!("Aaa/{i}"))).unwrap());
         assert_eq!(packs_with_covers(&[], 10), ["Pack 2", "Pack 10"]);
