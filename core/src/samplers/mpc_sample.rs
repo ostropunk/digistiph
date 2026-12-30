@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::{AnyError, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, SamplerModel, WavFormat};
-use crate::export::{self, WrittenSound};
+use super::{
+    AnyError, MAX_PROJECT_BYTES, ProjectBuilder, ProjectTemplate, SamplerModel, WavFormat, ascii_name,
+};
+use crate::export::WrittenSound;
 use crate::fsx;
 use crate::library::CollectionKind;
 
@@ -69,17 +71,6 @@ impl SamplerModel for MpcSample {
             },
         })
     }
-}
-
-/// The name with only characters that are sure to show on an MPC: "å" becomes "a", and other unusual characters become
-/// "-".
-pub(super) fn ascii_name(name: &str) -> String {
-    let is_accent_mark = |character: &char| ('\u{300}'..='\u{36f}').contains(character);
-    let shown_char =
-        |character: char| if character == ' ' || character.is_ascii_graphic() { character } else { '-' };
-    let decomposed = glib::normalize(name, glib::NormalizeMode::Default);
-    let without_accents = decomposed.chars().filter(|character| !is_accent_mark(character));
-    export::safe_file_name(&without_accents.map(shown_char).collect::<String>())
 }
 
 /// How many lines of text come before the JSON.

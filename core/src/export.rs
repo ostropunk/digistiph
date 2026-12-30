@@ -179,12 +179,15 @@ pub fn export_sounds(
             Err(e) => failed.push((fsx::name_of(&sounds[index].1), e.to_string())),
         }
     }
-    if kind == CollectionKind::Kit
-        && !written.is_empty()
-        && let Some(kit_file) = sampler.kit_file(&fsx::name_of(&folder), &written)
-        && let Err(e) = fsx::write_new(&folder.join(&kit_file.file_name), &kit_file.bytes)
-    {
-        failed.push((kit_file.file_name, e.to_string()));
+    if kind == CollectionKind::Kit && !written.is_empty() {
+        let name = fsx::name_of(&folder);
+        let result = sampler.kit_file(&name, &folder, &written).and_then(|kit_file| match kit_file {
+            Some(kit_file) => Ok(fsx::write_new(&folder.join(kit_file.file_name), &kit_file.bytes)?),
+            None => Ok(()),
+        });
+        if let Err(e) = result {
+            failed.push((name, e.to_string()));
+        }
     }
     let mut shown_folder = folder.clone();
     if let Some((file, project)) = project.filter(|_| !written.is_empty()) {

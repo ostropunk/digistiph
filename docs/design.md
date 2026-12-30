@@ -149,7 +149,7 @@ of any length that you make yourself, not a sample pack from a shop. Kits and pa
 a note of where they are.
 
 Make one with **New Kit…** or **New Pack…** under the **+** button. It opens at the right side of the window. **For**,
-below the sounds, says which sampler it is for: the Digitakt II or the MPC Sample. That decides the format of an
+below the sounds, says which sampler or format it is for (see "Exporting"). That decides the format of an
 export, and whether Digistiph can send the sounds to the sampler. A new kit or pack is for the sampler that you chose
 last.
 
@@ -207,6 +207,9 @@ Digistiph makes a new folder there, with the name of the kit or pack and a WAV f
 | --- | --- |
 | Digitakt II | 16 bits, 48 kHz |
 | MPC Sample | 24 bits, 44.1 kHz |
+| MPC One, Live, X, Key | 24 bits, 44.1 kHz |
+| Polyend Tracker | 16 bits, 44.1 kHz |
+| SFZ | 24 bits, 44.1 kHz |
 
 The files are numbered in order, such as `01 Kick.wav`. In a kit, the number is the slot.
 
@@ -215,6 +218,27 @@ name. A project on the Digitakt II has room for 1016 sounds. If you export more,
 
 If you export to a folder in the library, Digistiph leaves the new folder out of the library, so that the sounds don't
 show twice. **Folders…** in the menu lists it, and can take it back in.
+
+### Kits as one file to load
+
+For some samplers, a kit also gets a file that loads all of it at once. It is in the kit's folder, beside the sounds:
+
+| For | File | Slot 1 is |
+| --- | --- | --- |
+| MPC One, Live, X, Key | `Name.xpm`, a drum program | the first pad, A01 |
+| Polyend Tracker | `Name.pti`, an instrument | the first slice |
+| SFZ | `Name.sfz`, for samplers and players that read SFZ | the key C1 (note 36, which some programs call C2) |
+
+Keep the MPC's and SFZ's files in the same folder as the sounds. The Tracker's has the sounds inside it, so it can be
+moved alone. The files for the MPC and the Tracker haven't been tried on real ones yet.
+
+**On a Tracker:** choose the memory card itself as the folder, and Digistiph puts the kit in `Samples`. Load the `.pti`
+file as an instrument. It is in the play mode Beat Slice, where each note plays one sound. An empty slot between two
+sounds is a silent slice, so the numbers stay the same as in Digistiph. The same file is for the first Tracker, the
+Mini and the Tracker+, with Polyend's own firmware or the Community Edition.
+
+If any sound in the kit is stereo, the whole instrument is. The first Tracker plays stereo only with the Community
+Edition 1.1 or later. For its own firmware, choose Mono when you export.
 
 ### Kits for the MPC Sample
 
@@ -284,8 +308,8 @@ You can list and export kits and packs without opening the window:
 - `digistiph export NAME FOLDER` exports one of them into a new folder in FOLDER.
 
 If a name has spaces, put it in quotes: `digistiph export "My Kit" ~/Music`. The export is for the kit's own sampler.
-For the other one, add `--for mpc-sample` or `--for digitakt-2`. The sounds become mono or stereo, or stay as they
-are, as you chose last in the window. If you stop the export with Ctrl+C, the new folder stays, with the files that
+For another one, add `--for` and one of `digitakt-2`, `mpc-sample`, `mpc`, `polyend-tracker` and `sfz`. The sounds become
+mono or stereo, or stay as they are, as you chose last in the window. If you stop the export with Ctrl+C, the new folder stays, with the files that
 were done. The MPC Sample can't load a kit from such a folder as a project.
 
 The ready-made kits in a pack (see "Kits that come with a pack") can be made from the terminal too:
@@ -299,4 +323,4 @@ On a Mac, the command is inside the app. If the app is in Applications, write
 ## What it doesn't do
 
 Digistiph doesn't trim sounds, make them equally loud, or find their tempo or key. It doesn't make slice chains (many
-sounds in one file, for a sampler to cut apart), or the Digitakt's own kits.
+sounds in one file, for a sampler to cut apart) other than kits for the Polyend Tracker, or the Digitakt's own kits.

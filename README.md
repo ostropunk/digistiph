@@ -2,8 +2,8 @@
 
 <img src="data/icons/io.github.ostropunk.Digistiph.svg" width="128" alt="Digistiph's icon: a dinner jacket with a cocktail glass for a shirt front, and a bow tie that is a sound wave">
 
-Digistiph finds, sorts and plays samples on Linux and Mac, and builds kits and packs for the Elektron Digitakt II and
-the Akai MPC Sample.
+Digistiph finds, sorts and plays samples on Linux and Mac, and builds kits and packs for the Elektron Digitakt II,
+the Akai MPCs, the Polyend Trackers and programs that read SFZ.
 
 - **Listen:** choose a sound with the arrow keys, and it plays at once.
 - **Browse:** see your sounds as a list or as tiles, and narrow them down with filters.
@@ -11,8 +11,9 @@ the Akai MPC Sample.
   sounds of a drum machine or synth by its name.
 - **Build:** put sounds in the 16 slots of a kit, or in a pack, which can be of any length.
 - **Play:** play a kit from the computer's keyboard, or any sound from a MIDI keyboard.
-- **Export:** make a folder of WAV files in the format of the Digitakt II or the MPC Sample. A kit can also become a
-  project that the MPC Sample loads.
+- **Export:** make a folder of WAV files in the format of your sampler. A kit can also become one file that loads all of
+  it: a project for the MPC Sample, a program for other new MPCs, an instrument for the Polyend Tracker, or an SFZ
+  file.
 - **Send:** send a kit or pack to the Digitakt II by USB, with the help of the program Elektroid.
 - **Group:** see the notes of an instrument, or the 16-bit and 24-bit copies of a sound, as one sound.
 - **Unpack:** let Digistiph unpack the sample packs that arrive in your folders as zip files. It asks first.

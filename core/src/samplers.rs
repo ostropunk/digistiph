@@ -5,6 +5,7 @@
 mod digitakt_2;
 mod mpc;
 pub mod mpc_sample;
+mod polyend_tracker;
 mod sfz;
 
 use std::io::Read;
@@ -19,7 +20,7 @@ use crate::library::CollectionKind;
 
 /// All samplers that Digistiph knows. The first is used for a kit or pack that doesn't say which one it is for.
 const SAMPLER_MODELS: &[&dyn SamplerModel] =
-    &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample, &mpc::Mpc, &sfz::Sfz];
+    &[&digitakt_2::Digitakt2, &mpc_sample::MpcSample, &mpc::Mpc, &polyend_tracker::PolyendTracker, &sfz::Sfz];
 
 /// Any error, to be shown to the user as text.
 pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -70,9 +71,14 @@ pub trait SamplerModel: Sync {
     }
 
     /// The file that makes a folder of sounds a kit, for a sampler whose kits are such folders. `name`: the name of the
-    /// folder.
-    fn kit_file(&self, _name: &str, _sounds: &[WrittenSound]) -> Option<KitFile> {
-        None
+    /// folder, which has the sounds already.
+    fn kit_file(
+        &self,
+        _name: &str,
+        _folder: &Path,
+        _sounds: &[WrittenSound],
+    ) -> Result<Option<KitFile>, AnyError> {
+        Ok(None)
     }
 
     /// What sends sounds straight to the sampler. None if that can't be done on this computer.
@@ -85,6 +91,17 @@ pub trait SamplerModel: Sync {
 pub struct KitFile {
     pub file_name: String,
     pub bytes: Vec<u8>,
+}
+
+/// The name with only characters that a sampler with a simple screen is sure to show: "å" becomes "a", and other unusual characters become
+/// "-".
+fn ascii_name(name: &str) -> String {
+    let is_accent_mark = |character: &char| ('\u{300}'..='\u{36f}').contains(character);
+    let shown_char =
+        |character: char| if character == ' ' || character.is_ascii_graphic() { character } else { '-' };
+    let decomposed = glib::normalize(name, glib::NormalizeMode::Default);
+    let without_accents = decomposed.chars().filter(|character| !is_accent_mark(character));
+    export::safe_file_name(&without_accents.map(shown_char).collect::<String>())
 }
 
 /// An empty project that the user has saved on their own sampler: Digistiph makes projects by adding sounds to it.

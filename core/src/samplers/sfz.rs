@@ -1,7 +1,9 @@
 //! SFZ, an open format of plain text that many programs and plugins can play, such as sfizz. A kit is a folder with its
 //! sounds and an `.sfz` file, which says which key plays which sound.
 
-use super::{KitFile, SamplerModel, WavFormat};
+use std::path::Path;
+
+use super::{AnyError, KitFile, SamplerModel, WavFormat};
 use crate::export::{self, WrittenSound};
 
 pub struct Sfz;
@@ -27,7 +29,12 @@ impl SamplerModel for Sfz {
         export::safe_file_name(&name.replace(['=', '$', '#'], "-"))
     }
 
-    fn kit_file(&self, name: &str, sounds: &[WrittenSound]) -> Option<KitFile> {
+    fn kit_file(
+        &self,
+        name: &str,
+        _folder: &Path,
+        sounds: &[WrittenSound],
+    ) -> Result<Option<KitFile>, AnyError> {
         let region = |sound: &WrittenSound| {
             format!("<region> key={} sample={}\n", FIRST_KEY + sound.number - 1, sound.file_name)
         };
@@ -36,7 +43,7 @@ impl SamplerModel for Sfz {
             "// Made with Digistiph\n<global> loop_mode=one_shot\n{}",
             sounds.iter().map(region).collect::<String>()
         );
-        Some(KitFile { file_name: format!("{name}.sfz"), bytes: text.into_bytes() })
+        Ok(Some(KitFile { file_name: format!("{name}.sfz"), bytes: text.into_bytes() }))
     }
 }
 
@@ -52,7 +59,7 @@ mod tests {
             frame_count: 1,
         };
         let sounds = [sound(1, "01 Kick key=3 $x"), sound(16, "16 Hat")];
-        let kit_file = Sfz.kit_file("My Kit", &sounds).unwrap();
+        let kit_file = Sfz.kit_file("My Kit", Path::new(""), &sounds).unwrap().unwrap();
         assert_eq!(kit_file.file_name, "My Kit.sfz");
         let text = String::from_utf8(kit_file.bytes).unwrap();
         let regions: Vec<&str> = text.lines().filter(|line| line.starts_with("<region>")).collect();

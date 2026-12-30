@@ -8,7 +8,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use super::{KitFile, SamplerModel, WavFormat, mpc_sample};
+use super::{AnyError, KitFile, SamplerModel, WavFormat, ascii_name};
 use crate::export::WrittenSound;
 use crate::fsx;
 
@@ -101,11 +101,16 @@ impl SamplerModel for Mpc {
     }
 
     fn safe_name(&self, name: &str) -> String {
-        mpc_sample::ascii_name(name)
+        ascii_name(name)
     }
 
-    fn kit_file(&self, name: &str, sounds: &[WrittenSound]) -> Option<KitFile> {
-        Some(KitFile { file_name: format!("{name}.xpm"), bytes: drum_program(name, sounds).into_bytes() })
+    fn kit_file(
+        &self,
+        name: &str,
+        _folder: &Path,
+        sounds: &[WrittenSound],
+    ) -> Result<Option<KitFile>, AnyError> {
+        Ok(Some(KitFile { file_name: format!("{name}.xpm"), bytes: drum_program(name, sounds).into_bytes() }))
     }
 }
 
@@ -188,8 +193,10 @@ mod tests {
     fn a_program_has_its_sounds_on_the_pads() {
         let sound =
             |number: i64, name: &str| WrittenSound { number, file_name: name.into(), frame_count: 480 };
-        let kit_file =
-            Mpc.kit_file("Kick & Co", &[sound(2, "02 A & B.wav"), sound(16, "16 Hat.wav")]).unwrap();
+        let kit_file = Mpc
+            .kit_file("Kick & Co", Path::new(""), &[sound(2, "02 A & B.wav"), sound(16, "16 Hat.wav")])
+            .unwrap()
+            .unwrap();
         assert_eq!(kit_file.file_name, "Kick & Co.xpm");
         let text = String::from_utf8(kit_file.bytes).unwrap();
         let document = roxmltree::Document::parse(&text).unwrap();

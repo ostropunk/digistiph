@@ -105,19 +105,20 @@ Whether the computer's sound is off comes from `pactl subscribe` on Linux, and f
 
 ## Samplers
 
-Each sampler has a file of its own in `core/src/samplers/`: `digitakt_2.rs` and `mpc_sample.rs`. The rest of the code
+Each sampler or format has a file of its own in `core/src/samplers/`, such as `digitakt_2.rs`. The rest of the code
 names no sampler; it asks a `Sampler` for what it needs. To add one:
 
-1. Write a file with its `Device`. It must have a `saved_name`, such as "mpc-sample", a name to show, and the format of
+1. Write a file with its `SamplerModel`. It must have a `saved_name`, such as "mpc-sample", a name to show, and the format of
    its WAV files. That is enough for exports. The `saved_name` is kept in the library, so it can never be changed.
 2. Add what else the sampler can do, if anything: how many sounds it has room for, which characters it can show in
-   names, how its card is recognised, how a kit becomes a project (`ProjectTemplate` and `ProjectBuilder`), and how
+   names, how its card is recognised, a file that is written beside a kit's sounds (`kit_file`), how a kit becomes a project
+   (`ProjectTemplate` and `ProjectBuilder`), and how
    sounds are sent to it (`SamplerConnection`).
-3. Put it in `DEVICES` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
+3. Put it in `SAMPLER_MODELS` in `core/src/samplers.rs`, and its texts under a heading of its own in each language file.
 
 Samplers are built into the program: a new one comes with a new version of Digistiph, not as a file to install. In the
 library, the `saved_name` is in the column `sampler` of the table `collections`, since version 3 of the tables. If this
-Digistiph doesn't know a `saved_name` there, it uses the first sampler in `DEVICES`.
+Digistiph doesn't know a `saved_name` there, it uses the first sampler in `SAMPLER_MODELS`.
 
 **Digitakt II.** Sounds are sent with `elektroid-cli` from Elektroid (tested with 3.4, GPL-3.0). It runs as a program
 of its own and is not part of Digistiph. The sounds are sent one at a time. Each is first converted into a hidden
@@ -128,6 +129,22 @@ empty project. It adds the sounds to the lists `samples`, and puts each on the f
 sample frame. Everything else stays as it was, to the digit, for the MPC Sample treats `1.0` and `1` as different. How
 the files are built was learnt from [mpcsample](https://github.com/WorldLinkStudio/mpcsample) (GPL-3.0); none of its
 code or data is here.
+
+**Polyend Tracker.** An instrument (`.pti`) is a header of 392 bytes and then the sound, with 16 bits at 44.1 kHz. In
+stereo, the whole left side comes before the whole right side. The header ends with a CRC-32 of the rest of it. A kit
+is one instrument in the play mode Beat Slice, with a slice for each slot up to the last one in use. Slices begin at
+65 535ths of the whole length, so there is a little silence before each sound for the rounding. An empty slot is
+10 ms of silence. The format was learnt from the source code of
+[Tracker Community Edition](https://github.com/polyend/tracker-ce) and from
+[pti-file-format](https://github.com/jaap3/pti-file-format) (Unlicense), and compared with instruments from a Tracker
+Mini. No code or data from them is here. Polyend's own firmware and the Community Edition use the same version of the
+format, 9. An exported kit passes the Community Edition's own check of instrument files. None has been loaded on a
+Tracker yet.
+
+**MPC.** A program (`.xpm`) is XML with 128 pads. The sound of slot 1 is on the first pad, which plays note 36. It has been
+read back by Digistiph only, not by an MPC.
+
+**SFZ.** Text with a `<region>` for each sound, from key 36 up. An exported kit has been played with sfizz.
 
 ## Groups
 
@@ -245,7 +262,7 @@ into a folder `Packs` there, and lists how each sound was sorted. Use copies in 
 | zip | packs | MIT |
 | roxmltree | ready-made kits for Ableton and the MPC | MIT or Apache-2.0 |
 | image | covers in formats that the system's own library (gdk-pixbuf) can't read | MIT or Apache-2.0 |
-| flate2, serde_json | projects for the MPC Sample | MIT or Apache-2.0 |
+| flate2, serde_json | projects for the MPC Sample, ready-made kits, check sums for the Tracker | MIT or Apache-2.0 |
 | glib, gio | the system's folders, dates, room on a disk | MIT (the C libraries: LGPL) |
 | tiph | what Digistiph shares with Apertiph | MIT |
 | notify (through tiph) | seeing changes in folders | CC0-1.0 |
